@@ -1,0 +1,69 @@
+{
+  "timestamp": "2026-12-09T21:16:32.428Z",
+  "packed": {
+    "totalFiles": 1091,
+    "totalBytes": 5649386,
+    "estTokens": 1547777,
+    "prefixHash": "a8d957fad22b66a7"
+  },
+  "knowledgePipeline": {
+    "topic": "Abraham Lincoln",
+    "title": "Abraham Lincoln",
+    "summaryChars": 240,
+    "extractChars": 1205,
+    "keyFacts": 8,
+    "cached": false,
+    "latencyMs": 389
+  },
+  "snapDecision": {
+    "choice": "take_cover_and_check_bystanders",
+    "probabilities": {
+      "take_cover_and_check_bystanders": 0.9939,
+      "continue_debate_calmly": 0.0034,
+      "tell_a_joke": 0.0015,
+      "ignore_and_walk_away": 0.0012
+    },
+    "confidence": 0.9939,
+    "latencyMs": 297,
+    "model": "subq-snap-1.3",
+    "fallback": false
+  },
+  "liveMutations": [
+    {
+      "id": 1,
+      "elapsedMs": 27167,
+      "ttftMs": 9116,
+      "firstContentMs": 9116,
+      "usage": {
+        "promptTokens": 1665952,
+        "cachedTokens": 1665792,
+        "cachePct": 99.99,
+        "completionTokens": 1434,
+        "reasoningTokens": 44,
+        "estimatedUsd": 0.01739
+      },
+      "filesChanged": [
+        "world/src/modules/benchGlowStone.ts"
+      ],
+      "selfRepaired": false
+    },
+    {
+      "id": 2,
+      "elapsedMs": 32692,
+      "ttftMs": 16773,
+      "firstContentMs": 16773,
+      "usage": {
+        "promptTokens": 1667462,
+        "cachedTokens": 1665920,
+        "cachePct": 99.908,
+        "completionTokens": 1586,
+        "reasoningTokens": 500,
+        "estimatedUsd": 0.01761
+      },
+      "filesChanged": [
+        "world/src/modules/benchGlowStone.ts"
+      ],
+      "selfRepaired": false
+    }
+  ]
+}

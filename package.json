@@ -1,0 +1,32 @@
+{
+  "name": "tornus",
+  "version": "0.1.0",
+  "description": "Live runtime-malleable software powered by SubQ Savant's 4M-token context, stratified prefix caching, and SubQ Snap.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "tornus": "./cli/tornus.ts"
+  },
+  "scripts": {
+    "dev": "vite",
+    "world": "tsx cli/tornus.ts world",
+    "wrap": "tsx cli/tornus.ts wrap",
+    "inspect": "tsx cli/tornus.ts inspect",
+    "bench": "tsx cli/tornus.ts bench",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "three": "^0.172.0",
+    "tone": "^15.0.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.172.0",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

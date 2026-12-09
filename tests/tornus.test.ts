@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { loadTornusConfig } from "../engine/config";
+import { packWorldContext, packWrappedAppContext } from "../engine/packer";
+import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import { TornusSession } from "../engine/session";
+
+const repoRoot = path.resolve(import.meta.dirname, "..");
+
+test("Stratified Context Packer excludes Layer 0, packs >1M Layer 1 + Layer 2 deterministically", () => {
+  const ctx1 = packWorldContext(repoRoot, 1_850_000);
+  const ctx2 = packWorldContext(repoRoot, 1_850_000);
+
+  assert.equal(ctx1.prefixHash, ctx2.prefixHash, "Prefix hash must be deterministic");
+  assert.ok(ctx1.estTokens > 1_200_000, `Expected >1.2M tokens, got ${ctx1.estTokens}`);
+  assert.ok(ctx1.layers.layer1_capability.files > 500, "Layer 1 must hold full Three.js/Cannon/Tone/SDK sources");
+  assert.ok(ctx1.layers.layer2_malleable.files >= 5, "Layer 2 must hold starter world modules");
+
+  // Verify Layer 0 minified bundles & binary vendor dirs never leak into context
+  const paths = ctx1.files.map((f) => f.relPath);
+  assert.equal(
+    paths.some((p) => p.includes("three/build/") || p.includes("jsm/libs/")),
+    false,
+    "Layer 0 minified bundles & binary vendor libs must be excluded"
+  );
+  assert.ok(paths.includes("world/src/modules/environment.ts"), "Starter world modules must be packed");
+  assert.ok(paths.includes("world/src/runtime/aiBridge.ts"), "Tornus Snap/Knowledge runtime SDK must be packed");
+});
+
+test("Wrap mode packs external Vite app and rejects missing directory (failing control)", () => {
+  const demoDir = path.join(repoRoot, "examples/demo-app");
+  const ctx = packWrappedAppContext(demoDir);
+  assert.equal(ctx.mode, "wrap");
+  assert.ok(ctx.files.some((f) => f.relPath === "src/main.ts"));
+  assert.ok(ctx.files.some((f) => f.relPath === "src/store.ts"));
+
+  assert.throws(
+    () => packWrappedAppContext(path.join(repoRoot, "does-not-exist-xyz")),
+    /not found/i,
+    "Failing control: non-existent directory must throw"
+  );
+});
+
+test("Patcher parser handles bare JSON, fenced JSON, and trailing prose", () => {
+  const fenced = 'Sure!\n```json\n{"summary":"ok","spoken_reply":"Done","operations":[{"op":"create","path":"a.ts","content":"export const x = 1;"}]}\n```\nEnjoy.';
+  const plan = parseMutationPlan(fenced);
+  assert.equal(plan.summary, "ok");
+  assert.equal(plan.operations.length, 1);
+
+  assert.throws(
+    () => parseMutationPlan("no json here at all"),
+    /Could not parse/i,
+    "Failing control: unparseable output must throw"
+  );
+});
+
+test("Atomic patcher validates syntax + imports via esbuild, blocks bad code, and restores cleanly on undo", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-patcher-test-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src/helper.ts"), "export const answer = 42;\n", "utf-8");
+
+    // 1. Valid create + replace succeeds
+    const good = await applyMutationPlan(tmpDir, "src/", {
+      summary: "Add feature",
+      spokenReply: "Added feature.",
+      operations: [
+        {
+          op: "create",
+          path: "src/feature.ts",
+          content: 'import { answer } from "./helper";\nexport const doubled = answer * 2;\n',
+        },
+        {
+          op: "replace",
+          path: "src/helper.ts",
+          search: "export const answer = 42;",
+          replace: "export const answer = 43;",
+        },
+      ],
+    });
+    assert.equal(good.filesChanged.length, 2);
+    assert.ok(fs.existsSync(path.join(tmpDir, "src/feature.ts")));
+    assert.match(fs.readFileSync(path.join(tmpDir, "src/helper.ts"), "utf-8"), /43/);
+
+    // 2. Failing control: broken TypeScript syntax MUST NOT touch disk
+    await assert.rejects(
+      () =>
+        applyMutationPlan(tmpDir, "src/", {
+          summary: "Broken syntax",
+          spokenReply: "Oops",
+          operations: [{ op: "create", path: "src/broken.ts", content: "export const x: = ;;;" }],
+        }),
+      /Pre-commit validation failed/i
+    );
+    assert.equal(fs.existsSync(path.join(tmpDir, "src/broken.ts")), false);
+
+    // 3. Failing control: missing relative import MUST NOT touch disk
+    await assert.rejects(
+      () =>
+        applyMutationPlan(tmpDir, "src/", {
+          summary: "Bad import",
+          spokenReply: "Oops",
+          operations: [
+            { op: "create", path: "src/badImport.ts", content: 'import { nope } from "./ghostModule";\nexport const z = nope;' },
+          ],
+        }),
+      /Unresolved relative import/i
+    );
+    assert.equal(fs.existsSync(path.join(tmpDir, "src/badImport.ts")), false);
+
+    // 4. Failing control: path escape outside editable prefix MUST throw
+    await assert.rejects(
+      () =>
+        applyMutationPlan(tmpDir, "src/", {
+          summary: "Escape",
+          spokenReply: "No",
+          operations: [{ op: "create", path: "../pwned.ts", content: "export const x = 1;" }],
+        }),
+      /Unsafe path/i
+    );
+
+    // 5. Undo restores exact prior disk state (removes created file, reverts edited file)
+    revertBackups(tmpDir, good.backups);
+    assert.equal(fs.existsSync(path.join(tmpDir, "src/feature.ts")), false);
+    assert.match(fs.readFileSync(path.join(tmpDir, "src/helper.ts"), "utf-8"), /42/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TornusSession initializes immutable Turn-1 prefix structure cleanly", () => {
+  const cfg = loadTornusConfig(repoRoot);
+  const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));
+  const session = new TornusSession(cfg, packed);
+  const dbg = session.getPrefixDebug();
+  assert.equal(dbg.baseMessageCount, 3);
+  assert.equal(dbg.currentMessageCount, 3);
+  assert.equal(dbg.turn1Bytes, Buffer.byteLength(packed.text, "utf-8"));
+  assert.throws(() => session.undo(), /No mutations to undo/i);
+});

@@ -1,0 +1,543 @@
+import * as THREE from "three";
+import * as CANNON from "cannon-es";
+import type {
+  ControlSpec,
+  ModuleScope,
+  PlayerSnapshot,
+  TornusRuntime,
+  WorldEvent,
+  WorldModule,
+} from "./types";
+import { createTornusAudio } from "./audio";
+import { createAiBridge } from "./aiBridge";
+import { sampleTerrainHeight } from "./builders";
+
+interface MountedModuleRecord {
+  id: string;
+  mod: WorldModule;
+  objects: THREE.Object3D[];
+  bodies: Array<{ body: CANNON.Body; mesh?: THREE.Object3D }>;
+  cleanups: Array<() => void>;
+  objectClicks: Array<{ obj: THREE.Object3D; handler: (hit: THREE.Intersection) => void }>;
+  canvasClicks: Array<(ray: THREE.Ray, hit: THREE.Intersection | null) => void>;
+  controlEls: HTMLElement[];
+  eventHandlers: Array<{ type: string; handler: (e: WorldEvent) => void }>;
+}
+
+export interface RuntimeDiagnostics {
+  player: PlayerSnapshot;
+  modules: string[];
+  fps: number;
+  objectCount: number;
+  bodyCount: number;
+  recentEvents: WorldEvent[];
+  errors: Array<{ moduleId: string; message: string; timestamp: number }>;
+}
+
+function disposeObject3D(root: THREE.Object3D) {
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (mesh.geometry && typeof mesh.geometry.dispose === "function") {
+      mesh.geometry.dispose();
+    }
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      mat.forEach((m) => m && typeof m.dispose === "function" && m.dispose());
+    } else if (mat && typeof mat.dispose === "function") {
+      mat.dispose();
+    }
+  });
+}
+
+export class TornusCore implements TornusRuntime {
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.PerspectiveCamera;
+  readonly renderer: THREE.WebGLRenderer;
+  readonly physics: CANNON.World;
+  readonly audio = createTornusAudio();
+  readonly ai = createAiBridge();
+  readonly shared = new Map<string, unknown>();
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly controlsTray: HTMLElement | null;
+  private readonly modules = new Map<string, MountedModuleRecord>();
+  private readonly recentEvents: WorldEvent[] = [];
+  private readonly errors: Array<{ moduleId: string; message: string; timestamp: number }> = [];
+  private readonly raycaster = new THREE.Raycaster();
+
+  // Persistent player camera rig (survives every HMR hot-swap!)
+  private readonly playerPos = new THREE.Vector3(0, 1.75, 11.5);
+  private yaw = 0;
+  private pitch = -0.08;
+  private readonly keys = new Set<string>();
+  private dragging = false;
+  private dragMoved = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private rafId = 0;
+  private lastFrameTime = performance.now();
+  private elapsed = 0;
+  private fps = 60;
+  private fpsFrames = 0;
+  private fpsWindowStart = performance.now();
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.controlsTray = document.getElementById("world-controls-tray");
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color("#b7d4ec");
+
+    this.camera = new THREE.PerspectiveCamera(
+      62,
+      window.innerWidth / Math.max(1, window.innerHeight),
+      0.1,
+      450
+    );
+    this.camera.rotation.order = "YXZ";
+    this.syncCamera();
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+
+    this.physics = new CANNON.World({
+      gravity: new CANNON.Vec3(0, -9.82, 0),
+    });
+    this.physics.broadphase = new CANNON.SAPBroadphase(this.physics);
+    this.physics.allowSleep = true;
+
+    // Ground collider plane at courtyard level (y = 0)
+    const groundBody = new CANNON.Body({
+      type: CANNON.Body.STATIC,
+      shape: new CANNON.Plane(),
+    });
+    groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    this.physics.addBody(groundBody);
+
+    this.bindInputs();
+    this.startLoop();
+  }
+
+  getTerrainHeight(x: number, z: number): number {
+    return sampleTerrainHeight(x, z);
+  }
+
+  getPlayerSnapshot(distance = 6): PlayerSnapshot {
+    const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ"));
+    const horiz = new THREE.Vector3(forward.x, 0, forward.z);
+    if (horiz.lengthSq() < 1e-6) horiz.set(0, 0, -1);
+    horiz.normalize();
+    const ax = this.playerPos.x + horiz.x * distance;
+    const az = this.playerPos.z + horiz.z * distance;
+    const ay = this.getTerrainHeight(ax, az);
+    return {
+      position: {
+        x: Number(this.playerPos.x.toFixed(2)),
+        y: Number(this.playerPos.y.toFixed(2)),
+        z: Number(this.playerPos.z.toFixed(2)),
+      },
+      forward: {
+        x: Number(forward.x.toFixed(3)),
+        y: Number(forward.y.toFixed(3)),
+        z: Number(forward.z.toFixed(3)),
+      },
+      pointAhead: {
+        x: Number(ax.toFixed(2)),
+        y: Number(ay.toFixed(2)),
+        z: Number(az.toFixed(2)),
+      },
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+    };
+  }
+
+  emitEvent(type: string, detail: string, position?: THREE.Vector3, data?: Record<string, unknown>): void {
+    const evt: WorldEvent = {
+      type,
+      timestamp: Date.now(),
+      detail,
+      position: position
+        ? { x: Number(position.x.toFixed(2)), y: Number(position.y.toFixed(2)), z: Number(position.z.toFixed(2)) }
+        : undefined,
+      data,
+    };
+    this.recentEvents.push(evt);
+    if (this.recentEvents.length > 40) this.recentEvents.shift();
+
+    for (const rec of this.modules.values()) {
+      for (const sub of rec.eventHandlers) {
+        if (sub.type === "*" || sub.type === type) {
+          try {
+            sub.handler(evt);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    }
+  }
+
+  getRecentEvents(limit = 12): WorldEvent[] {
+    return this.recentEvents.slice(-limit);
+  }
+
+  getMountedModules(): string[] {
+    return Array.from(this.modules.keys()).sort();
+  }
+
+  getDiagnostics(): RuntimeDiagnostics {
+    let objectCount = 0;
+    this.scene.traverse(() => {
+      objectCount++;
+    });
+    return {
+      player: this.getPlayerSnapshot(6),
+      modules: this.getMountedModules(),
+      fps: this.fps,
+      objectCount,
+      bodyCount: this.physics.bodies.length,
+      recentEvents: this.getRecentEvents(8),
+      errors: this.errors.slice(-6),
+    };
+  }
+
+  clearErrors(): void {
+    this.errors.length = 0;
+  }
+
+  private recordError(moduleId: string, err: unknown): void {
+    const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    console.error(`[Tornus module error in ${moduleId}]`, err);
+    this.errors.push({ moduleId, message, timestamp: Date.now() });
+    if (this.errors.length > 20) this.errors.shift();
+    window.dispatchEvent(new CustomEvent("tornus:runtime-error", { detail: { moduleId, message } }));
+  }
+
+  async mountOrSwap(id: string, mod: WorldModule, isHotSwap = false): Promise<void> {
+    this.unmount(id);
+
+    const record: MountedModuleRecord = {
+      id,
+      mod,
+      objects: [],
+      bodies: [],
+      cleanups: [],
+      objectClicks: [],
+      canvasClicks: [],
+      controlEls: [],
+      eventHandlers: [],
+    };
+
+    const scope: ModuleScope = {
+      id,
+      addObject: <T extends THREE.Object3D>(obj: T): T => {
+        this.scene.add(obj);
+        record.objects.push(obj);
+        return obj;
+      },
+      addBody: (body: CANNON.Body, mesh?: THREE.Object3D): CANNON.Body => {
+        this.physics.addBody(body);
+        record.bodies.push({ body, mesh });
+        return body;
+      },
+      onCleanup: (fn: () => void) => {
+        record.cleanups.push(fn);
+      },
+      onClickObject: (obj: THREE.Object3D, handler: (hit: THREE.Intersection) => void) => {
+        record.objectClicks.push({ obj, handler });
+      },
+      onCanvasClick: (handler: (ray: THREE.Ray, hit: THREE.Intersection | null) => void) => {
+        record.canvasClicks.push(handler);
+      },
+      addControl: (spec: ControlSpec) => {
+        if (!this.controlsTray) return;
+        const el = this.buildControlElement(spec);
+        this.controlsTray.appendChild(el);
+        record.controlEls.push(el);
+      },
+      onEvent: (eventType: string, handler: (event: WorldEvent) => void) => {
+        record.eventHandlers.push({ type: eventType, handler });
+      },
+    };
+
+    this.modules.set(id, record);
+    try {
+      await mod.mount(this, scope);
+      if (isHotSwap) {
+        this.audio.playMaterialize();
+        this.emitEvent("module_swapped", `Hot-swapped module "${id}" live.`);
+      }
+    } catch (err) {
+      this.recordError(id, err);
+    }
+  }
+
+  unmount(id: string): void {
+    const rec = this.modules.get(id);
+    if (!rec) return;
+    this.modules.delete(id);
+
+    for (const fn of rec.cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+    for (const { body } of rec.bodies) {
+      this.physics.removeBody(body);
+    }
+    for (const obj of rec.objects) {
+      this.scene.remove(obj);
+      disposeObject3D(obj);
+    }
+    for (const el of rec.controlEls) {
+      el.remove();
+    }
+  }
+
+  private buildControlElement(spec: ControlSpec): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "tornus-world-control";
+    wrap.dataset.controlId = spec.id;
+
+    if (spec.kind === "button") {
+      const btn = document.createElement("button");
+      btn.textContent = spec.label;
+      btn.addEventListener("click", () => {
+        void this.audio.unlock();
+        spec.onClick();
+      });
+      wrap.appendChild(btn);
+    } else if (spec.kind === "slider") {
+      const lbl = document.createElement("label");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = spec.label;
+      const valSpan = document.createElement("span");
+      valSpan.textContent = String(spec.value);
+      lbl.append(nameSpan, valSpan);
+
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = String(spec.min);
+      input.max = String(spec.max);
+      input.step = String(spec.step);
+      input.value = String(spec.value);
+      input.addEventListener("input", () => {
+        const v = Number(input.value);
+        valSpan.textContent = String(v);
+        spec.onChange(v);
+      });
+      wrap.append(lbl, input);
+    } else if (spec.kind === "toggle") {
+      const lbl = document.createElement("label");
+      lbl.style.cursor = "pointer";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = spec.checked;
+      cb.addEventListener("change", () => spec.onChange(cb.checked));
+      const span = document.createElement("span");
+      span.textContent = spec.label;
+      lbl.append(span, cb);
+      wrap.appendChild(lbl);
+    }
+    return wrap;
+  }
+
+  private isTypingInUi(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
+  private bindInputs(): void {
+    window.addEventListener("resize", () => {
+      this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (this.isTypingInUi(e.target)) return;
+      this.keys.add(e.code);
+    });
+    window.addEventListener("keyup", (e) => {
+      this.keys.delete(e.code);
+    });
+    window.addEventListener("blur", () => this.keys.clear());
+
+    this.canvas.addEventListener("pointerdown", (e) => {
+      void this.audio.unlock();
+      if (e.button !== 0) return;
+      this.dragging = true;
+      this.dragMoved = false;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!this.dragging) return;
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) this.dragMoved = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.yaw -= dx * 0.0042;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -1.25, 1.25);
+      this.syncCamera();
+    });
+
+    window.addEventListener("pointerup", (e) => {
+      if (!this.dragging) return;
+      const wasClick = !this.dragMoved && e.target === this.canvas;
+      this.dragging = false;
+      if (wasClick) {
+        this.handleCanvasClick(e.clientX, e.clientY);
+      }
+    });
+  }
+
+  private handleCanvasClick(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+
+    let bestHit: THREE.Intersection | null = null;
+    for (const rec of this.modules.values()) {
+      for (const entry of rec.objectClicks) {
+        const hits = this.raycaster.intersectObject(entry.obj, true);
+        if (hits.length > 0) {
+          if (!bestHit || hits[0].distance < bestHit.distance) {
+            bestHit = hits[0];
+          }
+          try {
+            entry.handler(hits[0]);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    }
+
+    const allHits = this.raycaster.intersectObjects(this.scene.children, true);
+    const primaryHit = allHits[0] ?? bestHit;
+    for (const rec of this.modules.values()) {
+      for (const handler of rec.canvasClicks) {
+        try {
+          handler(this.raycaster.ray.clone(), primaryHit);
+        } catch (err) {
+          this.recordError(rec.id, err);
+        }
+      }
+    }
+  }
+
+  private updatePlayer(dt: number): void {
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const move = new THREE.Vector3();
+
+    if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) move.add(forward);
+    if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) move.sub(forward);
+    if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) move.add(right);
+    if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) move.sub(right);
+
+    if (move.lengthSq() > 0) {
+      move.normalize();
+      const speed = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 13.0 : 6.2;
+      this.playerPos.addScaledVector(move, speed * dt);
+      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -75, 75);
+      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -75, 75);
+    }
+
+    const targetY = this.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 1.75;
+    this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, targetY, Math.min(1, dt * 12));
+    this.syncCamera();
+  }
+
+  private syncCamera(): void {
+    this.camera.position.copy(this.playerPos);
+    this.camera.rotation.set(this.pitch, this.yaw, 0, "YXZ");
+  }
+
+  private startLoop(): void {
+    const tick = (now: number) => {
+      this.rafId = requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+      this.lastFrameTime = now;
+      this.elapsed += dt;
+
+      this.fpsFrames++;
+      if (now - this.fpsWindowStart >= 500) {
+        this.fps = Math.round((this.fpsFrames * 1000) / (now - this.fpsWindowStart));
+        this.fpsFrames = 0;
+        this.fpsWindowStart = now;
+      }
+
+      this.updatePlayer(dt);
+      this.physics.step(1 / 60, dt, 3);
+
+      for (const rec of this.modules.values()) {
+        for (const pair of rec.bodies) {
+          if (pair.mesh && pair.body.type !== CANNON.Body.STATIC) {
+            pair.mesh.position.set(pair.body.position.x, pair.body.position.y, pair.body.position.z);
+            pair.mesh.quaternion.set(
+              pair.body.quaternion.x,
+              pair.body.quaternion.y,
+              pair.body.quaternion.z,
+              pair.body.quaternion.w
+            );
+          }
+        }
+        if (rec.mod.update) {
+          try {
+            rec.mod.update(dt, this.elapsed, this);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+
+      this.renderer.render(this.scene, this.camera);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  destroy(): void {
+    cancelAnimationFrame(this.rafId);
+    for (const id of Array.from(this.modules.keys())) {
+      this.unmount(id);
+    }
+    this.renderer.dispose();
+  }
+}
+
+declare global {
+  interface Window {
+    __TORNUS_CORE__?: TornusCore;
+    __TORNUS_WORLD_STATE__?: () => RuntimeDiagnostics;
+  }
+}
+
+export function getOrCreateCore(canvas: HTMLCanvasElement): TornusCore {
+  if (window.__TORNUS_CORE__) {
+    return window.__TORNUS_CORE__;
+  }
+  const core = new TornusCore(canvas);
+  window.__TORNUS_CORE__ = core;
+  window.__TORNUS_WORLD_STATE__ = () => core.getDiagnostics();
+  return core;
+}

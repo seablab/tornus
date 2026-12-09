@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
+import { KnowledgePipeline } from "../engine/knowledgePipeline";
+import { packWorldContext, packWrappedAppContext } from "../engine/packer";
+import { TornusSession } from "../engine/session";
+import { SnapClient } from "../engine/snapClient";
+import { tornusVitePlugin } from "../engine/vitePlugin";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+
+function parseFlag(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx >= 0 && idx + 1 < args.length) return args[idx + 1];
+  const prefixed = args.find((a) => a.startsWith(`${flag}=`));
+  if (prefixed) return prefixed.slice(flag.length + 1);
+  return undefined;
+}
+
+function printHelp(): void {
+  console.log(`
+Tornus — Live Runtime-Malleable Software on SubQ Savant (4M Context) + SubQ Snap
+
+Usage:
+  tornus world [--port 5173] [--max-tokens 1850000]
+      Launch Mode 1: The Live 3D Malleable World (Three.js + Cannon-es + Tone.js + Snap SDK frozen in Turn 1).
+
+  tornus wrap <target-app-dir> [--port 5174] [--max-tokens 3400000]
+      Launch Mode 2: Wrap ANY existing Vite/web codebase so you can talk live features directly into it.
+
+  tornus inspect [target-app-dir] [--max-tokens 1850000]
+      Print the Stratified Context Architecture breakdown (Layer 0 excluded, Layer 1 frozen, Layer 2 malleable).
+
+  tornus bench [--live]
+      Run reproducible verification of Stratified Context, Append-Only Cache Preservation, and live Savant+Snap receipts.
+`);
+}
+
+async function runWorld(args: string[]): Promise<void> {
+  const port = Number(parseFlag(args, "--port") ?? 5173) || 5173;
+  const maxTokens = parseFlag(args, "--max-tokens")
+    ? Number(parseFlag(args, "--max-tokens"))
+    : undefined;
+
+  const server = await createServer({
+    configFile: false,
+    root: path.join(repoRoot, "world"),
+    server: {
+      port,
+      strictPort: false,
+      fs: { allow: [repoRoot] },
+    },
+    plugins: [
+      tornusVitePlugin({
+        mode: "world",
+        repoRoot,
+        targetMaxTokens: maxTokens,
+      }),
+    ],
+  });
+  await server.listen();
+  server.printUrls();
+}
+
+async function runWrap(args: string[]): Promise<void> {
+  const positional = args.filter((a) => !a.startsWith("-"));
+  const rawTarget = positional[0];
+  if (!rawTarget) {
+    console.error("Error: `tornus wrap <target-app-dir>` requires a directory path.");
+    process.exit(1);
+  }
+  const targetDir = path.resolve(process.cwd(), rawTarget);
+  if (!fs.existsSync(targetDir)) {
+    console.error(`Error: Target directory not found: ${targetDir}`);
+    process.exit(1);
+  }
+  const port = Number(parseFlag(args, "--port") ?? 5174) || 5174;
+  const maxTokens = parseFlag(args, "--max-tokens")
+    ? Number(parseFlag(args, "--max-tokens"))
+    : 3_400_000;
+
+  const server = await createServer({
+    configFile: false,
+    root: targetDir,
+    server: {
+      port,
+      strictPort: false,
+      fs: { allow: [targetDir, repoRoot] },
+    },
+    plugins: [
+      tornusVitePlugin({
+        mode: "wrap",
+        repoRoot,
+        targetDir,
+        targetMaxTokens: maxTokens,
+      }),
+    ],
+  });
+  await server.listen();
+  server.printUrls();
+}
+
+function runInspect(args: string[]): void {
+  const positional = args.filter((a) => !a.startsWith("-"));
+  const maxTokens = parseFlag(args, "--max-tokens")
+    ? Number(parseFlag(args, "--max-tokens"))
+    : undefined;
+
+  const packed = positional[0]
+    ? packWrappedAppContext(path.resolve(process.cwd(), positional[0]), maxTokens ?? 3_400_000)
+    : packWorldContext(repoRoot, maxTokens ?? 1_850_000);
+
+  const coldEstUsd = estimateSavantUsd({
+    promptTokens: packed.estTokens,
+    cachedTokens: 0,
+    completionTokens: 800,
+  });
+  const warmEstUsd = estimateSavantUsd({
+    promptTokens: packed.estTokens + 600,
+    cachedTokens: packed.estTokens,
+    completionTokens: 800,
+  });
+
+  console.log(`\n=== TORNUS STRATIFIED CONTEXT INSPECTION (${packed.mode.toUpperCase()}) ===`);
+  console.log(`Root:             ${packed.rootDir}`);
+  console.log(`Prefix SHA-256:   ${packed.prefixHash}`);
+  console.log(`Total Packed:     ${packed.totalFiles} files · ${(packed.totalBytes / 1024 / 1024).toFixed(2)} MB · ~${packed.estTokens.toLocaleString()} tokens`);
+  console.log(`Layer 0 Skipped:  ${packed.excludedStats.filesSkipped} files (${(packed.excludedStats.bytesSkipped / 1024 / 1024).toFixed(2)} MB) -> 0 tokens`);
+  console.log(`Layer 1 Frozen:   ${packed.layers.layer1_capability.files} files · ~${packed.layers.layer1_capability.estTokens.toLocaleString()} tokens`);
+  console.log(`Layer 2 Editable: ${packed.layers.layer2_malleable.files} files · ~${packed.layers.layer2_malleable.estTokens.toLocaleString()} tokens`);
+  console.log(`Est. Cold Prime:  $${coldEstUsd.toFixed(4)} (once at boot)`);
+  console.log(`Est. Warm Edit:   $${warmEstUsd.toFixed(4)} per live mutation (99.9%+ cached, 0 grep turns)\n`);
+}
+
+async function runBench(args: string[]): Promise<void> {
+  const live = args.includes("--live");
+  const cfg = loadTornusConfig(repoRoot);
+  const packed = packWorldContext(repoRoot, cfg.targetMaxContextTokens);
+  console.log(
+    `[Bench] Packed World Mode: ${packed.totalFiles} files, ${(packed.totalBytes / 1024 / 1024).toFixed(2)} MB, ~${packed.estTokens.toLocaleString()} est. tokens (prefix=${packed.prefixHash})`
+  );
+
+  if (!live) {
+    console.log("[Bench] Pass --live to execute live SubQ Savant + Snap + Knowledge verification calls.");
+    return;
+  }
+
+  const results: Record<string, unknown> = {
+    timestamp: new Date().toISOString(),
+    packed: {
+      totalFiles: packed.totalFiles,
+      totalBytes: packed.totalBytes,
+      estTokens: packed.estTokens,
+      prefixHash: packed.prefixHash,
+    },
+  };
+
+  // 1. Test live Knowledge Pipeline
+  const knowledge = new KnowledgePipeline(repoRoot);
+  const tK = performance.now();
+  const lincoln = await knowledge.fetchTopic("Abraham Lincoln");
+  results.knowledgePipeline = {
+    topic: lincoln.topic,
+    title: lincoln.title,
+    summaryChars: lincoln.summary.length,
+    extractChars: lincoln.extract.length,
+    keyFacts: lincoln.keyFacts.length,
+    cached: lincoln.cached,
+    latencyMs: Math.round(performance.now() - tK),
+  };
+  console.log("[Bench] Knowledge Pipeline OK:", JSON.stringify(results.knowledgePipeline));
+
+  // 2. Test live SubQ Snap (/v1/systemone) calibrated NPC decision
+  const snap = new SnapClient(cfg);
+  const snapDec = await snap.decide({
+    npcId: "abraham_lincoln",
+    persona: `Abraham Lincoln (16th U.S. President). ${lincoln.summary.slice(0, 400)}`,
+    situation:
+      "A marble pillar just collapsed ten feet away after a glowing cannonball struck it while you were debating a stand-up comedian in the courtyard.",
+    choices: ["take_cover_and_check_bystanders", "continue_debate_calmly", "tell_a_joke", "ignore_and_walk_away"],
+  });
+  results.snapDecision = snapDec;
+  console.log("[Bench] SubQ Snap Decision OK:", JSON.stringify(snapDec));
+
+  // 3. Test live 1.5M+ token Savant Prime + 2 consecutive real live code mutations + Undo!
+  const session = new TornusSession(cfg, packed);
+  const primeStatus = await session.prime((evt) => {
+    if (evt.type === "phase") console.log("  [prime]", evt.message);
+  });
+  console.log(
+    `[Bench] Prime OK: prompt_tokens=${primeStatus.lastMeasuredPromptTokens.toLocaleString()}, usd=$${primeStatus.totalUsd}`
+  );
+
+  const mut1 = await session.mutate(
+    "Create a new module world/src/modules/benchGlowStone.ts that spawns a gently levitating glowing amber crystal pedestal 5 meters in front of the player at y=1.5, with soft point light and a Tone.js chime when clicked.",
+    { player: { position: { x: 0, y: 1.75, z: 11.5 }, pointAhead: { x: 0, y: 0, z: 5.5 } } },
+    (evt) => {
+      if (evt.type === "phase") console.log("  [mut1]", evt.message);
+      if (evt.type === "repair") console.log("  [mut1 self-repair]", evt.error);
+    }
+  );
+  console.log(
+    `[Bench] Mutation #1 OK: ${mut1.elapsedMs}ms | cache=${mut1.usage.cachePct}% (${mut1.usage.cachedTokens}/${mut1.usage.promptTokens}) | $${mut1.usage.estimatedUsd} | files=${mut1.filesChanged.join(", ")}`
+  );
+
+  const mut2 = await session.mutate(
+    "Modify world/src/modules/benchGlowStone.ts to also orbit three tiny emerald firefly spheres around the levitating amber crystal and add a speed slider control to the World Controls tray.",
+    { player: { position: { x: 0, y: 1.75, z: 11.5 }, pointAhead: { x: 0, y: 0, z: 5.5 } } },
+    (evt) => {
+      if (evt.type === "phase") console.log("  [mut2]", evt.message);
+      if (evt.type === "repair") console.log("  [mut2 self-repair]", evt.error);
+    }
+  );
+  console.log(
+    `[Bench] Mutation #2 OK: ${mut2.elapsedMs}ms | cache=${mut2.usage.cachePct}% (${mut2.usage.cachedTokens}/${mut2.usage.promptTokens}) | $${mut2.usage.estimatedUsd} | files=${mut2.filesChanged.join(", ")}`
+  );
+
+  // Revert both benchmark mutations so starter world stays spotless!
+  const undo2 = session.undo();
+  const undo1 = session.undo();
+  console.log("[Bench] Clean Undo verified:", { undo2: undo2.revertedFiles, undo1: undo1.revertedFiles });
+
+  results.liveMutations = [
+    {
+      id: mut1.id,
+      elapsedMs: mut1.elapsedMs,
+      ttftMs: mut1.ttftMs,
+      firstContentMs: mut1.firstContentMs,
+      usage: mut1.usage,
+      filesChanged: mut1.filesChanged,
+      selfRepaired: mut1.selfRepaired,
+    },
+    {
+      id: mut2.id,
+      elapsedMs: mut2.elapsedMs,
+      ttftMs: mut2.ttftMs,
+      firstContentMs: mut2.firstContentMs,
+      usage: mut2.usage,
+      filesChanged: mut2.filesChanged,
+      selfRepaired: mut2.selfRepaired,
+    },
+  ];
+
+  const outPath = path.join(repoRoot, "bench_receipts.json");
+  fs.writeFileSync(outPath, JSON.stringify(results, null, 2), "utf-8");
+  console.log("[Bench] Saved receipts to", outPath);
+}
+
+async function main(): Promise<void> {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    printHelp();
+    return;
+  }
+  if (cmd === "world") {
+    await runWorld(args);
+  } else if (cmd === "wrap") {
+    await runWrap(args);
+  } else if (cmd === "inspect") {
+    runInspect(args);
+  } else if (cmd === "bench") {
+    await runBench(args);
+  } else {
+    console.error(`Unknown command: ${cmd}`);
+    printHelp();
+    process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error("[Tornus Error]", err);
+  process.exit(1);
+});

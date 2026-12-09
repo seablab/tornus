@@ -1,0 +1,363 @@
+import fs from "node:fs";
+import path from "node:path";
+import * as esbuild from "esbuild";
+
+export type PatchOp =
+  | { op: "create"; path: string; content: string }
+  | { op: "replace"; path: string; search: string; replace: string }
+  | { op: "delete"; path: string };
+
+export interface ParsedMutationPlan {
+  summary: string;
+  spokenReply: string;
+  operations: PatchOp[];
+}
+
+export interface FileBackup {
+  relPath: string;
+  existed: boolean;
+  previousContent: string | null;
+}
+
+export interface AppliedPatchResult {
+  summary: string;
+  spokenReply: string;
+  filesChanged: string[];
+  backups: FileBackup[];
+  diffs: Array<{ path: string; op: string; preview: string }>;
+}
+
+const FORBIDDEN_SEGMENTS = new Set([".git", "node_modules", ".env", ".env.local", ".local.toml"]);
+
+/**
+ * Extract the structured JSON mutation plan from Savant's output (handles bare JSON, fenced JSON, or preamble).
+ */
+export function parseMutationPlan(rawText: string): ParsedMutationPlan {
+  const candidates: string[] = [];
+  const trimmed = rawText.trim();
+  if (trimmed) candidates.push(trimmed);
+
+  // Extract fenced ```json ... ``` blocks
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fenceRe.exec(rawText)) !== null) {
+    if (m[1]?.trim()) candidates.push(m[1].trim());
+  }
+
+  // Extract balanced JSON objects from raw text (preferring the last complete object)
+  const balanced = extractBalancedJsonObjects(rawText);
+  for (let i = balanced.length - 1; i >= 0; i--) {
+    candidates.push(balanced[i]);
+  }
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.operations)) {
+        const ops: PatchOp[] = [];
+        for (const rawOp of parsed.operations) {
+          if (!rawOp || typeof rawOp !== "object") continue;
+          const opType = String(rawOp.op ?? "").toLowerCase();
+          const relPath = String(rawOp.path ?? "").trim().replace(/^\/+/, "");
+          if (!relPath) continue;
+          if (opType === "create" || opType === "write") {
+            ops.push({ op: "create", path: relPath, content: String(rawOp.content ?? "") });
+          } else if (opType === "replace" || opType === "edit") {
+            ops.push({
+              op: "replace",
+              path: relPath,
+              search: String(rawOp.search ?? ""),
+              replace: String(rawOp.replace ?? ""),
+            });
+          } else if (opType === "delete" || opType === "remove") {
+            ops.push({ op: "delete", path: relPath });
+          }
+        }
+        return {
+          summary: String(parsed.summary ?? "Applied live mutation."),
+          spokenReply: String(parsed.spoken_reply ?? parsed.spokenReply ?? parsed.summary ?? "Done."),
+          operations: ops,
+        };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  throw new Error(
+    `Could not parse a valid JSON mutation plan with an "operations" array. Raw tail: ${trimmed.slice(-260)}`
+  );
+}
+
+function extractBalancedJsonObjects(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inStr = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          out.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function assertSafePath(rootDir: string, allowedPrefix: string, relPath: string): string {
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, "/"));
+  if (normalized.startsWith("..") || path.isAbsolute(normalized)) {
+    throw new Error(`Unsafe path outside repository root: ${relPath}`);
+  }
+  const parts = normalized.split("/");
+  for (const seg of parts) {
+    if (FORBIDDEN_SEGMENTS.has(seg)) {
+      throw new Error(`Forbidden target path segment "${seg}" in ${relPath}`);
+    }
+  }
+  if (allowedPrefix && !normalized.startsWith(allowedPrefix)) {
+    throw new Error(`Path "${relPath}" is outside editable Layer 2 prefix "${allowedPrefix}"`);
+  }
+  const abs = path.resolve(rootDir, normalized);
+  const absRoot = path.resolve(rootDir);
+  if (!abs.startsWith(absRoot + path.sep) && abs !== absRoot) {
+    throw new Error(`Path escape rejected: ${relPath}`);
+  }
+  return abs;
+}
+
+/**
+ * Exact search/replace with whitespace-trimmed line-block fallback if Savant slightly shifted indentation.
+ */
+function applyReplaceText(original: string, search: string, replacement: string, relPath: string): string {
+  if (!search) {
+    throw new Error(`Empty "search" block for replace operation on ${relPath}`);
+  }
+  const exactIdx = original.indexOf(search);
+  if (exactIdx !== -1) {
+    return original.slice(0, exactIdx) + replacement + original.slice(exactIdx + search.length);
+  }
+
+  // Fallback: match by trimmed non-empty line sequence
+  const origLines = original.split("\n");
+  const searchLines = search.split("\n").map((l) => l.trim());
+  const n = searchLines.length;
+  for (let i = 0; i <= origLines.length - n; i++) {
+    let matched = true;
+    for (let j = 0; j < n; j++) {
+      if (origLines[i + j].trim() !== searchLines[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return [...origLines.slice(0, i), replacement, ...origLines.slice(i + n)].join("\n");
+    }
+  }
+
+  throw new Error(
+    `Replace anchor not found in ${relPath}. First 120 chars of search: ${JSON.stringify(search.slice(0, 120))}`
+  );
+}
+
+/**
+ * Pre-commit compile check via esbuild (<15ms) + relative import existence check.
+ * Guarantees broken syntax NEVER touches disk or crashes Vite HMR.
+ */
+async function validateStagedFiles(
+  rootDir: string,
+  staged: Map<string, string | null>
+): Promise<string[]> {
+  const errors: string[] = [];
+
+  for (const [relPath, content] of staged.entries()) {
+    if (content === null) continue;
+    const ext = path.extname(relPath).toLowerCase();
+    const loaderMap: Record<string, esbuild.Loader> = {
+      ".ts": "ts",
+      ".tsx": "tsx",
+      ".js": "js",
+      ".jsx": "jsx",
+      ".mjs": "js",
+      ".css": "css",
+      ".json": "json",
+    };
+    const loader = loaderMap[ext];
+    if (!loader) continue;
+
+    try {
+      await esbuild.transform(content, {
+        loader,
+        sourcefile: relPath,
+        target: "es2022",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Syntax/compile error in ${relPath}: ${msg}`);
+      continue;
+    }
+
+    // Verify relative ES imports resolve either in staged map or on disk
+    if (loader === "ts" || loader === "tsx" || loader === "js" || loader === "jsx") {
+      const importRe = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
+      let im: RegExpExecArray | null;
+      while ((im = importRe.exec(content)) !== null) {
+        const spec = im[1];
+        const baseDir = path.posix.dirname(relPath);
+        const resolved = path.posix.normalize(path.posix.join(baseDir, spec));
+        const tryPaths = [
+          resolved,
+          `${resolved}.ts`,
+          `${resolved}.tsx`,
+          `${resolved}.js`,
+          `${resolved}.jsx`,
+          `${resolved}/index.ts`,
+          `${resolved}/index.js`,
+        ];
+        const exists = tryPaths.some((candidate) => {
+          if (staged.has(candidate)) return staged.get(candidate) !== null;
+          return fs.existsSync(path.resolve(rootDir, candidate));
+        });
+        if (!exists) {
+          errors.push(`Unresolved relative import "${spec}" in ${relPath}`);
+        }
+      }
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Stage, validate via esbuild, and atomically apply a mutation plan to disk.
+ * Never leaves half-applied files if any validation check fails.
+ */
+export async function applyMutationPlan(
+  rootDir: string,
+  allowedPrefix: string,
+  plan: ParsedMutationPlan
+): Promise<AppliedPatchResult> {
+  if (plan.operations.length === 0) {
+    return {
+      summary: plan.summary,
+      spokenReply: plan.spokenReply,
+      filesChanged: [],
+      backups: [],
+      diffs: [],
+    };
+  }
+
+  const staged = new Map<string, string | null>();
+  const backupsMap = new Map<string, FileBackup>();
+  const diffs: Array<{ path: string; op: string; preview: string }> = [];
+
+  for (const op of plan.operations) {
+    const abs = assertSafePath(rootDir, allowedPrefix, op.path);
+    const rel = path.relative(rootDir, abs).split(path.sep).join("/");
+
+    if (!backupsMap.has(rel)) {
+      const existed = fs.existsSync(abs);
+      backupsMap.set(rel, {
+        relPath: rel,
+        existed,
+        previousContent: existed ? fs.readFileSync(abs, "utf-8") : null,
+      });
+    }
+
+    const currentContent = staged.has(rel)
+      ? staged.get(rel)
+      : backupsMap.get(rel)!.previousContent;
+
+    if (op.op === "create") {
+      staged.set(rel, op.content);
+      diffs.push({
+        path: rel,
+        op: backupsMap.get(rel)!.existed ? "overwrite" : "create",
+        preview: `+ ${op.content.split("\n").length} lines (${op.content.length} chars)`,
+      });
+    } else if (op.op === "replace") {
+      if (currentContent === null || currentContent === undefined) {
+        throw new Error(`Cannot replace in non-existent file: ${rel}`);
+      }
+      const next = applyReplaceText(currentContent, op.search, op.replace, rel);
+      staged.set(rel, next);
+      diffs.push({
+        path: rel,
+        op: "replace",
+        preview: `- ${op.search.split("\n").length}L -> + ${op.replace.split("\n").length}L`,
+      });
+    } else if (op.op === "delete") {
+      staged.set(rel, null);
+      diffs.push({
+        path: rel,
+        op: "delete",
+        preview: `deleted`,
+      });
+    }
+  }
+
+  // Hard pre-commit compile & import check
+  const validationErrors = await validateStagedFiles(rootDir, staged);
+  if (validationErrors.length > 0) {
+    throw new Error(`Pre-commit validation failed:\n${validationErrors.join("\n")}`);
+  }
+
+  // Commit atomically to disk
+  const filesChanged: string[] = [];
+  for (const [rel, content] of staged.entries()) {
+    const abs = path.resolve(rootDir, rel);
+    if (content === null) {
+      if (fs.existsSync(abs)) fs.unlinkSync(abs);
+    } else {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, "utf-8");
+    }
+    filesChanged.push(rel);
+  }
+
+  return {
+    summary: plan.summary,
+    spokenReply: plan.spokenReply,
+    filesChanged,
+    backups: Array.from(backupsMap.values()),
+    diffs,
+  };
+}
+
+/** Restore exact disk state from a previous AppliedPatchResult backup. */
+export function revertBackups(rootDir: string, backups: FileBackup[]): string[] {
+  const reverted: string[] = [];
+  for (const b of backups) {
+    const abs = path.resolve(rootDir, b.relPath);
+    if (b.existed && b.previousContent !== null) {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, b.previousContent, "utf-8");
+    } else if (!b.existed && fs.existsSync(abs)) {
+      fs.unlinkSync(abs);
+    }
+    reverted.push(b.relPath);
+  }
+  return reverted;
+}

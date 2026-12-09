@@ -1,0 +1,232 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Plugin, ViteDevServer } from "vite";
+import { loadTornusConfig } from "./config";
+import { buildHudScript } from "./hudInject";
+import { KnowledgePipeline } from "./knowledgePipeline";
+import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
+import { SavantClient } from "./savantClient";
+import { TornusSession } from "./session";
+import { SnapClient } from "./snapClient";
+
+export interface TornusPluginOptions {
+  mode: "world" | "wrap";
+  repoRoot: string;
+  targetDir?: string;
+  targetMaxTokens?: number;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString("utf-8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(body);
+}
+
+function beginSse(res: ServerResponse): (evt: unknown) => void {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+  return (evt: unknown) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+    }
+  };
+}
+
+export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
+  const cfg = loadTornusConfig(options.repoRoot);
+  const maxTokens = options.targetMaxTokens ?? cfg.targetMaxContextTokens;
+
+  let packed: PackedContext;
+  if (options.mode === "world") {
+    packed = packWorldContext(options.repoRoot, maxTokens);
+  } else {
+    packed = packWrappedAppContext(options.targetDir ?? options.repoRoot, maxTokens);
+  }
+
+  const session = new TornusSession(cfg, packed);
+  const snapClient = new SnapClient(cfg);
+  const dialogueClient = new SavantClient(cfg);
+  const knowledge = new KnowledgePipeline(options.repoRoot);
+
+  console.log(
+    `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Packed ${packed.totalFiles} files (${(
+      packed.totalBytes /
+      1024 /
+      1024
+    ).toFixed(2)} MB, ~${(packed.estTokens / 1_000_000).toFixed(2)}M tokens) | Prefix=${packed.prefixHash}\n`
+  );
+
+  return {
+    name: "tornus-live-engine",
+
+    transformIndexHtml(html) {
+      const scriptTag = `<script type="module" src="/@tornus/hud.js"></script>`;
+      return html.includes("</body>")
+        ? html.replace("</body>", `${scriptTag}\n</body>`)
+        : `${html}\n${scriptTag}`;
+    },
+
+    configureServer(server: ViteDevServer) {
+      const hudSource = buildHudScript(options.mode);
+
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? "/";
+        const parsedUrl = new URL(rawUrl, "http://localhost");
+        const pathname = parsedUrl.pathname;
+
+        // Serve injected floating Tornus HUD
+        if (pathname === "/@tornus/hud.js") {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(hudSource);
+          return;
+        }
+
+        // Session status & Stratified Context breakdown
+        if (pathname === "/api/tornus/status" && req.method === "GET") {
+          sendJson(res, 200, session.getStatus());
+          return;
+        }
+
+        // Warm Turn-1 prefix in SubQ Savant KV cache
+        if (pathname === "/api/tornus/prime" && req.method === "POST") {
+          const emit = beginSse(res);
+          try {
+            const status = await session.prime((evt) => emit(evt));
+            emit({ type: "done", record: null, status });
+          } catch (err) {
+            emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+          } finally {
+            res.end();
+          }
+          return;
+        }
+
+        // Stream live voice/text mutation over frozen Turn-1 + Append-Only Delta Tape
+        if (pathname === "/api/tornus/mutate" && req.method === "POST") {
+          const emit = beginSse(res);
+          try {
+            const body = await readJsonBody(req);
+            await session.mutate(String(body.instruction ?? ""), body.liveState, (evt) => emit(evt));
+          } catch (err) {
+            emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+          } finally {
+            res.end();
+          }
+          return;
+        }
+
+        // Instant Undo (reverts files & pops tail turn, preserving Turn-1..N-1 cache)
+        if (pathname === "/api/tornus/undo" && req.method === "POST") {
+          try {
+            const out = session.undo();
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Live Knowledge Pipeline (hydrates real historical/subject facts on demand for spoken NPCs)
+        if (pathname === "/api/knowledge/fetch" && req.method === "GET") {
+          try {
+            const topic = parsedUrl.searchParams.get("topic") ?? "";
+            const digest = await knowledge.fetchTopic(topic);
+            sendJson(res, 200, digest);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // SubQ Snap (/v1/systemone) real-time calibrated NPC decision cortex
+        if (pathname === "/api/npc/decide" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const result = await snapClient.decide({
+              npcId: String(body.npcId ?? "npc"),
+              persona: String(body.persona ?? ""),
+              situation: String(body.situation ?? ""),
+              choices: Array.isArray(body.choices) ? body.choices.map(String) : ["idle"],
+            });
+            sendJson(res, 200, result);
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Short in-character NPC dialogue endpoint (stateless small prompt so it stays fast!)
+        if (pathname === "/api/npc/speak" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const name = String(body.name ?? "Character");
+            const persona = String(body.persona ?? "");
+            const knowledgeText = String(body.knowledge ?? "").slice(0, 1800);
+            const situation = String(body.situation ?? "");
+            const recent = Array.isArray(body.recentDialogue)
+              ? body.recentDialogue.slice(-6).map(String).join("\n")
+              : "";
+
+            const t0 = performance.now();
+            const reply = await dialogueClient.chatStream(
+              [
+                {
+                  role: "system",
+                  content: `You are roleplaying ${name} inside a live 3D courtyard. Stay strictly in character, grounded in the provided historical/biographical context. Respond with 1–2 punchy, memorable spoken sentences (under 32 words total). Output ONLY the spoken line with no quotes or stage directions.`,
+                },
+                {
+                  role: "user",
+                  content: [
+                    `PERSONA: ${persona}`,
+                    knowledgeText ? `REAL REFERENCE CONTEXT:\n${knowledgeText}` : "",
+                    recent ? `RECENT CONVERSATION:\n${recent}` : "",
+                    `CURRENT SITUATION: ${situation}`,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                },
+              ],
+              {
+                maxTokens: 1024,
+                reasoningEffort: "low",
+                runName: `tornus_npc_speak_${name.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+                timeoutMs: 30_000,
+                maxRetries: 2,
+              }
+            );
+            sendJson(res, 200, {
+              text: reply.content.trim().replace(/^["']|["']$/g, "") || "...",
+              latencyMs: Math.round(performance.now() - t0),
+              model: reply.model,
+            });
+          } catch (err) {
+            sendJson(res, 200, {
+              text: "...",
+              latencyMs: 0,
+              model: "fallback",
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
+
+        next();
+      });
+    },
+  };
+}

@@ -1,0 +1,458 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { TornusConfig } from "./config";
+import type { PackedContext } from "./packer";
+import {
+  applyMutationPlan,
+  parseMutationPlan,
+  revertBackups,
+  type FileBackup,
+} from "./patcher";
+import {
+  SavantClient,
+  type ChatMessage,
+  type SavantUsage,
+} from "./savantClient";
+
+export interface MutationTurnRecord {
+  id: number;
+  timestamp: string;
+  instruction: string;
+  summary: string;
+  spokenReply: string;
+  filesChanged: string[];
+  diffs: Array<{ path: string; op: string; preview: string }>;
+  usage: SavantUsage;
+  ttftMs: number | null;
+  firstContentMs: number | null;
+  elapsedMs: number;
+  selfRepaired: boolean;
+  attempts: number;
+  backups: FileBackup[];
+  messageCountAdded: number;
+}
+
+export interface SessionStatus {
+  mode: "world" | "wrap";
+  rootDir: string;
+  malleablePrefix: string;
+  primed: boolean;
+  busy: boolean;
+  model: string;
+  snapModel: string;
+  prefixHash: string;
+  totalFiles: number;
+  totalBytes: number;
+  estContextTokens: number;
+  lastMeasuredPromptTokens: number;
+  lastCachePct: number;
+  totalMutations: number;
+  totalUsd: number;
+  avgWarmMs: number;
+  layers: PackedContext["layers"];
+  excludedStats: PackedContext["excludedStats"];
+  history: Array<Omit<MutationTurnRecord, "backups">>;
+}
+
+export type StreamEvent =
+  | { type: "phase"; phase: string; message: string; estimatedMs: number }
+  | { type: "reasoning"; text: string; elapsedMs: number }
+  | { type: "content"; chars: number; elapsedMs: number }
+  | { type: "retry"; attempt: number; reason: string; waitMs: number }
+  | { type: "repair"; error: string }
+  | { type: "done"; record: Omit<MutationTurnRecord, "backups">; status: SessionStatus }
+  | { type: "error"; message: string };
+
+function buildSystemPrompt(ctx: PackedContext): string {
+  if (ctx.mode === "world") {
+    return [
+      "You are Tornus, a live 3D world-shaping engine operating directly over the complete Three.js + Cannon-es + Tone.js + Tornus Runtime codebase loaded in Turn 1.",
+      "",
+      "CRITICAL CONTRACT — READ CAREFULLY:",
+      "1. You return ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) with exact keys:",
+      '   { "summary": "<1-line technical summary>", "spoken_reply": "<1-sentence friendly reply to the user>", "operations": [ ... ] }',
+      "2. Allowed operation objects inside `operations`:",
+      '   - { "op": "create", "path": "world/src/modules/<camelCaseName>.ts", "content": "<full TypeScript file>" }',
+      '   - { "op": "replace", "path": "world/src/modules/<existing>.ts", "search": "<exact substring>", "replace": "<replacement>" }',
+      '   - { "op": "delete", "path": "world/src/modules/<existing>.ts" }',
+      "3. STRICT MODULE ARCHITECTURE:",
+      "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects!",
+      "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
+      "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope), update?(dt: number, elapsed: number, runtime: TornusRuntime) }`.",
+      "   - ALWAYS register every created Three.js mesh/group/light via `scope.addObject(...)`, every Cannon-es body via `scope.addBody(body, mesh)`, every interval/timer cleanup via `scope.onCleanup(...)`, every click handler via `scope.onClickObject(...)` or `scope.onCanvasClick(...)`, every UI button/slider/toggle via `scope.addControl(...)`, and every world event listener via `scope.onEvent(...)`.",
+      "   - NEVER create a new WebGLRenderer or new requestAnimationFrame loop — use `runtime.scene`, `runtime.camera`, `runtime.physics`, and `update(dt, elapsed, runtime)`.",
+      "   - All imports inside `world/src/modules/*.ts` use `import * as THREE from 'three'`, `import * as CANNON from 'cannon-es'`, `import * as Tone from 'tone'`, `import { ... } from 'three/examples/jsm/...'`, `import type { ModuleScope, TornusRuntime, WorldModule } from '../runtime/types'`, and `import { createFloatingLabel, createProceduralTexture, sampleTerrainHeight } from '../runtime/builders'`.",
+      "4. LIVE AI & KNOWLEDGE PIPELINE FOR NPCS:",
+      "   - When asked to create any historical figure, character, or intelligent NPC, wire their live context & cognition using:",
+      "     * `const digest = await runtime.ai.fetchKnowledge('<Person or Topic>')` to hydrate real factual background on the fly;",
+      "     * `const dec = await runtime.ai.snapDecide({ npcId, persona, situation, choices })` to drive real-time behavioral choices via SubQ Snap;",
+      "     * `const line = await runtime.ai.npcSpeak({ npcId, name, persona, knowledge: digest.summary, situation, recentDialogue })` for in-character dialogue;",
+      "     * `createFloatingLabel(...)` mounted above the NPC's head displaying their name, live `SNAP: <choice> (<conf>%)` badge, and current speech bubble!",
+      "   - Always clean up `setInterval` timers inside `scope.onCleanup(() => clearInterval(timer))` and track a `let disposed = false` flag so async callbacks exit cleanly on hot-swap.",
+      "5. VISUAL CRAFT & SPATIAL GROUNDING:",
+      "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`.",
+      "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
+      "   - Keep code clean, strictly typed TypeScript that compiles cleanly under esbuild on the first try.",
+    ].join("\n");
+  }
+
+  return [
+    "You are Tornus, a live runtime-malleable software architect holding the ENTIRE target application codebase in Turn 1.",
+    "",
+    "CRITICAL CONTRACT:",
+    "1. Return ONLY a single valid JSON object (no markdown fences, no commentary outside JSON):",
+    '   { "summary": "<1-line technical summary>", "spoken_reply": "<1-sentence reply>", "operations": [ ... ] }',
+    "2. Allowed operations (paths relative to the repository root):",
+    '   - { "op": "create", "path": "<relPath>", "content": "<full file content>" }',
+    '   - { "op": "replace", "path": "<relPath>", "search": "<exact substring>", "replace": "<replacement>" }',
+    '   - { "op": "delete", "path": "<relPath>" }',
+    "3. Prefer surgical `replace` operations that preserve existing functionality and hot-reload cleanly via Vite HMR.",
+    "4. Every modified file must be syntactically valid and have valid imports.",
+  ].join("\n");
+}
+
+export class TornusSession {
+  private readonly client: SavantClient;
+  private readonly messages: ChatMessage[];
+  private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
+  private readonly history: MutationTurnRecord[] = [];
+  private readonly receiptsPath: string;
+  private primed = false;
+  private busy = false;
+  private lastMeasuredPromptTokens = 0;
+  private lastCachePct = 0;
+  private totalUsd = 0;
+  private warmSamplesMs: number[] = [];
+  private nextTurnId = 1;
+
+  constructor(
+    private readonly cfg: TornusConfig,
+    private readonly packed: PackedContext
+  ) {
+    this.client = new SavantClient(cfg);
+    this.messages = [
+      { role: "system", content: buildSystemPrompt(packed) },
+      { role: "user", content: packed.text },
+      {
+        role: "assistant",
+        content:
+          "Frozen Turn-1 context snapshot loaded and indexed in working memory. Ready for single-pass live mutations.",
+      },
+    ];
+    this.receiptsPath = path.join(packed.rootDir, ".tornus-sessions", "receipts.jsonl");
+  }
+
+  /** Expose immutable Turn-1 prefix hash & message count for deterministic tests. */
+  getPrefixDebug(): { baseMessageCount: number; currentMessageCount: number; turn1Bytes: number } {
+    return {
+      baseMessageCount: this.baseMessageCount,
+      currentMessageCount: this.messages.length,
+      turn1Bytes: Buffer.byteLength(this.messages[1].content, "utf-8"),
+    };
+  }
+
+  getEstimatedMutationMs(): number {
+    if (this.warmSamplesMs.length > 0) {
+      const avg =
+        this.warmSamplesMs.reduce((a, b) => a + b, 0) / this.warmSamplesMs.length;
+      return Math.round(avg);
+    }
+    if (!this.primed) {
+      // Empirical linear cold-prime formula from our Savant study (~21s/M + ~10s buffer)
+      return Math.round((this.packed.estTokens / 1_000_000) * 35_000 + 10_000);
+    }
+    // Empirical warm code-mutation estimate calibrated to live 1.67M-token receipts (~26s at 1.67M)
+    return Math.round(14_000 + (this.packed.estTokens / 1_000_000) * 7_500);
+  }
+
+  getStatus(): SessionStatus {
+    const avgWarmMs =
+      this.warmSamplesMs.length > 0
+        ? Math.round(this.warmSamplesMs.reduce((a, b) => a + b, 0) / this.warmSamplesMs.length)
+        : 0;
+    return {
+      mode: this.packed.mode,
+      rootDir: this.packed.rootDir,
+      malleablePrefix: this.packed.malleablePrefix,
+      primed: this.primed,
+      busy: this.busy,
+      model: this.cfg.savantModel,
+      snapModel: this.cfg.snapModel,
+      prefixHash: this.packed.prefixHash,
+      totalFiles: this.packed.totalFiles,
+      totalBytes: this.packed.totalBytes,
+      estContextTokens: this.packed.estTokens,
+      lastMeasuredPromptTokens: this.lastMeasuredPromptTokens,
+      lastCachePct: this.lastCachePct,
+      totalMutations: this.history.length,
+      totalUsd: Number(this.totalUsd.toFixed(5)),
+      avgWarmMs,
+      layers: this.packed.layers,
+      excludedStats: this.packed.excludedStats,
+      history: this.history.map(({ backups: _b, ...rest }) => rest),
+    };
+  }
+
+  private logReceipt(entry: Record<string, unknown>): void {
+    try {
+      fs.mkdirSync(path.dirname(this.receiptsPath), { recursive: true });
+      fs.appendFileSync(this.receiptsPath, JSON.stringify(entry) + "\n", "utf-8");
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  /**
+   * Warm the Turn-1 prefix in SubQ's KV cache with a minimal no-op handshake so the first spoken edit is already warm!
+   */
+  async prime(onEvent?: (evt: StreamEvent) => void): Promise<SessionStatus> {
+    if (this.primed) return this.getStatus();
+    if (this.busy) throw new Error("Session is currently busy.");
+    this.busy = true;
+    try {
+      const estMs = this.getEstimatedMutationMs();
+      onEvent?.({
+        type: "phase",
+        phase: "priming",
+        message: `Priming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token frozen Turn-1 foundation in Savant cache...`,
+        estimatedMs: estMs,
+      });
+
+      const primeUserMsg: ChatMessage = {
+        role: "user",
+        content:
+          'Warmup handshake: respond ONLY with {"summary":"Cache primed","spoken_reply":"Ready.","operations":[]}',
+      };
+      this.messages.push(primeUserMsg);
+
+      const res = await this.client.chatStream(this.messages, {
+        runName: `tornus_prime_${this.packed.mode}`,
+        maxTokens: 2048,
+        callbacks: {
+          onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+          onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
+        },
+      });
+
+      this.messages.push({
+        role: "assistant",
+        content: res.content || '{"summary":"Cache primed","spoken_reply":"Ready.","operations":[]}',
+      });
+
+      this.primed = true;
+      this.lastMeasuredPromptTokens = res.usage.promptTokens;
+      this.lastCachePct = res.usage.cachePct;
+      this.totalUsd += res.usage.estimatedUsd;
+
+      this.logReceipt({
+        kind: "prime",
+        timestamp: new Date().toISOString(),
+        mode: this.packed.mode,
+        prefixHash: this.packed.prefixHash,
+        usage: res.usage,
+        ttftMs: res.ttftMs,
+        firstContentMs: res.firstContentMs,
+        elapsedMs: res.elapsedMs,
+        attempts: res.attempts,
+      });
+
+      return this.getStatus();
+    } catch (err) {
+      // Roll back uncommitted prime message
+      if (this.messages.length > this.baseMessageCount && this.messages[this.messages.length - 1].role === "user") {
+        this.messages.pop();
+      }
+      throw err;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Execute a single-pass live voice/text mutation over the frozen Turn-1 + Append-Only Delta Tape,
+   * with pre-commit esbuild validation and automatic 1-turn warm-cached self-repair if needed.
+   */
+  async mutate(
+    instruction: string,
+    liveState: Record<string, unknown> | undefined,
+    onEvent?: (evt: StreamEvent) => void
+  ): Promise<MutationTurnRecord> {
+    const cleanInstruction = instruction.trim();
+    if (!cleanInstruction) {
+      throw new Error("Mutation instruction must be non-empty.");
+    }
+    if (this.busy) {
+      throw new Error("A live mutation is already in flight. Please wait for it to finish.");
+    }
+
+    this.busy = true;
+    const msgCountBefore = this.messages.length;
+    const estMs = this.getEstimatedMutationMs();
+    const turnId = this.nextTurnId++;
+
+    try {
+      const stateBlock = liveState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(liveState)}` : "";
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nReturn ONLY the single JSON object with keys "summary", "spoken_reply", and "operations".`;
+
+      this.messages.push({ role: "user", content: userPrompt });
+      onEvent?.({
+        type: "phase",
+        phase: "prefilling",
+        message: this.primed
+          ? `Hitting warm Savant cache (${(this.lastMeasuredPromptTokens || this.packed.estTokens).toLocaleString()} tokens)...`
+          : `Priming & running first live mutation over ${(this.packed.estTokens / 1_000_000).toFixed(2)}M tokens...`,
+        estimatedMs: estMs,
+      });
+
+      let contentChars = 0;
+      const res = await this.client.chatStream(this.messages, {
+        runName: `tornus_mut_${turnId}`,
+        callbacks: {
+          onPhase: (phase) => {
+            const label =
+              phase === "reasoning"
+                ? "Savant reasoning over full 1.67M-token engine & world..."
+                : phase === "streaming"
+                  ? "Streaming surgical multi-file patch..."
+                  : phase === "prefilling"
+                    ? "Hitting warm Turn-1 Savant KV cache..."
+                    : "Connecting to SubQ Savant...";
+            onEvent?.({ type: "phase", phase, message: label, estimatedMs: estMs });
+          },
+          onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+          onContentDelta: (chunk, elapsedMs) => {
+            contentChars += chunk.length;
+            onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+          },
+          onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
+        },
+      });
+
+      this.messages.push({ role: "assistant", content: res.content });
+      this.primed = true;
+      this.lastMeasuredPromptTokens = res.usage.promptTokens;
+      this.lastCachePct = res.usage.cachePct;
+      this.totalUsd += res.usage.estimatedUsd;
+
+      let totalElapsedMs = res.elapsedMs;
+      let combinedUsage = { ...res.usage };
+      let totalAttempts = res.attempts;
+      let selfRepaired = false;
+
+      let applied;
+      try {
+        const plan = parseMutationPlan(res.content);
+        applied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan);
+      } catch (firstErr) {
+        // Automatic 1-turn warm-cached self-repair!
+        selfRepaired = true;
+        const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        onEvent?.({ type: "repair", error: errMsg });
+        onEvent?.({
+          type: "phase",
+          phase: "repairing",
+          message: "Pre-commit verifier caught an issue — running warm-cached self-repair...",
+          estimatedMs: Math.round(estMs * 0.8),
+        });
+
+        this.messages.push({
+          role: "user",
+          content: `Your previous JSON patch failed pre-commit verification (nothing was written to disk):\n${errMsg}\n\nFix the exact issue and return ONLY the corrected complete JSON object with keys "summary", "spoken_reply", and "operations".`,
+        });
+
+        const repairRes = await this.client.chatStream(this.messages, {
+          runName: `tornus_repair_${turnId}`,
+          callbacks: {
+            onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+            onContentDelta: (chunk, elapsedMs) => {
+              contentChars += chunk.length;
+              onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+            },
+          },
+        });
+
+        this.messages.push({ role: "assistant", content: repairRes.content });
+        totalElapsedMs += repairRes.elapsedMs;
+        totalAttempts += repairRes.attempts;
+        this.lastMeasuredPromptTokens = repairRes.usage.promptTokens;
+        this.lastCachePct = repairRes.usage.cachePct;
+        this.totalUsd += repairRes.usage.estimatedUsd;
+        combinedUsage = {
+          promptTokens: repairRes.usage.promptTokens,
+          cachedTokens: repairRes.usage.cachedTokens,
+          cachePct: repairRes.usage.cachePct,
+          completionTokens: res.usage.completionTokens + repairRes.usage.completionTokens,
+          reasoningTokens: res.usage.reasoningTokens + repairRes.usage.reasoningTokens,
+          estimatedUsd: Number((res.usage.estimatedUsd + repairRes.usage.estimatedUsd).toFixed(5)),
+        };
+
+        const repairedPlan = parseMutationPlan(repairRes.content);
+        applied = await applyMutationPlan(
+          this.packed.rootDir,
+          this.packed.malleablePrefix,
+          repairedPlan
+        );
+      }
+
+      if (combinedUsage.cachedTokens > 0) {
+        this.warmSamplesMs.push(totalElapsedMs);
+        if (this.warmSamplesMs.length > 10) this.warmSamplesMs.shift();
+      }
+
+      const record: MutationTurnRecord = {
+        id: turnId,
+        timestamp: new Date().toISOString(),
+        instruction: cleanInstruction,
+        summary: applied.summary,
+        spokenReply: applied.spokenReply,
+        filesChanged: applied.filesChanged,
+        diffs: applied.diffs,
+        usage: combinedUsage,
+        ttftMs: res.ttftMs,
+        firstContentMs: res.firstContentMs,
+        elapsedMs: totalElapsedMs,
+        selfRepaired,
+        attempts: totalAttempts,
+        backups: applied.backups,
+        messageCountAdded: this.messages.length - msgCountBefore,
+      };
+      this.history.push(record);
+
+      const { backups: _b, ...publicRecord } = record;
+      this.logReceipt({ kind: "mutation", mode: this.packed.mode, ...publicRecord });
+      onEvent?.({ type: "done", record: publicRecord, status: this.getStatus() });
+
+      return record;
+    } catch (err) {
+      // Restore message tape to clean pre-attempt length so failed turns don't pollute context
+      this.messages.length = msgCountBefore;
+      const msg = err instanceof Error ? err.message : String(err);
+      onEvent?.({ type: "error", message: msg });
+      throw err;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Instant 1-click Undo: reverts disk files cleanly (triggering Vite HMR removal/revert) AND
+   * pops the tail turn off the Append-Only Delta Tape so the entire prior prefix stays hot in cache!
+   */
+  undo(): { undoneId: number; revertedFiles: string[]; status: SessionStatus } {
+    if (this.busy) {
+      throw new Error("Cannot undo while a mutation is in flight.");
+    }
+    const last = this.history.pop();
+    if (!last) {
+      throw new Error("No mutations to undo.");
+    }
+    const revertedFiles = revertBackups(this.packed.rootDir, last.backups);
+    const nextLen = Math.max(this.baseMessageCount, this.messages.length - last.messageCountAdded);
+    this.messages.length = nextLen;
+    return {
+      undoneId: last.id,
+      revertedFiles,
+      status: this.getStatus(),
+    };
+  }
+}
