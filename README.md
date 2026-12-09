@@ -4,7 +4,9 @@
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
-Traditional coding agents treat software as a static artifact edited offline: open an IDE, grep 30 files across 15 sequential turns, wait 3–5 minutes, rebuild, restart. **Tornus** crosses into a different plane of operating by holding the entire engine capability surface and application codebase hot in a single **1.67M-token SubQ Savant prefix** (`99.9%+` cached via an append-only delta tape), wiring live behavioral decisions to **SubQ Snap**, and hot-swapping verified code directly into the running application via Vite HMR — without resetting your session, camera, or world state.
+Today, repositories sit at the center of software and users sit downstream of frozen releases. When a running program carries its own 4M-token cached context, **the live experience becomes the source of truth**: the developer ships **Layer 1** (the invariants, engine, and capability rules that cannot break) frozen in cache, the user owns **Layer 2** as live clay reshaped in real time from inside the app, and **git becomes the backup ledger** via 1-click checkpoints.
+
+And for smaller applications that don't fill 4M tokens on their own, Tornus uses the leftover window for **proactive expertise preloading** (`--knowledge`): load entire SDK source trees, platform documentation sets, or domain references into Layer 1 up front so the agent already holds the full space of what the software can become — no search loops, no guessing docs.
 
 ---
 
@@ -20,12 +22,14 @@ Walk around a sunlit 3D courtyard (`Three.js` + `Cannon-es` physics + `Tone.js` 
 Every edit writes and hot-swaps real TypeScript modules under `world/src/modules/*.ts` in a single pass — zero pre-canned cheat switches, zero full-page reloads, zero camera resets.
 
 ### Mode 2: Existing-App Wrap Mode (`npm run wrap -- <path-to-any-vite-app>`)
-Point Tornus at **any** local Vite/web repository (up to 3.4M tokens). Tornus packs the codebase into Turn 1, injects its Shadow-DOM Voice + Radial Progress Donut HUD via a Vite plugin, and lets you talk buttons, sliders, filters, themes, and behaviors straight into your running app:
+Point Tornus at **any** local Vite/web repository (up to 3.4M tokens). Tornus packs the codebase into Layer 2, optionally preloads entire SDKs, platform docs, or domain references into leftover Layer 1 context via `--knowledge`, injects its Shadow-DOM Voice + Radial Progress Donut + 1-click **Save** checkpoint HUD, and lets you talk buttons, sliders, filters, themes, and behaviors straight into your running app:
 
 ```bash
 npm run wrap -- examples/demo-app
-# or any external Vite codebase on disk:
-npm run wrap -- /path/to/your-vite-app
+# or preload leftover Layer 1 context with full SDK/platform docs for a small app:
+npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
+# or point at any external Vite codebase on disk:
+npm run wrap -- /path/to/your-vite-app --knowledge /path/to/sdk-docs
 ```
 
 ---

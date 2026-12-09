@@ -374,6 +374,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <span id="cache-pill" class="pill amber">Cold</span>
       <span id="cost-pill" class="pill">$0.000</span>
       <button id="prime-btn" class="btn-sm" title="Warm Turn-1 prefix in Savant KV cache">Prime</button>
+      <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
     </div>
@@ -435,6 +436,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const cachePill = $("cache-pill");
   const costPill = $("cost-pill");
   const primeBtn = $("prime-btn");
+  const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
   const drawer = $("drawer");
@@ -529,6 +531,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       primeBtn.style.display = "";
     }
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
+    saveBtn.disabled = busy || !st.unsavedMutations;
+    saveBtn.textContent = st.unsavedMutations ? "Save (" + st.unsavedMutations + ")" : "Save";
     undoBtn.disabled = busy || !st.totalMutations;
 
     const l1 = st.layers?.layer1_capability;
@@ -585,6 +589,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     busy = true;
     sendBtn.disabled = true;
     primeBtn.disabled = true;
+    saveBtn.disabled = true;
     undoBtn.disabled = true;
     startDonut(progressEstMs, defaultPhase);
 
@@ -686,6 +691,34 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   primeBtn.addEventListener("click", () => {
     void streamSsePost("/api/tornus/prime", {}, "Priming frozen Turn-1 context in Savant cache...");
+  });
+
+  saveBtn.addEventListener("click", async () => {
+    if (busy) return;
+    saveBtn.disabled = true;
+    try {
+      const r = await fetch("/api/tornus/checkpoint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await r.json();
+      if (r.ok) {
+        renderStatus(data.status);
+        startDonut(1000, "Checkpoint saved");
+        finishDonut(
+          true,
+          "Checkpoint locked (" + (data.sha || "local") + ")",
+          data.committed
+            ? "Committed " + data.files.length + " file(s) to local git — live app is source of truth."
+            : "Saved local snapshot of " + data.files.length + " file(s)."
+        );
+      }
+    } catch {
+      // ignore
+    } finally {
+      await refreshStatus();
+    }
   });
 
   undoBtn.addEventListener("click", async () => {

@@ -13,6 +13,7 @@ export interface TornusPluginOptions {
   repoRoot: string;
   targetDir?: string;
   targetMaxTokens?: number;
+  knowledgePaths?: string[];
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<any> {
@@ -53,7 +54,11 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   if (options.mode === "world") {
     packed = packWorldContext(options.repoRoot, maxTokens);
   } else {
-    packed = packWrappedAppContext(options.targetDir ?? options.repoRoot, maxTokens);
+    packed = packWrappedAppContext(
+      options.targetDir ?? options.repoRoot,
+      maxTokens,
+      options.knowledgePaths ?? []
+    );
   }
 
   const session = new TornusSession(cfg, packed);
@@ -134,6 +139,20 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
         if (pathname === "/api/tornus/undo" && req.method === "POST") {
           try {
             const out = session.undo();
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // 1-click Save Checkpoint (commits accepted live mutations to local git history)
+        if (pathname === "/api/tornus/checkpoint" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const out = session.checkpoint(
+              typeof body?.message === "string" ? body.message : undefined
+            );
             sendJson(res, 200, out);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

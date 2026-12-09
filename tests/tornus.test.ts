@@ -42,6 +42,25 @@ test("Wrap mode packs external Vite app and rejects missing directory (failing c
     /not found/i,
     "Failing control: non-existent directory must throw"
   );
+
+  // Proactive --knowledge preloading fills leftover Layer 1 budget for small apps
+  const enriched = packWrappedAppContext(demoDir, 1_500_000, [
+    path.join(repoRoot, "node_modules/tone/build/esm/instrument"),
+  ]);
+  assert.ok(
+    enriched.layers.layer1_capability.files >= 25,
+    "Preloaded knowledge pack must populate Layer 1"
+  );
+  assert.ok(
+    enriched.files.some((f) => f.relPath.startsWith("@knowledge/instrument/")),
+    "Knowledge pack files should be namespaced under @knowledge/"
+  );
+
+  assert.throws(
+    () => packWrappedAppContext(demoDir, 1_500_000, [path.join(repoRoot, "missing-knowledge-dir")]),
+    /Knowledge pack path not found/i,
+    "Failing control: missing knowledge pack must throw"
+  );
 });
 
 test("Patcher parser handles bare JSON, fenced JSON, and trailing prose", () => {
@@ -140,4 +159,5 @@ test("TornusSession initializes immutable Turn-1 prefix structure cleanly", () =
   assert.equal(dbg.currentMessageCount, 3);
   assert.equal(dbg.turn1Bytes, Buffer.byteLength(packed.text, "utf-8"));
   assert.throws(() => session.undo(), /No mutations to undo/i);
+  assert.throws(() => session.checkpoint(), /No unsaved live mutations/i);
 });

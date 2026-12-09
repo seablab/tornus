@@ -375,11 +375,14 @@ export function packWorldContext(
 
 /**
  * Pack Stratified Context for Mode 2: Existing-App Wrap Mode (`tornus wrap <targetDir>`).
- * Packs the target application's entire source tree into Layer 2 and configs/types into Layer 1.
+ * Packs the target application's entire source tree into Layer 2, configs/types into Layer 1,
+ * and proactively preloads optional `--knowledge` dirs/files (SDKs, platform docs, domain corpora)
+ * into the remaining Layer 1 budget up to `targetMaxTokens`.
  */
 export function packWrappedAppContext(
   targetDir: string,
-  targetMaxTokens = 3_400_000
+  targetMaxTokens = 3_400_000,
+  knowledgePaths: string[] = []
 ): PackedContext {
   const absTarget = path.resolve(targetDir);
   if (!fs.existsSync(absTarget)) {
@@ -393,6 +396,7 @@ export function packWrappedAppContext(
   });
 
   const items: Array<{ meta: PackedFile; content: string }> = [];
+  const seen = new Set<string>();
   let runningTokens = 0;
 
   for (const abs of allFiles) {
@@ -416,8 +420,38 @@ export function packWrappedAppContext(
       excludedCounter.bytes += entry.meta.bytes;
       continue;
     }
+    seen.add(abs);
     runningTokens += entry.meta.estTokens;
     items.push(entry);
+  }
+
+  // Proactively preload optional external knowledge/SDK packs into leftover Layer 1 budget
+  for (const rawPack of knowledgePaths) {
+    const absPack = path.resolve(rawPack);
+    if (!fs.existsSync(absPack)) {
+      throw new Error(`Knowledge pack path not found: ${absPack}`);
+    }
+    const stat = fs.statSync(absPack);
+    const packName = path.basename(absPack);
+    const packFiles = stat.isDirectory()
+      ? walkFiles(absPack, { skipNodeModules: false, maxFileBytes: 350_000, excludedCounter })
+      : [absPack];
+
+    for (const pf of packFiles) {
+      if (seen.has(pf)) continue;
+      const relInside = stat.isDirectory()
+        ? path.posix.join(`@knowledge/${packName}`, path.relative(absPack, pf).split(path.sep).join("/"))
+        : `@knowledge/${packName}`;
+      const entry = buildFileEntry(absTarget, pf, "layer1_capability", `knowledge:${packName}`, relInside);
+      if (runningTokens + entry.meta.estTokens > targetMaxTokens) {
+        excludedCounter.files++;
+        excludedCounter.bytes += entry.meta.bytes;
+        continue;
+      }
+      seen.add(pf);
+      runningTokens += entry.meta.estTokens;
+      items.push(entry);
+    }
   }
 
   const l1Stats = makeEmptyLayerStats();

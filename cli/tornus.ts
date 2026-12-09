@@ -21,6 +21,16 @@ function parseFlag(args: string[], flag: string): string | undefined {
   return undefined;
 }
 
+function parseKnowledgeFlags(args: string[]): string[] {
+  const raw = parseFlag(args, "--knowledge");
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((p) => path.resolve(process.cwd(), p));
+}
+
 function printHelp(): void {
   console.log(`
 Tornus — Live Runtime-Malleable Software on SubQ Savant (4M Context) + SubQ Snap
@@ -29,10 +39,11 @@ Usage:
   tornus world [--port 5173] [--max-tokens 1850000]
       Launch Mode 1: The Live 3D Malleable World (Three.js + Cannon-es + Tone.js + Snap SDK frozen in Turn 1).
 
-  tornus wrap <target-app-dir> [--port 5174] [--max-tokens 3400000]
+  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--port 5174] [--max-tokens 3400000]
       Launch Mode 2: Wrap ANY existing Vite/web codebase so you can talk live features directly into it.
+      Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
 
-  tornus inspect [target-app-dir] [--max-tokens 1850000]
+  tornus inspect [target-app-dir] [--knowledge <dir1,dir2>] [--max-tokens 1850000]
       Print the Stratified Context Architecture breakdown (Layer 0 excluded, Layer 1 frozen, Layer 2 malleable).
 
   tornus bench [--live]
@@ -67,7 +78,12 @@ async function runWorld(args: string[]): Promise<void> {
 }
 
 async function runWrap(args: string[]): Promise<void> {
-  const positional = args.filter((a) => !a.startsWith("-"));
+  const flagValues = new Set(
+    ["--port", "--max-tokens", "--knowledge"]
+      .map((f) => parseFlag(args, f))
+      .filter((v): v is string => Boolean(v))
+  );
+  const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
   const rawTarget = positional[0];
   if (!rawTarget) {
     console.error("Error: `tornus wrap <target-app-dir>` requires a directory path.");
@@ -82,6 +98,7 @@ async function runWrap(args: string[]): Promise<void> {
   const maxTokens = parseFlag(args, "--max-tokens")
     ? Number(parseFlag(args, "--max-tokens"))
     : 3_400_000;
+  const knowledgePaths = parseKnowledgeFlags(args);
 
   const server = await createServer({
     configFile: false,
@@ -97,6 +114,7 @@ async function runWrap(args: string[]): Promise<void> {
         repoRoot,
         targetDir,
         targetMaxTokens: maxTokens,
+        knowledgePaths,
       }),
     ],
   });
@@ -105,13 +123,23 @@ async function runWrap(args: string[]): Promise<void> {
 }
 
 function runInspect(args: string[]): void {
-  const positional = args.filter((a) => !a.startsWith("-"));
+  const flagValues = new Set(
+    ["--max-tokens", "--knowledge"]
+      .map((f) => parseFlag(args, f))
+      .filter((v): v is string => Boolean(v))
+  );
+  const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
   const maxTokens = parseFlag(args, "--max-tokens")
     ? Number(parseFlag(args, "--max-tokens"))
     : undefined;
+  const knowledgePaths = parseKnowledgeFlags(args);
 
   const packed = positional[0]
-    ? packWrappedAppContext(path.resolve(process.cwd(), positional[0]), maxTokens ?? 3_400_000)
+    ? packWrappedAppContext(
+        path.resolve(process.cwd(), positional[0]),
+        maxTokens ?? 3_400_000,
+        knowledgePaths
+      )
     : packWorldContext(repoRoot, maxTokens ?? 1_850_000);
 
   const coldEstUsd = estimateSavantUsd({

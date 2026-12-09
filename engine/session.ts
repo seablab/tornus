@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { TornusConfig } from "./config";
@@ -47,6 +48,8 @@ export interface SessionStatus {
   lastMeasuredPromptTokens: number;
   lastCachePct: number;
   totalMutations: number;
+  unsavedMutations: number;
+  lastCheckpointSha: string | null;
   totalUsd: number;
   avgWarmMs: number;
   layers: PackedContext["layers"];
@@ -124,6 +127,8 @@ export class TornusSession {
   private totalUsd = 0;
   private warmSamplesMs: number[] = [];
   private nextTurnId = 1;
+  private savedMutationCount = 0;
+  private lastCheckpointSha: string | null = null;
 
   constructor(
     private readonly cfg: TornusConfig,
@@ -185,6 +190,8 @@ export class TornusSession {
       lastMeasuredPromptTokens: this.lastMeasuredPromptTokens,
       lastCachePct: this.lastCachePct,
       totalMutations: this.history.length,
+      unsavedMutations: Math.max(0, this.history.length - this.savedMutationCount),
+      lastCheckpointSha: this.lastCheckpointSha,
       totalUsd: Number(this.totalUsd.toFixed(5)),
       avgWarmMs,
       layers: this.packed.layers,
@@ -449,9 +456,111 @@ export class TornusSession {
     const revertedFiles = revertBackups(this.packed.rootDir, last.backups);
     const nextLen = Math.max(this.baseMessageCount, this.messages.length - last.messageCountAdded);
     this.messages.length = nextLen;
+    if (this.history.length < this.savedMutationCount) {
+      this.savedMutationCount = this.history.length;
+    }
     return {
       undoneId: last.id,
       revertedFiles,
+      status: this.getStatus(),
+    };
+  }
+
+  /**
+   * 1-click Save Checkpoint: persists accepted live mutations to local git history (never pushes!)
+   * so the running app experience is the source of truth and git acts as the backup ledger.
+   */
+  checkpoint(customMessage?: string): {
+    committed: boolean;
+    sha: string | null;
+    message: string;
+    files: string[];
+    status: SessionStatus;
+  } {
+    if (this.busy) {
+      throw new Error("Cannot checkpoint while a mutation is in flight.");
+    }
+    const unsaved = this.history.slice(this.savedMutationCount);
+    if (unsaved.length === 0) {
+      throw new Error("No unsaved live mutations to checkpoint.");
+    }
+
+    const touchedFiles = Array.from(new Set(unsaved.flatMap((m) => m.filesChanged)));
+    const summaryLine =
+      customMessage?.trim() ||
+      `Tornus checkpoint (${unsaved.length} live mutation${unsaved.length === 1 ? "" : "s"}): ${unsaved
+        .map((m) => m.summary)
+        .join("; ")
+        .slice(0, 140)}`;
+
+    let sha: string | null = null;
+    let committed = false;
+
+    const isGitRepo = (() => {
+      try {
+        execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+          cwd: this.packed.rootDir,
+          stdio: "pipe",
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+
+    if (isGitRepo && touchedFiles.length > 0) {
+      execFileSync("git", ["add", "--", ...touchedFiles], {
+        cwd: this.packed.rootDir,
+        stdio: "pipe",
+      });
+      const stagedCheck = execFileSync("git", ["diff", "--cached", "--name-only"], {
+        cwd: this.packed.rootDir,
+        encoding: "utf-8",
+      }).trim();
+
+      if (stagedCheck) {
+        execFileSync("git", ["commit", "-m", summaryLine], {
+          cwd: this.packed.rootDir,
+          stdio: "pipe",
+        });
+        sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+          cwd: this.packed.rootDir,
+          encoding: "utf-8",
+        }).trim();
+        committed = true;
+      }
+    }
+
+    if (!committed) {
+      // Non-git target folder fallback: save clean local checkpoint manifest
+      const snapDir = path.join(this.packed.rootDir, ".tornus-sessions");
+      fs.mkdirSync(snapDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const snapFile = path.join(snapDir, `checkpoint-${stamp}.json`);
+      fs.writeFileSync(
+        snapFile,
+        JSON.stringify({ message: summaryLine, files: touchedFiles, mutations: unsaved.map((m) => m.summary) }, null, 2),
+        "utf-8"
+      );
+      sha = `snap-${stamp.slice(-6)}`;
+    }
+
+    this.savedMutationCount = this.history.length;
+    this.lastCheckpointSha = sha;
+    this.logReceipt({
+      kind: "checkpoint",
+      timestamp: new Date().toISOString(),
+      committed,
+      sha,
+      message: summaryLine,
+      files: touchedFiles,
+    });
+
+    return {
+      committed,
+      sha,
+      message: summaryLine,
+      files: touchedFiles,
       status: this.getStatus(),
     };
   }
