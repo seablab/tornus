@@ -75,6 +75,7 @@ export class SavantClient {
       runName?: string;
       timeoutMs?: number;
       maxRetries?: number;
+      signal?: AbortSignal;
       callbacks?: SavantStreamCallbacks;
     }
   ): Promise<SavantCallResult> {
@@ -105,15 +106,22 @@ export class SavantClient {
 
     let attempt = 0;
     while (true) {
+      if (opts?.signal?.aborted) {
+        throw new SavantApiError(499, "aborted", "Request cancelled by user.");
+      }
       attempt++;
       try {
         return await this.executeStreamOnce(payload, {
           runName: opts?.runName,
           timeoutMs,
+          signal: opts?.signal,
           callbacks: opts?.callbacks,
           attempts: attempt,
         });
       } catch (err) {
+        if (opts?.signal?.aborted || (err instanceof SavantApiError && err.code === "aborted")) {
+          throw new SavantApiError(499, "aborted", "Request cancelled by user.");
+        }
         const apiErr =
           err instanceof SavantApiError
             ? err
@@ -140,6 +148,7 @@ export class SavantClient {
     opts: {
       runName?: string;
       timeoutMs: number;
+      signal?: AbortSignal;
       callbacks?: SavantStreamCallbacks;
       attempts: number;
     }
@@ -350,17 +359,35 @@ export class SavantClient {
         }
       );
 
+      const onAbort = () => {
+        req.destroy(new SavantApiError(499, "aborted", "Request cancelled by user."));
+      };
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          onAbort();
+          return;
+        }
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const cleanupSignal = () => {
+        opts.signal?.removeEventListener("abort", onAbort);
+      };
+
       req.setTimeout(opts.timeoutMs, () => {
+        cleanupSignal();
         req.destroy(new SavantApiError(408, "timeout", `Request timed out after ${opts.timeoutMs}ms`));
       });
 
       req.on("error", (err) => {
+        cleanupSignal();
         if (err instanceof SavantApiError) {
           reject(err);
         } else {
           reject(new SavantApiError(0, "network_error", err.message));
         }
       });
+
+      req.on("close", cleanupSignal);
 
       req.write(bodyStr);
       req.end();

@@ -52,7 +52,7 @@ export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
   const reasoningEffort: "low" | "high" | "max" =
     rawEffort === "high" || rawEffort === "max" ? rawEffort : "low";
 
-  const maxTokens = Math.max(4096, Number(get("TORNUS_MAX_TOKENS", "16384")) || 16384);
+  const maxTokens = Math.max(4096, Number(get("TORNUS_MAX_TOKENS", "24576")) || 24576);
   const targetMaxContextTokens = Math.max(
     100_000,
     Number(get("TORNUS_TARGET_CONTEXT_TOKENS", "1850000")) || 1_850_000

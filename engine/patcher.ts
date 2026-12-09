@@ -30,11 +30,61 @@ export interface AppliedPatchResult {
 const FORBIDDEN_SEGMENTS = new Set([".git", "node_modules", ".env", ".env.local", ".local.toml"]);
 
 /**
- * Extract the structured JSON mutation plan from Savant's output (handles bare JSON, fenced JSON, or preamble).
+ * Extract the structured mutation plan from Savant's output.
+ * Supports BOTH:
+ *  1) Zero-escaping Tornus block format (`SUMMARY:`, `SPOKEN:`, `<<<CREATE path>>>...<<<END>>>`, `<<<REPLACE path>>>...<<<WITH>>>...<<<END>>>`, `<<<DELETE path>>>`)
+ *  2) Legacy JSON format (`{"summary","spoken_reply","operations":[...]}`) — bare, fenced, or embedded.
  */
 export function parseMutationPlan(rawText: string): ParsedMutationPlan {
-  const candidates: string[] = [];
   const trimmed = rawText.trim();
+
+  // 1. Prefer zero-escaping Tornus block format when present
+  if (trimmed.includes("<<<CREATE ") || trimmed.includes("<<<REPLACE ") || trimmed.includes("<<<DELETE ")) {
+    const ops: PatchOp[] = [];
+    const summaryMatch = trimmed.match(/^SUMMARY:\s*(.+)$/m);
+    const spokenMatch = trimmed.match(/^SPOKEN:\s*(.+)$/m);
+
+    const blockRe = /<<<(CREATE|REPLACE|DELETE)\s+([^\n>]+)>>>([\s\S]*?)(?:<<<END>>>|$)/g;
+    let bm: RegExpExecArray | null;
+    while ((bm = blockRe.exec(trimmed)) !== null) {
+      const kind = bm[1];
+      const relPath = bm[2].trim().replace(/^\/+/, "");
+      const body = bm[3] ?? "";
+      if (!relPath) continue;
+
+      if (kind === "DELETE") {
+        ops.push({ op: "delete", path: relPath });
+        continue;
+      }
+      // Require explicit <<<END>>> terminator for CREATE/REPLACE so truncated output is rejected cleanly
+      if (!bm[0].endsWith("<<<END>>>")) {
+        throw new Error(`Truncated ${kind} block for ${relPath} (missing <<<END>>> terminator).`);
+      }
+      const cleanBody = body.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+      if (kind === "CREATE") {
+        ops.push({ op: "create", path: relPath, content: cleanBody + "\n" });
+      } else if (kind === "REPLACE") {
+        const sepIdx = cleanBody.indexOf("<<<WITH>>>");
+        if (sepIdx === -1) {
+          throw new Error(`Malformed REPLACE block for ${relPath}: missing <<<WITH>>> separator.`);
+        }
+        const search = cleanBody.slice(0, sepIdx).replace(/\r?\n$/, "");
+        const replace = cleanBody.slice(sepIdx + "<<<WITH>>>".length).replace(/^\r?\n/, "");
+        ops.push({ op: "replace", path: relPath, search, replace });
+      }
+    }
+
+    if (ops.length > 0) {
+      return {
+        summary: summaryMatch?.[1]?.trim() || "Applied live mutation.",
+        spokenReply: spokenMatch?.[1]?.trim() || summaryMatch?.[1]?.trim() || "Done.",
+        operations: ops,
+      };
+    }
+  }
+
+  // 2. JSON fallback (bare JSON, fenced JSON, or balanced JSON object)
+  const candidates: string[] = [];
   if (trimmed) candidates.push(trimmed);
 
   // Extract fenced ```json ... ``` blocks

@@ -68,7 +68,33 @@ test("Wrap mode packs external Vite app and rejects missing directory (failing c
   );
 });
 
-test("Patcher parser handles bare JSON, fenced JSON, and trailing prose", () => {
+test("Patcher parser handles zero-escaping Tornus blocks, JSON fallback, and rejects truncated blocks", () => {
+  const blockText = [
+    "SUMMARY: Added neon sky",
+    "SPOKEN: Neon sky is live.",
+    "<<<CREATE world/src/modules/neonSky.ts>>>",
+    'export const sky = "neon";',
+    "<<<END>>>",
+    "<<<REPLACE world/src/modules/lighting.ts>>>",
+    "const a = 1;",
+    "<<<WITH>>>",
+    "const a = 2;",
+    "<<<END>>>",
+  ].join("\n");
+  const blockPlan = parseMutationPlan(blockText);
+  assert.equal(blockPlan.summary, "Added neon sky");
+  assert.equal(blockPlan.spokenReply, "Neon sky is live.");
+  assert.equal(blockPlan.operations.length, 2);
+  assert.equal(blockPlan.operations[0].op, "create");
+  assert.equal(blockPlan.operations[1].op, "replace");
+
+  // Failing control: truncated block missing <<<END>>> MUST throw
+  assert.throws(
+    () => parseMutationPlan("SUMMARY: Cut off\n<<<CREATE world/src/modules/half.ts>>>\nconst h"),
+    /Truncated CREATE block/i,
+    "Failing control: truncated block without <<<END>>> must throw"
+  );
+
   const fenced = 'Sure!\n```json\n{"summary":"ok","spoken_reply":"Done","operations":[{"op":"create","path":"a.ts","content":"export const x = 1;"}]}\n```\nEnjoy.';
   const plan = parseMutationPlan(fenced);
   assert.equal(plan.summary, "ok");

@@ -72,13 +72,20 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "You are Tornus, a live 3D world-shaping engine operating directly over the complete Three.js + Cannon-es + Tone.js + Tornus Runtime codebase loaded in Turn 1.",
       "",
       "CRITICAL CONTRACT — READ CAREFULLY:",
-      "1. You return ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) with exact keys:",
-      '   { "summary": "<1-line technical summary>", "spoken_reply": "<1-sentence friendly reply to the user>", "operations": [ ... ] }',
-      "2. Allowed operation objects inside `operations`:",
-      '   - { "op": "create", "path": "world/src/modules/<camelCaseName>.ts", "content": "<full TypeScript file>" }',
-      '   - { "op": "replace", "path": "world/src/modules/<existing>.ts", "search": "<exact substring>", "replace": "<replacement>" }',
-      '   - { "op": "delete", "path": "world/src/modules/<existing>.ts" }',
-      "3. STRICT MODULE ARCHITECTURE:",
+      "1. Emit ONLY the zero-escaping Tornus patch format below (no markdown fences, no extra prose):",
+      "   SUMMARY: <1-line technical summary>",
+      "   SPOKEN: <1-sentence friendly reply to the user>",
+      "   <<<CREATE world/src/modules/<camelCaseName>.ts>>>",
+      "   <clean, unescaped TypeScript file>",
+      "   <<<END>>>",
+      "   Or for editing/deleting an existing file:",
+      "   <<<REPLACE world/src/modules/<existing>.ts>>>",
+      "   <exact existing lines>",
+      "   <<<WITH>>>",
+      "   <replacement lines>",
+      "   <<<END>>>",
+      "   <<<DELETE world/src/modules/<existing>.ts>>>",
+      "2. STRICT MODULE ARCHITECTURE:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects!",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope), update?(dt: number, elapsed: number, runtime: TornusRuntime) }`.",
@@ -96,9 +103,9 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`.",
       "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
       "   - Keep code clean, strictly typed TypeScript that compiles cleanly under esbuild on the first try.",
-      "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
-      "   - Keep internal reasoning brief and decisive (~50–250 tokens). Pick a clean module filename and design immediately without over-deliberating, and emit compact, self-contained JSON right away.",
-      "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules whenever possible: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and read/modify existing objects and `runtime.shared` rather than rewriting every other module file.",
+      "5. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
+      "   - Keep internal reasoning brief (~50–250 tokens) and keep each new module crisp and self-contained (ideally 80–160 lines) so it streams fast and never truncates.",
+      "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and animate/fracture/disable existing scene objects directly rather than rewriting every other module file.",
     ].join("\n");
   }
 
@@ -106,14 +113,17 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "You are Tornus, a live runtime-malleable software architect holding the ENTIRE target application codebase in Turn 1.",
     "",
     "CRITICAL CONTRACT:",
-    "1. Return ONLY a single valid JSON object (no markdown fences, no commentary outside JSON):",
-    '   { "summary": "<1-line technical summary>", "spoken_reply": "<1-sentence reply>", "operations": [ ... ] }',
-    "2. Allowed operations (paths relative to the repository root):",
-    '   - { "op": "create", "path": "<relPath>", "content": "<full file content>" }',
-    '   - { "op": "replace", "path": "<relPath>", "search": "<exact substring>", "replace": "<replacement>" }',
-    '   - { "op": "delete", "path": "<relPath>" }',
-    "3. Prefer surgical `replace` operations that preserve existing functionality and hot-reload cleanly via Vite HMR.",
-    "4. Every modified file must be syntactically valid and have valid imports.",
+    "1. Emit ONLY the zero-escaping Tornus patch format below (no markdown fences, no commentary):",
+    "   SUMMARY: <1-line technical summary>",
+    "   SPOKEN: <1-sentence reply>",
+    "   <<<REPLACE <relPath>>>>",
+    "   <exact existing lines>",
+    "   <<<WITH>>>",
+    "   <replacement lines>",
+    "   <<<END>>>",
+    "   (Also supports <<<CREATE <relPath>>>>...<<<END>>> and <<<DELETE <relPath>>>>.)",
+    "2. Prefer surgical REPLACE blocks that preserve existing functionality and hot-reload cleanly via Vite HMR.",
+    "3. Keep internal reasoning brief (~50–250 tokens) and make every modified file syntactically valid with valid imports.",
   ].join("\n");
 }
 
@@ -217,7 +227,7 @@ export class TornusSession {
   /**
    * Warm the Turn-1 prefix in SubQ's KV cache with a minimal no-op handshake so the first spoken edit is already warm!
    */
-  async prime(onEvent?: (evt: StreamEvent) => void): Promise<SessionStatus> {
+  async prime(onEvent?: (evt: StreamEvent) => void, signal?: AbortSignal): Promise<SessionStatus> {
     if (this.primed) return this.getStatus();
     if (this.busy) throw new Error("Session is currently busy.");
     this.busy = true;
@@ -241,6 +251,7 @@ export class TornusSession {
         runName: `tornus_prime_${this.packed.mode}`,
         maxTokens: 4096,
         timeoutMs: 180_000,
+        signal,
         callbacks: {
           onPhase: (phase) => {
             const label =
@@ -299,7 +310,8 @@ export class TornusSession {
   async mutate(
     instruction: string,
     liveState: Record<string, unknown> | undefined,
-    onEvent?: (evt: StreamEvent) => void
+    onEvent?: (evt: StreamEvent) => void,
+    signal?: AbortSignal
   ): Promise<MutationTurnRecord> {
     const cleanInstruction = instruction.trim();
     if (!cleanInstruction) {
@@ -316,7 +328,7 @@ export class TornusSession {
 
     try {
       const stateBlock = liveState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(liveState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nReturn ONLY the single JSON object with keys "summary", "spoken_reply", and "operations".`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Keep code crisp and concise (~80–160 lines).`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -332,6 +344,7 @@ export class TornusSession {
       const res = await this.client.chatStream(this.messages, {
         runName: `tornus_mut_${turnId}`,
         timeoutMs: 160_000,
+        signal,
         callbacks: {
           onPhase: (phase) => {
             const label =
@@ -366,9 +379,15 @@ export class TornusSession {
 
       let applied;
       try {
+        if (res.finishReason === "length") {
+          throw new Error(
+            `Output truncated at max_tokens (${res.usage.reasoningTokens} reasoning + ${res.usage.completionTokens - res.usage.reasoningTokens} content tokens).`
+          );
+        }
         const plan = parseMutationPlan(res.content);
         applied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan);
       } catch (firstErr) {
+        if (signal?.aborted) throw firstErr;
         // Automatic 1-turn warm-cached self-repair!
         selfRepaired = true;
         const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
@@ -380,14 +399,24 @@ export class TornusSession {
           estimatedMs: Math.round(estMs * 0.8),
         });
 
+        // If the previous attempt was truncated, drop its broken half-output and ask cleanly for a compact module
+        if (res.finishReason === "length") {
+          this.messages.pop();
+          this.messages.push({
+            role: "assistant",
+            content: "SUMMARY: [truncated]\nSPOKEN: Retrying concisely.",
+          });
+        }
+
         this.messages.push({
           role: "user",
-          content: `Your previous JSON patch failed pre-commit verification (nothing was written to disk):\n${errMsg}\n\nFix the exact issue and return ONLY the corrected complete JSON object with keys "summary", "spoken_reply", and "operations".`,
+          content: `Your previous patch failed pre-commit verification (nothing was written to disk):\n${errMsg}\n\nFix the exact issue. Keep internal reasoning under 200 tokens and keep code concise (~80–140 lines total) using SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
         });
 
         const repairRes = await this.client.chatStream(this.messages, {
           runName: `tornus_repair_${turnId}`,
           timeoutMs: 160_000,
+          signal,
           callbacks: {
             onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
             onContentDelta: (chunk, elapsedMs) => {

@@ -110,11 +110,17 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
         // Warm Turn-1 prefix in SubQ Savant KV cache
         if (pathname === "/api/tornus/prime" && req.method === "POST") {
           const emit = beginSse(res);
+          const ac = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
           try {
-            const status = await session.prime((evt) => emit(evt));
+            const status = await session.prime((evt) => emit(evt), ac.signal);
             emit({ type: "done", record: null, status });
           } catch (err) {
-            emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+            if (!ac.signal.aborted) {
+              emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+            }
           } finally {
             res.end();
           }
@@ -124,11 +130,17 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
         // Stream live voice/text mutation over frozen Turn-1 + Append-Only Delta Tape
         if (pathname === "/api/tornus/mutate" && req.method === "POST") {
           const emit = beginSse(res);
+          const ac = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
           try {
             const body = await readJsonBody(req);
-            await session.mutate(String(body.instruction ?? ""), body.liveState, (evt) => emit(evt));
+            await session.mutate(String(body.instruction ?? ""), body.liveState, (evt) => emit(evt), ac.signal);
           } catch (err) {
-            emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+            if (!ac.signal.aborted) {
+              emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+            }
           } finally {
             res.end();
           }
