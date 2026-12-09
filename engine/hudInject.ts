@@ -412,6 +412,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           <div style="display:flex;align-items:center;gap:6px;">
             <span id="progress-eta" class="pill">~26s</span>
             <button id="cancel-btn" class="btn-sm" title="Cancel active request">Cancel</button>
+            <button id="close-progress-btn" class="btn-sm" style="display:none;" title="Dismiss message">Close</button>
           </div>
         </div>
         <div id="thought-stream" class="thought-stream">Waiting for Savant stream...</div>
@@ -453,6 +454,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const progressPhase = $("progress-phase");
   const progressEta = $("progress-eta");
   const cancelBtn = $("cancel-btn");
+  const closeProgressBtn = $("close-progress-btn");
   const thoughtStream = $("thought-stream");
   const chipsEl = $("chips");
   const micBtn = $("mic-btn");
@@ -494,6 +496,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     progressEstMs = Math.max(4000, estMs || 17000);
     donutFg.classList.remove("done", "warn", "err");
     cancelBtn.style.display = "";
+    closeProgressBtn.style.display = "none";
     progressPhase.textContent = phaseLabel;
     progressEta.textContent = "est ~" + Math.round(progressEstMs / 1000) + "s";
     thoughtStream.textContent = "Sending append-only tail turn to SubQ Savant...";
@@ -518,12 +521,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     donutFg.classList.toggle("done", ok);
     donutFg.classList.toggle("err", !ok);
     cancelBtn.style.display = "none";
+    closeProgressBtn.style.display = ok ? "none" : "";
     setDonutProgress(1, elapsedSec);
     progressPhase.textContent = finalLabel;
     if (detail) thoughtStream.textContent = detail;
-    setTimeout(() => {
-      if (!busy) progressCard.classList.remove("active");
-    }, ok ? 5500 : 8000);
+    if (ok) {
+      setTimeout(() => {
+        if (!busy) progressCard.classList.remove("active");
+      }, 6500);
+    }
   }
 
   function renderStatus(st) {
@@ -835,6 +841,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (activeAbortController) {
       activeAbortController.abort();
     }
+  });
+
+  closeProgressBtn.addEventListener("click", () => {
+    progressCard.classList.remove("active");
   });
 
   void refreshStatus();
