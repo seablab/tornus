@@ -240,7 +240,7 @@ export class TornusSession {
       const res = await this.client.chatStream(this.messages, {
         runName: `tornus_prime_${this.packed.mode}`,
         maxTokens: 4096,
-        timeoutMs: 95_000,
+        timeoutMs: 180_000,
         callbacks: {
           onPhase: (phase) => {
             const label =
@@ -331,7 +331,7 @@ export class TornusSession {
       let contentChars = 0;
       const res = await this.client.chatStream(this.messages, {
         runName: `tornus_mut_${turnId}`,
-        timeoutMs: 110_000,
+        timeoutMs: 160_000,
         callbacks: {
           onPhase: (phase) => {
             const label =
@@ -387,7 +387,7 @@ export class TornusSession {
 
         const repairRes = await this.client.chatStream(this.messages, {
           runName: `tornus_repair_${turnId}`,
-          timeoutMs: 110_000,
+          timeoutMs: 160_000,
           callbacks: {
             onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
             onContentDelta: (chunk, elapsedMs) => {

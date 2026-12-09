@@ -189,28 +189,37 @@ function formatManifestAndBlocks(
   const l1 = items.filter((i) => i.meta.layer === "layer1_capability");
   const l2 = items.filter((i) => i.meta.layer === "layer2_malleable");
 
-  const headerLines = [
+  // CRITICAL PREFIX-CACHE INVARIANT:
+  // Layer 1 (frozen engine & capability surface) MUST come first with ZERO Layer-2 counts or filenames above it!
+  // That way, adding/editing Layer-2 app files and restarting Tornus keeps 99%+ of Turn 1 byte-identical from byte 0,
+  // preserving SubQ Savant's partial-prefix KV cache across restarts.
+  const l1Header = [
     `# TORNUS FROZEN TURN-1 CONTEXT SNAPSHOT (${mode.toUpperCase()} MODE)`,
     `# Architecture: Stratified Context (Layer 0 opaque substrate excluded; Layer 1 frozen capability surface; Layer 2 malleable application surface)`,
     `# Editable target prefix: ${malleablePrefix}`,
-    `# Layer 1 capability files: ${l1.length} | Layer 2 malleable files: ${l2.length}`,
     ``,
-    `## FILE INDEX (LAYER 2 — MALLEABLE APPLICATION SURFACE)`,
-    ...l2.map((i) => `- ${i.meta.relPath} (${i.meta.bytes} bytes)`),
-    ``,
-    `## FILE INDEX (LAYER 1 — FROZEN ENGINE & CAPABILITY SURFACE)`,
+    `## FILE INDEX (LAYER 1 — FROZEN ENGINE & CAPABILITY SURFACE: ${l1.length} files)`,
     ...l1.map((i) => `- ${i.meta.relPath} [${i.meta.group}]`),
     ``,
-  ];
+  ].join("\n");
 
-  // Place Layer 1 (frozen libraries/engine) FIRST so prefix stability is maximal, then Layer 2 (app base v0).
-  const blocks: string[] = [headerLines.join("\n")];
-  for (const item of [...l1, ...l2]) {
-    blocks.push(
+  const l1Blocks = l1.map(
+    (item) =>
       `=== FILE: ${item.meta.relPath} [layer=${item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
-    );
-  }
-  return blocks.join("\n\n");
+  );
+
+  const l2Header = [
+    `## FILE INDEX (LAYER 2 — MALLEABLE APPLICATION SURFACE: ${l2.length} files)`,
+    ...l2.map((i) => `- ${i.meta.relPath} (${i.meta.bytes} bytes)`),
+    ``,
+  ].join("\n");
+
+  const l2Blocks = l2.map(
+    (item) =>
+      `=== FILE: ${item.meta.relPath} [layer=${item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
+  );
+
+  return [l1Header, ...l1Blocks, l2Header, ...l2Blocks].join("\n\n");
 }
 
 /**

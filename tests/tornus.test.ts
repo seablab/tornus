@@ -28,6 +28,11 @@ test("Stratified Context Packer excludes Layer 0, packs >1M Layer 1 + Layer 2 de
   );
   assert.ok(paths.includes("world/src/modules/environment.ts"), "Starter world modules must be packed");
   assert.ok(paths.includes("world/src/runtime/aiBridge.ts"), "Tornus Snap/Knowledge runtime SDK must be packed");
+
+  // Prefix-cache invariant: Layer 1 header + all Layer 1 files MUST precede Layer 2 header so editing Layer 2 never busts Layer 1 cache!
+  const l1Idx = ctx1.text.indexOf("## FILE INDEX (LAYER 1");
+  const l2Idx = ctx1.text.indexOf("## FILE INDEX (LAYER 2");
+  assert.ok(l1Idx > 0 && l2Idx > l1Idx + 4_000_000, "Layer 2 index must appear AFTER all >4MB of Layer 1 source");
 });
 
 test("Wrap mode packs external Vite app and rejects missing directory (failing control)", () => {
