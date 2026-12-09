@@ -34,6 +34,26 @@ npm run wrap -- /path/to/your-vite-app --knowledge /path/to/sdk-docs
 
 ---
 
+## Architecture: Stratified Context + Append-Only Delta Tape
+
+```mermaid
+flowchart LR
+  User["User Voice / Text Inside Live App"] --> HUD["Floating Shadow-DOM HUD (Voice + Radial Donut)"]
+  HUD --> Session["Tornus Append-Only Session Tape"]
+  subgraph Turn1["Frozen Turn-1 Prefix (99.8%–99.99% KV Cached)"]
+    L1["Layer 1: Engine Source, SDKs, Safety Rails, --knowledge (~1.66M tok)"]
+    L2["Layer 2: Malleable App Base v0"]
+  end
+  Turn1 --> Session
+  Session --> Savant["SubQ Savant (subq-savant-1.4, 4M Context)"]
+  Savant --> Gate["Pre-Commit esbuild + Import Verifier"]
+  Gate -- "Error -> 1-Turn Warm Repair" --> Session
+  Gate -- "Pass -> Atomic Write" --> HMR["Vite State-Preserving HMR (<150ms)"]
+  HMR --> Runtime["Live App / 3D World + 18ms Watchdog"]
+  Runtime <--> Snap["SubQ Snap (subq-snap-1.3, ~150ms NPC Decisions)"]
+  Runtime <--> Pipelines["Wikipedia Knowledge + OpenStreetMap Geo"]
+```
+
 ## How Tornus Uses SubQ Savant & SubQ Snap
 
 ### 1. Stratified Context Architecture (`engine/packer.ts`)
@@ -84,6 +104,17 @@ Measured live on December 9, 2026 against the full `1,091`-file (`5.39 MB`) Worl
 | **Live Voice Debug** (diagnose & fix queued `speechSynthesis` post-HMR) | `1,690,280` | **`99.937%`** | **`16.5s`** (`12.8s` TTFT) | **`$0.0178`** | 1st-try pass · 0 grep turns |
 | **Live Mutation** (329-line speech-synced voice chat with mic) | `1,691,649` | **`99.917%`** | `30.7s` (`14.3s` TTFT) | **`$0.0192`** | 1st-try pass · 0 grep turns |
 | **Instant Undo & Git Checkpoint** | — | preserves prefix | `< 0.01s` | `$0.0000` | Disk restored / committed locally |
+
+### Isolated Automated Playtest Suite (`npm run playtest` -> `playtest_receipts.json`)
+
+| Suite & Turn | Cache Hit | Wall Time (TTFT) | Est. Cost | First-Try Pass | Notes |
+|---|---:|---:|---:|---|---|
+| **Mode 1 (`1.67M` tok) · Turn 1** (Pines + `Sky.js` golden-hour sunset) | **`99.987%`** | `66.4s` (`47.5s`) | `$0.0190` | Yes | Multi-file (`pineTrees.ts` + `lighting.ts`) |
+| **Mode 1 (`1.67M` tok) · Turn 2** (Lincoln + Marie Curie Snap debate) | **`99.869%`** | `32.1s` (`14.8s`) | `$0.0178` | Yes | Live `fetchKnowledge` + `snapDecide` + `scope.setInterval` |
+| **Mode 1 (`1.67M` tok) · Turn 3** (FPS crosshair physics orb launcher) | **`99.881%`** | `33.5s` (`14.9s`) | `$0.0178` | Yes | `runtime.getAimRay()` + Cannon-es + Tone.js |
+| **Mode 1 (`1.67M` tok) · Turn 4** (Cross-module Snap reaction to orbs) | **`99.888%`** | `54.7s` (`28.3s`) | `$0.0183` | Yes | **`npx tsc --noEmit`: 0 errors after all 4 stacked turns** |
+| **Mode 2 (`wrap --knowledge`) · Turn 1** (Dark/Light toggle + search) | **`99.716%`** | `109.8s` (`80.1s`) | `$0.0049` | Yes | 84 preloaded Tone.js files in Layer 1 + 4-file Kanban app |
+| **Mode 2 (`wrap --knowledge`) · Turn 2** (Priority filters + audio chime) | **`95.690%`** | `50.3s` (`15.2s`) | `$0.0032` | Yes | Clean Undo restored all files byte-for-byte |
 
 *Why a 1M dense model or RAG coding loop can't match this:* `1,665,798` tokens exceeds every 1M dense model's hard input ceiling (`HTTP 400`), and a small-context agent must burn 10–25 sequential grep/read/fix turns (2–6 minutes) to inspect Three.js internals, shader uniforms, physics bindings, and runtime contracts before touching code.
 
