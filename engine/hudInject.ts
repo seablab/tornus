@@ -7,16 +7,14 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const quickPrompts =
     mode === "world"
       ? [
-          "Add three swaying pine trees in front of me with soft shadows",
-          "Switch to golden-hour sunset lighting with a Three.js Sky shader and warm sun glow",
-          "Spawn a small wheeled robot ahead that patrols between objects and beeps when I approach",
-          "Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via fetchKnowledge, wire their behavior through SubQ Snap, and have them debate each other with speech bubbles",
-          "Recreate Embarcadero Center, San Francisco around me from real OpenStreetMap building footprints, streets, and named landmarks",
-          "Make the courtyard pillars destructible with real Cannon-es physics and let me click anywhere to fire glowing cannonballs",
+          "Switch to golden-hour sunset lighting using Three.js Sky shader and plant three swaying pine trees in front of me with soft shadows",
+          "Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via fetchKnowledge, wire their behavior through SubQ Snap, and give me a voice-synced chat box to talk to both of them",
+          "Make the courtyard pillars destructible with real Cannon-es physics and give me an FPS energy-orb launcher (press F for crosshair) that blasts pillars apart and triggers Lincoln and the comedian to react via SubQ Snap",
+          "Spawn a small wheeled robot ahead that patrols the courtyard, avoids obstacles, and beeps happily when I walk close",
         ]
       : [
-          "Add a dark/light theme toggle button in the top header",
-          "Add a real-time search filter bar to the main view",
+          "Add a dark/light theme toggle button in the top header and a real-time search filter bar",
+          "Add priority filter pills and a clean Web Audio completion chime when moving a task to Done",
           "Add a keyboard shortcuts help modal triggered by pressing ?",
         ];
 

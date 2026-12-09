@@ -30,9 +30,9 @@ interface PlaytestTurnSummary {
   error?: string;
 }
 
-function runTscCount(): { ok: boolean; errorLines: string[] } {
+function runTscCount(cwd = repoRoot): { ok: boolean; errorLines: string[] } {
   try {
-    execFileSync("npx", ["tsc", "--noEmit"], { cwd: repoRoot, stdio: "pipe" });
+    execFileSync("npx", ["tsc", "--noEmit"], { cwd, stdio: "pipe" });
     return { ok: true, errorLines: [] };
   } catch (err: any) {
     const out = String(err?.stdout ?? "") + String(err?.stderr ?? "");
@@ -145,8 +145,8 @@ async function runSuiteMode1(cfg: ReturnType<typeof loadTornusConfig>) {
     }
   }
 
-    const tscAfter = runTscCount();
-    console.log(`[M1 tsc check] ok=${tscAfter.ok} (${tscAfter.errorLines.length} TS diagnostics)`);
+    const tscAfter = runTscCount(sandbox);
+    console.log(`[M1 tsc check inside sandbox] ok=${tscAfter.ok} (${tscAfter.errorLines.length} TS diagnostics)`);
 
     const reverted: string[] = [];
     const totalApplied = session.getStatus().totalMutations;
