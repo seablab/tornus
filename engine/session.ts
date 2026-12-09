@@ -96,6 +96,9 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`.",
       "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
       "   - Keep code clean, strictly typed TypeScript that compiles cleanly under esbuild on the first try.",
+      "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
+      "   - Keep internal reasoning brief and decisive (~50–250 tokens). Pick a clean module filename and design immediately without over-deliberating, and emit compact, self-contained JSON right away.",
+      "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules whenever possible: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and read/modify existing objects and `runtime.shared` rather than rewriting every other module file.",
     ].join("\n");
   }
 
@@ -158,9 +161,11 @@ export class TornusSession {
 
   getEstimatedMutationMs(): number {
     if (this.warmSamplesMs.length > 0) {
-      const avg =
-        this.warmSamplesMs.reduce((a, b) => a + b, 0) / this.warmSamplesMs.length;
-      return Math.round(avg);
+      // Anchored median (seeded with 26s prior) so a single reasoning outlier never skews the donut ETA
+      const sorted = [...this.warmSamplesMs, 26_000].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+      return Math.round(med);
     }
     if (!this.primed) {
       // Empirical linear cold-prime formula from our Savant study (~21s/M + ~10s buffer)
@@ -382,12 +387,14 @@ export class TornusSession {
 
         const repairRes = await this.client.chatStream(this.messages, {
           runName: `tornus_repair_${turnId}`,
+          timeoutMs: 110_000,
           callbacks: {
             onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
             onContentDelta: (chunk, elapsedMs) => {
               contentChars += chunk.length;
               onEvent?.({ type: "content", chars: contentChars, elapsedMs });
             },
+            onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
           },
         });
 

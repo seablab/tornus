@@ -250,10 +250,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
         line-height: 1.4;
-        color: rgba(190, 227, 248, 0.82);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        color: rgba(190, 227, 248, 0.86);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 76px;
+        overflow-y: auto;
       }
 
       /* Runtime error toast */
@@ -654,7 +655,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           } else if (evt.type === "content") {
             thoughtStream.textContent = "Streaming verified patch JSON (" + evt.chars + " chars)...";
           } else if (evt.type === "repair") {
-            thoughtStream.textContent = "Verifier caught issue — warm-cached auto-repair running...";
+            donutFg.classList.add("warn");
+            thoughtStream.textContent = "Verifier caught: " + String(evt.error || "validation issue").slice(0, 240);
           } else if (evt.type === "done") {
             finishedOk = true;
             renderStatus(evt.status);
