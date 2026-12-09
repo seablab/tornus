@@ -47,6 +47,11 @@ function makeGrassTexture(): THREE.CanvasTexture {
 }
 
 let motes: THREE.Points | null = null;
+let skyDomeRef: THREE.Mesh | null = null;
+let skyMatRef: THREE.ShaderMaterial | null = null;
+const DAY_BG = new THREE.Color("#b7d4ec");
+const SPACE_BG = new THREE.Color("#02040a");
+const DAY_FOG = new THREE.Color("#cde0ef");
 
 export const environmentModule: WorldModule = {
   name: "environment",
@@ -72,6 +77,7 @@ export const environmentModule: WorldModule = {
     terrain.receiveShadow = true;
     terrain.name = "meadow_terrain";
     scope.addObject(terrain);
+    runtime.shared.set("meadowTerrain", terrain);
 
     // Flat circular stone courtyard (radius 15m)
     const courtyardGeo = new THREE.CylinderGeometry(15.2, 15.6, 0.24, 64);
@@ -85,6 +91,7 @@ export const environmentModule: WorldModule = {
     courtyard.receiveShadow = true;
     courtyard.name = "stone_courtyard";
     scope.addObject(courtyard);
+    runtime.shared.set("courtyardMesh", courtyard);
 
     // Subtle stone perimeter ring with 8 architectural columns around the courtyard edge
     const pillarMat = new THREE.MeshStandardMaterial({
@@ -136,41 +143,46 @@ export const environmentModule: WorldModule = {
     }
     runtime.shared.set("courtyardPillars", pillarRefs);
 
-    // Gentle sunlit sky dome shader
+    // Atmospheric sunlit sky dome (tracks camera near surface and fades cleanly into deep space above 80m altitude)
     const skyGeo = new THREE.SphereGeometry(260, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      transparent: true,
       uniforms: {
         topColor: { value: new THREE.Color("#4f8bd6") },
         horizonColor: { value: new THREE.Color("#d9eaf7") },
         bottomColor: { value: new THREE.Color("#9ab69c") },
+        opacity: { value: 1.0 },
       },
       vertexShader: `
-        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
         void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          vLocalDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
         uniform vec3 topColor;
         uniform vec3 horizonColor;
         uniform vec3 bottomColor;
-        varying vec3 vWorldPos;
+        uniform float opacity;
+        varying vec3 vLocalDir;
         void main() {
-          float h = normalize(vWorldPos).y;
+          float h = vLocalDir.y;
           vec3 col = h >= 0.0
             ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.65))
             : mix(horizonColor, bottomColor, clamp(-h * 4.0, 0.0, 1.0));
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(col, opacity);
         }
       `,
     });
     const skyDome = new THREE.Mesh(skyGeo, skyMat);
     skyDome.name = "starter_sky_dome";
+    skyDome.renderOrder = -10;
     scope.addObject(skyDome);
+    skyDomeRef = skyDome;
+    skyMatRef = skyMat;
     runtime.shared.set("skyDome", skyDome);
 
     // Subtle floating sunlit air motes
@@ -197,10 +209,34 @@ export const environmentModule: WorldModule = {
     scope.addObject(motes);
   },
 
-  update(_dt: number, elapsed: number) {
+  update(_dt: number, elapsed: number, runtime: TornusRuntime) {
     if (motes) {
       motes.rotation.y = elapsed * 0.02;
       motes.position.y = Math.sin(elapsed * 0.45) * 0.12;
+    }
+
+    // Seamless atmosphere-to-deep-space transition based on camera distance from courtyard (no snowglobe!)
+    const dist = runtime.camera.position.length();
+    const spaceBlend = THREE.MathUtils.smoothstep(dist, 75, 340);
+    if (skyDomeRef && skyMatRef) {
+      skyDomeRef.position.copy(runtime.camera.position);
+      skyMatRef.uniforms.opacity.value = 1 - spaceBlend;
+      skyDomeRef.visible = spaceBlend < 0.99;
+    }
+    if (!runtime.shared.get("customAtmosphere")) {
+      const fog = runtime.scene.fog as THREE.FogExp2 | null;
+      if (fog) {
+        fog.density = 0.0085 * (1 - spaceBlend);
+        fog.color.copy(DAY_FOG).lerp(SPACE_BG, spaceBlend);
+      }
+      if (runtime.scene.background instanceof THREE.Color) {
+        runtime.scene.background.copy(DAY_BG).lerp(SPACE_BG, spaceBlend);
+      }
+    }
+    // Fade the flat 180m meadow patch cleanly when viewing Earth from orbit so a planetary sphere can take over
+    const meadow = runtime.shared.get("meadowTerrain") as THREE.Mesh | undefined;
+    if (meadow) {
+      meadow.visible = dist < 480;
     }
   },
 };

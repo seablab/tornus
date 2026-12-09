@@ -44,18 +44,22 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
     const summaryMatch = trimmed.match(/^SUMMARY:\s*(.+)$/m);
     const spokenMatch = trimmed.match(/^SPOKEN:\s*(.+)$/m);
 
-    const blockRe = /<<<(CREATE|REPLACE|DELETE)\s+([^\n>]+)>>>([\s\S]*?)(?:<<<END>>>|$)/g;
+    // Match standalone <<<DELETE path>>> cleanly WITHOUT swallowing subsequent <<<CREATE/REPLACE>>> blocks!
+    const blockRe =
+      /<<<DELETE\s+([^\n>]+)>>>(?:[ \t]*\r?\n<<<END>>>)?|<<<(CREATE|REPLACE)\s+([^\n>]+)>>>([\s\S]*?)(?:<<<END>>>|$)/g;
     let bm: RegExpExecArray | null;
     while ((bm = blockRe.exec(trimmed)) !== null) {
-      const kind = bm[1];
-      const relPath = bm[2].trim().replace(/^\/+/, "");
-      const body = bm[3] ?? "";
-      if (!relPath) continue;
-
-      if (kind === "DELETE") {
-        ops.push({ op: "delete", path: relPath });
+      if (bm[1]) {
+        const delPath = bm[1].trim().replace(/^\/+/, "");
+        if (delPath) ops.push({ op: "delete", path: delPath });
         continue;
       }
+
+      const kind = bm[2];
+      const relPath = (bm[3] ?? "").trim().replace(/^\/+/, "");
+      const body = bm[4] ?? "";
+      if (!relPath) continue;
+
       // Require explicit <<<END>>> terminator for CREATE/REPLACE so truncated output is rejected cleanly
       if (!bm[0].endsWith("<<<END>>>")) {
         throw new Error(`Truncated ${kind} block for ${relPath} (missing <<<END>>> terminator).`);

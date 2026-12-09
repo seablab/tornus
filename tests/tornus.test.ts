@@ -105,6 +105,21 @@ test("Patcher parser handles zero-escaping Tornus blocks, JSON fallback, and rej
   assert.equal(blockPlan.operations[0].op, "create");
   assert.equal(blockPlan.operations[1].op, "replace");
 
+  // Regression test: <<<DELETE>>> followed immediately by <<<CREATE>>> for the same file MUST preserve both ops!
+  const deleteThenCreate = [
+    "SUMMARY: Rebuilt solar system",
+    "SPOKEN: Rebuilt.",
+    "<<<DELETE world/src/modules/solarSystem.ts>>>",
+    "<<<CREATE world/src/modules/solarSystem.ts>>>",
+    "export const planets = 8;",
+    "<<<END>>>",
+  ].join("\n");
+  const dcPlan = parseMutationPlan(deleteThenCreate);
+  assert.equal(dcPlan.operations.length, 2, "DELETE must never swallow subsequent CREATE block");
+  assert.equal(dcPlan.operations[0].op, "delete");
+  assert.equal(dcPlan.operations[1].op, "create");
+  assert.match((dcPlan.operations[1] as { content: string }).content, /planets = 8/);
+
   // Failing control: truncated block missing <<<END>>> MUST throw
   assert.throws(
     () => parseMutationPlan("SUMMARY: Cut off\n<<<CREATE world/src/modules/half.ts>>>\nconst h"),
