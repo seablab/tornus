@@ -217,6 +217,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         transition: stroke-dashoffset 0.18s linear, stroke 0.25s ease;
       }
       .donut-fg.done { stroke: #48bb78; }
+      .donut-fg.warn { stroke: #f6ad55; }
       .donut-fg.err { stroke: #fc8181; }
       .donut-center {
         position: absolute;
@@ -407,7 +408,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <div class="progress-body">
         <div class="progress-title">
           <span id="progress-phase">Working...</span>
-          <span id="progress-eta" class="pill">~17s</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="progress-eta" class="pill">~26s</span>
+            <button id="cancel-btn" class="btn-sm" title="Cancel active request">Cancel</button>
+          </div>
         </div>
         <div id="thought-stream" class="thought-stream">Waiting for Savant stream...</div>
       </div>
@@ -447,6 +451,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const donutCenter = $("donut-center");
   const progressPhase = $("progress-phase");
   const progressEta = $("progress-eta");
+  const cancelBtn = $("cancel-btn");
   const thoughtStream = $("thought-stream");
   const chipsEl = $("chips");
   const micBtn = $("mic-btn");
@@ -461,8 +466,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let busy = false;
   let donutTimer = null;
   let progressStart = 0;
-  let progressEstMs = 17000;
+  let progressEstMs = 26000;
   let lastRuntimeErr = null;
+  let activeAbortController = null;
 
   QUICK_PROMPTS.forEach((p) => {
     const b = document.createElement("button");
@@ -485,7 +491,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   function startDonut(estMs, phaseLabel) {
     progressStart = performance.now();
     progressEstMs = Math.max(4000, estMs || 17000);
-    donutFg.classList.remove("done", "err");
+    donutFg.classList.remove("done", "warn", "err");
+    cancelBtn.style.display = "";
     progressPhase.textContent = phaseLabel;
     progressEta.textContent = "est ~" + Math.round(progressEstMs / 1000) + "s";
     thoughtStream.textContent = "Sending append-only tail turn to SubQ Savant...";
@@ -506,8 +513,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       donutTimer = null;
     }
     const elapsedSec = (performance.now() - progressStart) / 1000;
+    donutFg.classList.remove("warn");
     donutFg.classList.toggle("done", ok);
     donutFg.classList.toggle("err", !ok);
+    cancelBtn.style.display = "none";
     setDonutProgress(1, elapsedSec);
     progressPhase.textContent = finalLabel;
     if (detail) thoughtStream.textContent = detail;
@@ -594,11 +603,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     startDonut(progressEstMs, defaultPhase);
 
     let reasoningBuf = "";
+    activeAbortController = new AbortController();
     try {
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: activeAbortController.signal,
       });
       if (!resp.ok || !resp.body) {
         const txt = await resp.text();
@@ -626,11 +637,16 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             continue;
           }
           if (evt.type === "phase") {
+            donutFg.classList.remove("warn");
             progressPhase.textContent = evt.message || evt.phase;
             if (evt.estimatedMs) {
               progressEstMs = evt.estimatedMs;
               progressEta.textContent = "est ~" + Math.round(evt.estimatedMs / 1000) + "s";
             }
+          } else if (evt.type === "retry") {
+            donutFg.classList.add("warn");
+            progressPhase.textContent = "Upstream retry #" + evt.attempt + " (waiting " + Math.round((evt.waitMs || 2000) / 1000) + "s)...";
+            thoughtStream.textContent = "Transient upstream issue (" + (evt.reason || "rate limit/timeout") + ") — retrying automatically...";
           } else if (evt.type === "reasoning") {
             reasoningBuf += evt.text;
             const tail = reasoningBuf.replace(/\\s+/g, " ").trim().slice(-140);
@@ -657,8 +673,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         finishDonut(true, "Completed", "Live update applied.");
       }
     } catch (err) {
-      finishDonut(false, "Mutation error", err instanceof Error ? err.message : String(err));
+      const isAbort = err && err.name === "AbortError";
+      finishDonut(false, isAbort ? "Cancelled" : "Mutation error", isAbort ? "Request cancelled by user." : (err instanceof Error ? err.message : String(err)));
     } finally {
+      activeAbortController = null;
       busy = false;
       sendBtn.disabled = false;
       primeBtn.disabled = false;
@@ -810,6 +828,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   });
 
   dismissErrBtn.addEventListener("click", () => errToast.classList.remove("show"));
+
+  cancelBtn.addEventListener("click", () => {
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+  });
 
   void refreshStatus();
 })();

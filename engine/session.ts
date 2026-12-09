@@ -234,8 +234,20 @@ export class TornusSession {
 
       const res = await this.client.chatStream(this.messages, {
         runName: `tornus_prime_${this.packed.mode}`,
-        maxTokens: 2048,
+        maxTokens: 4096,
+        timeoutMs: 95_000,
         callbacks: {
+          onPhase: (phase) => {
+            const label =
+              phase === "reasoning"
+                ? "Savant warming Turn-1 cache (reasoning)..."
+                : phase === "streaming"
+                  ? "Finishing cache warmup..."
+                  : phase === "prefilling"
+                    ? `Prefilling ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix...`
+                    : "Connecting to SubQ Savant...";
+            onEvent?.({ type: "phase", phase, message: label, estimatedMs: estMs });
+          },
           onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
           onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
         },
@@ -314,6 +326,7 @@ export class TornusSession {
       let contentChars = 0;
       const res = await this.client.chatStream(this.messages, {
         runName: `tornus_mut_${turnId}`,
+        timeoutMs: 110_000,
         callbacks: {
           onPhase: (phase) => {
             const label =
