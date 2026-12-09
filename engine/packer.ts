@@ -235,6 +235,10 @@ export function packWorldContext(
   const seen = new Set<string>();
   let runningTokens = 0;
 
+  // Reserve explicit headroom for Layer 2 so Layer 1's file set is 100% invariant across Layer-2 growth
+  const layer1MaxTokens = Math.max(200_000, targetMaxTokens - 120_000);
+  let layer1Tokens = 0;
+
   const pushFiles = (
     absPaths: string[],
     layer: ContextLayer,
@@ -244,6 +248,11 @@ export function packWorldContext(
     for (const abs of absPaths) {
       if (seen.has(abs)) continue;
       const entry = buildFileEntry(repoRoot, abs, layer, group);
+      if (enforceBudget && layer === "layer1_capability" && layer1Tokens + entry.meta.estTokens > layer1MaxTokens) {
+        excludedCounter.files++;
+        excludedCounter.bytes += entry.meta.bytes;
+        continue;
+      }
       if (enforceBudget && runningTokens + entry.meta.estTokens > targetMaxTokens) {
         excludedCounter.files++;
         excludedCounter.bytes += entry.meta.bytes;
@@ -251,6 +260,7 @@ export function packWorldContext(
       }
       seen.add(abs);
       runningTokens += entry.meta.estTokens;
+      if (layer === "layer1_capability") layer1Tokens += entry.meta.estTokens;
       items.push(entry);
     }
   };

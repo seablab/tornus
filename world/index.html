@@ -45,6 +45,40 @@
         color: #ffffff;
         font-weight: 600;
       }
+      #fps-crosshair {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 14px;
+        height: 14px;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 15;
+        opacity: 0;
+        transition: opacity 0.15s ease;
+      }
+      #fps-crosshair.visible {
+        opacity: 0.9;
+      }
+      #fps-crosshair::before,
+      #fps-crosshair::after {
+        content: "";
+        position: absolute;
+        background: rgba(255, 255, 255, 0.9);
+        box-shadow: 0 0 4px rgba(0, 0, 0, 0.75);
+      }
+      #fps-crosshair::before {
+        top: 6px;
+        left: 0;
+        width: 14px;
+        height: 2px;
+      }
+      #fps-crosshair::after {
+        left: 6px;
+        top: 0;
+        width: 2px;
+        height: 14px;
+      }
       #world-controls-tray {
         position: fixed;
         top: 88px;
@@ -98,8 +132,9 @@
     <div id="app">
       <canvas id="world-canvas"></canvas>
       <div id="controls-hint">
-        <strong>TORNUS</strong> · WASD move · Drag to look · Shift sprint · Click objects to interact
+        <strong>TORNUS</strong> · WASD move · Drag or <strong>F</strong> for FPS look · Shift sprint · Click to interact
       </div>
+      <div id="fps-crosshair"></div>
       <div id="world-controls-tray"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

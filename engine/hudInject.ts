@@ -11,6 +11,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           "Switch to golden-hour sunset lighting with a Three.js Sky shader and warm sun glow",
           "Spawn a small wheeled robot ahead that patrols between objects and beeps when I approach",
           "Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via fetchKnowledge, wire their behavior through SubQ Snap, and have them debate each other with speech bubbles",
+          "Recreate Embarcadero Center, San Francisco around me from real OpenStreetMap building footprints, streets, and named landmarks",
           "Make the courtyard pillars destructible with real Cannon-es physics and let me click anywhere to fire glowing cannonballs",
         ]
       : [
@@ -376,6 +377,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <span id="cache-pill" class="pill amber">Cold</span>
       <span id="cost-pill" class="pill">$0.000</span>
       <button id="prime-btn" class="btn-sm" title="Warm Turn-1 prefix in Savant KV cache">Prime</button>
+      <button id="mute-btn" class="btn-sm" title="Mute/unmute world audio and NPC speech">Audio: On</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
@@ -442,6 +444,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const cachePill = $("cache-pill");
   const costPill = $("cost-pill");
   const primeBtn = $("prime-btn");
+  const muteBtn = $("mute-btn");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
@@ -561,6 +564,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <div class="layer-row"><span class="muted">Turn-1 Prefix Hash</span><span class="mono">\${st.prefixHash}</span></div>
       <div class="layer-row"><span class="muted">Model / Snap</span><span class="mono">\${st.model} + \${st.snapModel}</span></div>
       <div class="layer-row"><span class="muted">Avg Warm Mutation</span><span class="mono">\${st.avgWarmMs ? (st.avgWarmMs/1000).toFixed(1) + "s" : "—"} · 0 grep turns</span></div>
+      <div class="layer-row"><span class="muted">Layer-1 Safety Rails</span><span class="mono">18ms watchdog · 120 obj · 64 bodies · 8 timers</span></div>
     \`;
 
     if (!st.history || st.history.length === 0) {
@@ -659,7 +663,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             const tail = reasoningBuf.replace(/\\s+/g, " ").trim().slice(-140);
             thoughtStream.textContent = "Savant thinking: " + tail;
           } else if (evt.type === "content") {
-            thoughtStream.textContent = "Streaming verified patch JSON (" + evt.chars + " chars)...";
+            thoughtStream.textContent = "Streaming verified Tornus patch (" + evt.chars + " chars)...";
           } else if (evt.type === "repair") {
             donutFg.classList.add("warn");
             thoughtStream.textContent = "Verifier caught: " + String(evt.error || "validation issue").slice(0, 240);
@@ -717,6 +721,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   primeBtn.addEventListener("click", () => {
     void streamSsePost("/api/tornus/prime", {}, "Priming frozen Turn-1 context in Savant cache...");
+  });
+
+  if (MODE !== "world") {
+    muteBtn.style.display = "none";
+  }
+  muteBtn.addEventListener("click", () => {
+    const core = window.__TORNUS_CORE__;
+    if (core && core.audio) {
+      const nextMuted = !core.audio.isMuted();
+      core.audio.setMuted(nextMuted);
+      muteBtn.textContent = nextMuted ? "Audio: Off" : "Audio: On";
+    } else if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
   });
 
   saveBtn.addEventListener("click", async () => {

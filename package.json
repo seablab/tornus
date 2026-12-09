@@ -13,6 +13,7 @@
     "wrap": "tsx cli/tornus.ts wrap",
     "inspect": "tsx cli/tornus.ts inspect",
     "bench": "tsx cli/tornus.ts bench",
+    "playtest": "tsx cli/playtest.ts",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

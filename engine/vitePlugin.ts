@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
 import { loadTornusConfig } from "./config";
+import { GeoPipeline } from "./geoPipeline";
 import { buildHudScript } from "./hudInject";
 import { KnowledgePipeline } from "./knowledgePipeline";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
@@ -65,6 +66,7 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   const snapClient = new SnapClient(cfg);
   const dialogueClient = new SavantClient(cfg);
   const knowledge = new KnowledgePipeline(options.repoRoot);
+  const geo = new GeoPipeline(options.repoRoot);
 
   console.log(
     `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Packed ${packed.totalFiles} files (${(
@@ -178,6 +180,19 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
             const topic = parsedUrl.searchParams.get("topic") ?? "";
             const digest = await knowledge.fetchTopic(topic);
             sendJson(res, 200, digest);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Live OpenStreetMap Geo Pipeline (real building footprints, heights, roads, and landmarks in meters)
+        if (pathname === "/api/geo/place" && req.method === "GET") {
+          try {
+            const q = parsedUrl.searchParams.get("q") ?? "";
+            const radius = Number(parsedUrl.searchParams.get("radius") ?? 180) || 180;
+            const snapshot = await geo.fetchPlace(q, radius);
+            sendJson(res, 200, snapshot);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

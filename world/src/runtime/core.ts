@@ -1,15 +1,16 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
-import type {
-  ControlSpec,
-  ModuleScope,
-  PlayerSnapshot,
-  TornusRuntime,
-  WorldEvent,
-  WorldModule,
+import {
+  LAYER1_QUOTAS,
+  type ControlSpec,
+  type ModuleScope,
+  type PlayerSnapshot,
+  type TornusRuntime,
+  type WorldEvent,
+  type WorldModule,
 } from "./types";
 import { createTornusAudio } from "./audio";
-import { createAiBridge } from "./aiBridge";
+import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { sampleTerrainHeight } from "./builders";
 
 interface MountedModuleRecord {
@@ -17,19 +18,27 @@ interface MountedModuleRecord {
   mod: WorldModule;
   objects: THREE.Object3D[];
   bodies: Array<{ body: CANNON.Body; mesh?: THREE.Object3D }>;
+  intervals: Set<number>;
+  timeouts: Set<number>;
   cleanups: Array<() => void>;
   objectClicks: Array<{ obj: THREE.Object3D; handler: (hit: THREE.Intersection) => void }>;
   canvasClicks: Array<(ray: THREE.Ray, hit: THREE.Intersection | null) => void>;
   controlEls: HTMLElement[];
   eventHandlers: Array<{ type: string; handler: (e: WorldEvent) => void }>;
+  slowFrameStrikes: number;
+  errorStrikes: number;
+  suspended: boolean;
 }
 
 export interface RuntimeDiagnostics {
   player: PlayerSnapshot;
+  pointerLocked: boolean;
   modules: string[];
+  suspendedModules: string[];
   fps: number;
   objectCount: number;
   bodyCount: number;
+  quotas: typeof LAYER1_QUOTAS;
   recentEvents: WorldEvent[];
   errors: Array<{ moduleId: string; message: string; timestamp: number }>;
 }
@@ -56,10 +65,12 @@ export class TornusCore implements TornusRuntime {
   readonly physics: CANNON.World;
   readonly audio = createTornusAudio();
   readonly ai = createAiBridge();
+  readonly geo = createGeoBridge();
   readonly shared = new Map<string, unknown>();
 
   private readonly canvas: HTMLCanvasElement;
   private readonly controlsTray: HTMLElement | null;
+  private readonly crosshairEl: HTMLElement | null;
   private readonly modules = new Map<string, MountedModuleRecord>();
   private readonly recentEvents: WorldEvent[] = [];
   private readonly errors: Array<{ moduleId: string; message: string; timestamp: number }> = [];
@@ -85,6 +96,7 @@ export class TornusCore implements TornusRuntime {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.controlsTray = document.getElementById("world-controls-tray");
+    this.crosshairEl = document.getElementById("fps-crosshair");
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color("#b7d4ec");
@@ -130,6 +142,27 @@ export class TornusCore implements TornusRuntime {
 
   getTerrainHeight(x: number, z: number): number {
     return sampleTerrainHeight(x, z);
+  }
+
+  isPointerLocked(): boolean {
+    return document.pointerLockElement === this.canvas;
+  }
+
+  togglePointerLock(): void {
+    if (this.isPointerLocked()) {
+      document.exitPointerLock?.();
+    } else {
+      try {
+        this.canvas.requestPointerLock?.();
+      } catch {
+        // Pointer lock requires user gesture in some browsers
+      }
+    }
+  }
+
+  getAimRay(): THREE.Ray {
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ")).normalize();
+    return new THREE.Ray(this.camera.position.clone(), dir);
   }
 
   getPlayerSnapshot(distance = 6): PlayerSnapshot {
@@ -200,12 +233,18 @@ export class TornusCore implements TornusRuntime {
     this.scene.traverse(() => {
       objectCount++;
     });
+    const suspendedModules = Array.from(this.modules.values())
+      .filter((r) => r.suspended)
+      .map((r) => r.id);
     return {
       player: this.getPlayerSnapshot(6),
+      pointerLocked: this.isPointerLocked(),
       modules: this.getMountedModules(),
+      suspendedModules,
       fps: this.fps,
       objectCount,
       bodyCount: this.physics.bodies.length,
+      quotas: LAYER1_QUOTAS,
       recentEvents: this.getRecentEvents(8),
       errors: this.errors.slice(-6),
     };
@@ -231,24 +270,80 @@ export class TornusCore implements TornusRuntime {
       mod,
       objects: [],
       bodies: [],
+      intervals: new Set(),
+      timeouts: new Set(),
       cleanups: [],
       objectClicks: [],
       canvasClicks: [],
       controlEls: [],
       eventHandlers: [],
+      slowFrameStrikes: 0,
+      errorStrikes: 0,
+      suspended: false,
     };
 
     const scope: ModuleScope = {
       id,
       addObject: <T extends THREE.Object3D>(obj: T): T => {
+        if (record.objects.length >= LAYER1_QUOTAS.maxObjectsPerModule) {
+          throw new Error(
+            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxObjectsPerModule} top-level objects per module.`
+          );
+        }
         this.scene.add(obj);
         record.objects.push(obj);
         return obj;
       },
       addBody: (body: CANNON.Body, mesh?: THREE.Object3D): CANNON.Body => {
+        if (record.bodies.length >= LAYER1_QUOTAS.maxBodiesPerModule) {
+          throw new Error(
+            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxBodiesPerModule} physics bodies per module.`
+          );
+        }
         this.physics.addBody(body);
         record.bodies.push({ body, mesh });
         return body;
+      },
+      setInterval: (fn: () => void, ms: number): number => {
+        if (record.intervals.size + record.timeouts.size >= LAYER1_QUOTAS.maxTimersPerModule) {
+          throw new Error(
+            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxTimersPerModule} managed timers per module.`
+          );
+        }
+        const safeMs = Math.max(LAYER1_QUOTAS.minIntervalMs, Number(ms) || LAYER1_QUOTAS.minIntervalMs);
+        const timerId = window.setInterval(() => {
+          if (record.suspended || !this.modules.has(id)) return;
+          try {
+            fn();
+          } catch (err) {
+            this.recordError(id, err);
+          }
+        }, safeMs);
+        record.intervals.add(timerId);
+        return timerId;
+      },
+      setTimeout: (fn: () => void, ms: number): number => {
+        if (record.intervals.size + record.timeouts.size >= LAYER1_QUOTAS.maxTimersPerModule) {
+          throw new Error(
+            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxTimersPerModule} managed timers per module.`
+          );
+        }
+        const safeMs = Math.max(0, Number(ms) || 0);
+        const timerId = window.setTimeout(() => {
+          record.timeouts.delete(timerId);
+          if (record.suspended || !this.modules.has(id)) return;
+          try {
+            fn();
+          } catch (err) {
+            this.recordError(id, err);
+          }
+        }, safeMs);
+        record.timeouts.add(timerId);
+        return timerId;
+      },
+      clearTimer: (timerId: number): void => {
+        if (record.intervals.delete(timerId)) window.clearInterval(timerId);
+        if (record.timeouts.delete(timerId)) window.clearTimeout(timerId);
       },
       onCleanup: (fn: () => void) => {
         record.cleanups.push(fn);
@@ -286,6 +381,15 @@ export class TornusCore implements TornusRuntime {
     const rec = this.modules.get(id);
     if (!rec) return;
     this.modules.delete(id);
+
+    // Clear all Layer-1 managed timers & flush any queued TTS utterances from previous module instances
+    for (const tid of rec.intervals) window.clearInterval(tid);
+    for (const tid of rec.timeouts) window.clearTimeout(tid);
+    rec.intervals.clear();
+    rec.timeouts.clear();
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
 
     for (const fn of rec.cleanups) {
       try {
@@ -369,6 +473,10 @@ export class TornusCore implements TornusRuntime {
 
     window.addEventListener("keydown", (e) => {
       if (this.isTypingInUi(e.target)) return;
+      if (e.code === "KeyF" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        this.togglePointerLock();
+        return;
+      }
       this.keys.add(e.code);
     });
     window.addEventListener("keyup", (e) => {
@@ -376,17 +484,35 @@ export class TornusCore implements TornusRuntime {
     });
     window.addEventListener("blur", () => this.keys.clear());
 
+    document.addEventListener("pointerlockchange", () => {
+      const locked = this.isPointerLocked();
+      this.crosshairEl?.classList.toggle("visible", locked);
+      if (locked) this.dragging = false;
+    });
+
     this.canvas.addEventListener("pointerdown", (e) => {
       void this.audio.unlock();
       if (e.button !== 0) return;
+      if (this.isPointerLocked()) {
+        // In native FPS mode, clicking fires directly along the center crosshair!
+        this.handleCenterAimClick();
+        return;
+      }
       this.dragging = true;
       this.dragMoved = false;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     });
 
+    window.addEventListener("mousemove", (e) => {
+      if (!this.isPointerLocked()) return;
+      this.yaw -= e.movementX * 0.0026;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.0022, -1.25, 1.25);
+      this.syncCamera();
+    });
+
     window.addEventListener("pointermove", (e) => {
-      if (!this.dragging) return;
+      if (!this.dragging || this.isPointerLocked()) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       if (Math.abs(dx) + Math.abs(dy) > 3) this.dragMoved = true;
@@ -407,6 +533,11 @@ export class TornusCore implements TornusRuntime {
     });
   }
 
+  private handleCenterAimClick(): void {
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    this.dispatchRayClick();
+  }
+
   private handleCanvasClick(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -414,9 +545,13 @@ export class TornusCore implements TornusRuntime {
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
     this.raycaster.setFromCamera(ndc, this.camera);
+    this.dispatchRayClick();
+  }
 
+  private dispatchRayClick(): void {
     let bestHit: THREE.Intersection | null = null;
     for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
       for (const entry of rec.objectClicks) {
         const hits = this.raycaster.intersectObject(entry.obj, true);
         if (hits.length > 0) {
@@ -435,6 +570,7 @@ export class TornusCore implements TornusRuntime {
     const allHits = this.raycaster.intersectObjects(this.scene.children, true);
     const primaryHit = allHits[0] ?? bestHit;
     for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
       for (const handler of rec.canvasClicks) {
         try {
           handler(this.raycaster.ray.clone(), primaryHit);
@@ -502,11 +638,37 @@ export class TornusCore implements TornusRuntime {
             );
           }
         }
-        if (rec.mod.update) {
+        if (rec.mod.update && !rec.suspended) {
+          const tMod = performance.now();
           try {
             rec.mod.update(dt, this.elapsed, this);
+            const modMs = performance.now() - tMod;
+            if (modMs > LAYER1_QUOTAS.watchdogFrameMs) {
+              rec.slowFrameStrikes++;
+              if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
+                rec.suspended = true;
+                this.recordError(
+                  rec.id,
+                  new Error(
+                    `Layer-1 Watchdog suspended "${rec.id}" after ${rec.slowFrameStrikes} frames exceeding ${LAYER1_QUOTAS.watchdogFrameMs}ms (last: ${modMs.toFixed(1)}ms).`
+                  )
+                );
+              }
+            } else {
+              rec.slowFrameStrikes = Math.max(0, rec.slowFrameStrikes - 1);
+            }
           } catch (err) {
+            rec.errorStrikes++;
             this.recordError(rec.id, err);
+            if (rec.errorStrikes >= LAYER1_QUOTAS.maxUpdateErrors) {
+              rec.suspended = true;
+              this.recordError(
+                rec.id,
+                new Error(
+                  `Layer-1 Watchdog suspended "${rec.id}" after ${rec.errorStrikes} consecutive update errors.`
+                )
+              );
+            }
           }
         }
       }

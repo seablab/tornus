@@ -12,6 +12,44 @@ export interface KnowledgeDigest {
   fetchedAt: string;
 }
 
+export interface GeoPlaceSnapshot {
+  query: string;
+  displayName: string;
+  centerLat: number;
+  centerLon: number;
+  radiusMeters: number;
+  attribution: string;
+  buildings: Array<{
+    id: string;
+    name?: string;
+    amenity?: string;
+    levels: number;
+    heightMeters: number;
+    footprint: Array<{ x: number; z: number }>;
+    center: { x: number; z: number };
+  }>;
+  roads: Array<{
+    id: string;
+    name?: string;
+    highway: string;
+    widthMeters: number;
+    points: Array<{ x: number; z: number }>;
+  }>;
+  landmarks: Array<{
+    id: string;
+    name: string;
+    kind: string;
+    position: { x: number; z: number };
+  }>;
+  cached: boolean;
+  fetchedAt: string;
+}
+
+export interface TornusGeoBridge {
+  /** Fetch real OpenStreetMap building footprints, heights, roads, and landmarks in local meters (+X East, -Z North). */
+  fetchPlace(query: string, radiusMeters?: number): Promise<GeoPlaceSnapshot>;
+}
+
 export interface SnapDecisionResult {
   choice: string;
   probabilities: Record<string, number>;
@@ -68,13 +106,29 @@ export type ControlSpec =
       onChange: (checked: boolean) => void;
     };
 
+export const LAYER1_QUOTAS = {
+  maxObjectsPerModule: 120,
+  maxBodiesPerModule: 64,
+  maxTimersPerModule: 8,
+  minIntervalMs: 50,
+  watchdogFrameMs: 18,
+  watchdogStrikes: 12,
+  maxUpdateErrors: 5,
+} as const;
+
 export interface ModuleScope {
   readonly id: string;
-  /** Add any Three.js Object3D (Mesh, Group, Light, Points, Sprite) to the scene; auto-disposed on HMR swap. */
+  /** Add any Three.js Object3D (Mesh, Group, Light, Points, Sprite) to the scene; auto-disposed on HMR swap (capped by Layer-1 quota). */
   addObject<T extends THREE.Object3D>(obj: T): T;
-  /** Add a Cannon-es physics body and optionally bind it to a Three.js mesh for automatic transform sync. */
+  /** Add a Cannon-es physics body and optionally bind it to a Three.js mesh for automatic transform sync (capped by Layer-1 quota). */
   addBody(body: CANNON.Body, mesh?: THREE.Object3D): CANNON.Body;
-  /** Register an interval or animation cleanup callback that runs automatically on HMR swap. */
+  /** Managed interval (min 50ms, capped at 8 active timers per module) automatically cleared on hot-swap/unmount. */
+  setInterval(fn: () => void, ms: number): number;
+  /** Managed timeout automatically cleared on hot-swap/unmount. */
+  setTimeout(fn: () => void, ms: number): number;
+  /** Clear a timer created via scope.setInterval or scope.setTimeout. */
+  clearTimer(id: number): void;
+  /** Register an animation or custom cleanup callback that runs automatically on HMR swap. */
   onCleanup(fn: () => void): void;
   /** Register a clickable object handler (called when the player clicks the object in 3D space). */
   onClickObject(obj: THREE.Object3D, handler: (hit: THREE.Intersection) => void): void;
@@ -125,12 +179,19 @@ export interface TornusRuntime {
   readonly physics: CANNON.World;
   readonly audio: TornusAudio;
   readonly ai: TornusAiBridge;
+  readonly geo: TornusGeoBridge;
   /** Shared key-value state bag that persists across module hot-reloads (e.g., lighting refs, shared registries). */
   readonly shared: Map<string, unknown>;
   /** Sample the starter terrain height at world (x, z). Flat courtyard (y=0) within radius 16. */
   getTerrainHeight(x: number, z: number): number;
   /** Get the player's current world position, look vector, and ground point `distance` meters ahead. */
   getPlayerSnapshot(distance?: number): PlayerSnapshot;
+  /** True when native FPS pointer-lock mouse-look mode (F key) is active. */
+  isPointerLocked(): boolean;
+  /** Toggle native FPS pointer-lock mouse-look mode on/off. */
+  togglePointerLock(): void;
+  /** Ray extending straight out from the center crosshair / camera look direction. */
+  getAimRay(): THREE.Ray;
   /** Broadcast a named world event to all active modules & NPCs. */
   emitEvent(type: string, detail: string, position?: THREE.Vector3, data?: Record<string, unknown>): void;
   /** Read the most recent world events (for NPC situational awareness). */

@@ -1,4 +1,33 @@
-import type { KnowledgeDigest, NpcSpeakResult, SnapDecisionResult, TornusAiBridge } from "./types";
+import type {
+  GeoPlaceSnapshot,
+  KnowledgeDigest,
+  NpcSpeakResult,
+  SnapDecisionResult,
+  TornusAiBridge,
+  TornusGeoBridge,
+} from "./types";
+
+export function createGeoBridge(): TornusGeoBridge {
+  const placeCache = new Map<string, GeoPlaceSnapshot>();
+
+  return {
+    async fetchPlace(query: string, radiusMeters = 180): Promise<GeoPlaceSnapshot> {
+      const key = `${query.trim().toLowerCase()}:${Math.round(radiusMeters)}`;
+      const hit = placeCache.get(key);
+      if (hit) return hit;
+
+      const resp = await fetch(
+        `/api/geo/place?q=${encodeURIComponent(query)}&radius=${encodeURIComponent(String(radiusMeters))}`
+      );
+      if (!resp.ok) {
+        throw new Error(`Geo place fetch failed (${resp.status}): ${await resp.text()}`);
+      }
+      const data = (await resp.json()) as GeoPlaceSnapshot;
+      placeCache.set(key, data);
+      return data;
+    },
+  };
+}
 
 export function createAiBridge(): TornusAiBridge {
   const knowledgeCache = new Map<string, KnowledgeDigest>();

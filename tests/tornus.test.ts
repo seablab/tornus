@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { loadTornusConfig } from "../engine/config";
+import { projectLatLonToMeters } from "../engine/geoPipeline";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
@@ -33,6 +34,22 @@ test("Stratified Context Packer excludes Layer 0, packs >1M Layer 1 + Layer 2 de
   const l1Idx = ctx1.text.indexOf("## FILE INDEX (LAYER 1");
   const l2Idx = ctx1.text.indexOf("## FILE INDEX (LAYER 2");
   assert.ok(l1Idx > 0 && l2Idx > l1Idx + 4_000_000, "Layer 2 index must appear AFTER all >4MB of Layer 1 source");
+
+  // Hard failing-control check: adding a brand-new Layer 2 file MUST keep 100% of Layer 1 bytes from byte 0 identical!
+  const tempMod = path.join(repoRoot, "world/src/modules/__tmp_cache_invariance_check__.ts");
+  try {
+    fs.writeFileSync(tempMod, "export default { name: 'tmp', mount() {} };\n", "utf-8");
+    const ctxAfter = packWorldContext(repoRoot, 1_850_000);
+    const l2IdxAfter = ctxAfter.text.indexOf("## FILE INDEX (LAYER 2");
+    assert.equal(
+      ctxAfter.text.slice(0, l2IdxAfter),
+      ctx1.text.slice(0, l2Idx),
+      "Layer 1 prefix from byte 0 must remain 100% byte-identical when Layer 2 modules are added"
+    );
+    assert.equal(ctxAfter.layers.layer2_malleable.files, ctx1.layers.layer2_malleable.files + 1);
+  } finally {
+    if (fs.existsSync(tempMod)) fs.unlinkSync(tempMod);
+  }
 });
 
 test("Wrap mode packs external Vite app and rejects missing directory (failing control)", () => {
@@ -191,4 +208,17 @@ test("TornusSession initializes immutable Turn-1 prefix structure cleanly", () =
   assert.equal(dbg.turn1Bytes, Buffer.byteLength(packed.text, "utf-8"));
   assert.throws(() => session.undo(), /No mutations to undo/i);
   assert.throws(() => session.checkpoint(), /No unsaved live mutations/i);
+});
+
+test("GeoPipeline tangent-plane projection maps +East to +X and +North to -Z accurately", () => {
+  const origin = projectLatLonToMeters(38.9559, -76.9455, 38.9559, -76.9455);
+  assert.deepEqual(origin, { x: 0, z: 0 });
+
+  const north = projectLatLonToMeters(38.9569, -76.9455, 38.9559, -76.9455);
+  assert.equal(north.x, 0);
+  assert.ok(north.z < -100 && north.z > -120, `0.001 deg north should be ~-110.5m Z, got ${north.z}`);
+
+  const east = projectLatLonToMeters(38.9559, -76.9445, 38.9559, -76.9455);
+  assert.equal(east.z, 0);
+  assert.ok(east.x > 80 && east.x < 95, `0.001 deg east at 39N should be ~86.5m X, got ${east.x}`);
 });

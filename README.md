@@ -51,25 +51,39 @@ Tornus keeps **Turn 1 byte-for-byte immutable** and appends each spoken mutation
 - **Pre-commit `esbuild` compile + import gate (`engine/patcher.ts`):** Every created/modified file is parsed and import-checked in `< 15 ms` before touching disk. If an error is caught, disk stays untouched and Tornus runs an automatic 1-turn warm-cached self-repair.
 - **Instant 1-click Undo:** Reverts exact pre-patch backups on disk (triggering HMR removal) and pops the tail turn off the message tape — keeping Turn 1..N-1 hot in cache.
 
-### 3. Live Multi-Product Synergy: Savant + Snap + Knowledge Pipeline
-- **SubQ Savant (`subq-savant-1.4`)** acts as the **1.67M-token live code architect** (and optional character dialogue voice).
-- **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** acts as the **sub-300ms calibrated NPC decision cortex** (`runtime.ai.snapDecide`), returning calibrated choice probabilities rendered live above each NPC's head (`SNAP: take_cover_and_check_bystanders (99.4%)`).
-- **Live Knowledge Pipeline (`engine/knowledgePipeline.ts`):** `runtime.ai.fetchKnowledge(topic)` hydrates real encyclopedic facts from Wikipedia on demand (cached locally in `.tornus-cache/knowledge/`) so spoken historical NPCs ground their dialogue and Snap decisions in real facts.
+### 3. Live Multi-Product Synergy: Savant + Snap + Knowledge & Geography Pipelines
+- **SubQ Savant (`subq-savant-1.4`)** acts as the **1.67M-token live code architect** (and character dialogue voice).
+- **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** acts as the **140–300ms calibrated NPC decision cortex** (`runtime.ai.snapDecide`), returning calibrated choice probabilities rendered live above each NPC's head (`SNAP: crack a joke (95%)`, `SNAP: inspect_glowing_phenomenon_scientifically (99.0%)`).
+- **Live Knowledge Pipeline (`engine/knowledgePipeline.ts`):** `runtime.ai.fetchKnowledge(topic)` hydrates real encyclopedic facts from Wikipedia on demand (cached locally in `.tornus-cache/knowledge/`).
+- **Live Real-World Geography Pipeline (`engine/geoPipeline.ts`):** `runtime.geo.fetchPlace(place, radiusMeters)` fetches real building footprints, heights, road centerlines, and named landmarks in local meters via OpenStreetMap Nominatim + `api.openstreetmap.org/api/0.6/map.json` (strictly rate-limited, bounded `<= 220m` radius, cached locally in `.tornus-cache/geo/`, attributed `© OpenStreetMap contributors (ODbL)`).
+
+### 4. Bounded Malleability: Layer-1 Safety Rails (`world/src/runtime/core.ts`)
+Users reshape Layer 2 freely without being able to crash the substrate:
+- **Path & sandbox isolation:** Browser tab sandbox + strict Layer-2 path prefix enforcement (blocks `.env`, `.git`, `node_modules`, and `engine/`).
+- **Pre-commit `esbuild` compile + import gate:** Broken syntax never touches disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
+- **Per-module resource quotas:** Max `120` top-level objects, `64` physics bodies, and `8` managed timers (`scope.setInterval`, min `50ms`), all auto-disposed on hot-swap or Undo (including automatic `speechSynthesis.cancel()`).
+- **18ms frame-time watchdog:** Automatically suspends any module whose `update()` exceeds `18ms` for `12` consecutive frames (or throws `5` consecutive runtime errors) and surfaces a 1-click **Auto-Fix** prompt.
+- **Native FPS Pointer-Lock (`F` key):** Seamless toggle between HUD cursor mode and native center-crosshair FPS mouse-look (`runtime.getAimRay()`).
 
 ---
 
-## Live Verified Receipts (`npm run bench -- --live`)
+## Live Verified Receipts (`npm run bench -- --live` & Live Courtyard Session)
 
-Measured live on December 9, 2026 against the full `1,091`-file (`5.39 MB`) World Mode Stratified Context (`bench_receipts.json`):
+Measured live on December 9, 2026 against the full `1,091`-file (`5.39 MB`) World Mode Stratified Context (`bench_receipts.json` and `.tornus-sessions/receipts.jsonl`):
 
 | Step | Measured Tokens | Cache Hit | Wall Time | Est. Marginal Cost | Result |
 |---|---:|---:|---:|---:|---|
-| Live Knowledge Fetch (`Abraham Lincoln`) | — | fresh fetch | `0.39s` | `$0.0000` | 8 key facts hydrated & cached |
-| Live SubQ Snap NPC Decision (`subq-snap-1.3`) | — | — | `0.30s` | — | `take_cover_and_check_bystanders` (**`99.39%`** conf) |
-| Cold Prime (Frozen Turn 1, once at boot) | `1,665,798` | `0.00%` | ~`55s` | `$0.1666` | Prefix warmed (`a8d957fad22b66a7`) |
-| **Live Mutation #1** (create levitating crystal + PointLight + Tone.js chime) | `1,665,952` | **`99.990%`** (`1,665,792`) | `27.2s` | **`$0.0174`** | 1st-try `esbuild` pass · 0 grep turns |
-| **Live Mutation #2** (add orbiting fireflies + live speed slider control) | `1,667,462` | **`99.908%`** (`1,665,920`) | `32.7s` | **`$0.0176`** | 1st-try `esbuild` pass · 0 grep turns |
-| **Instant Undo (×2)** | — | preserves prefix | `< 0.01s` | `$0.0000` | Disk restored byte-for-byte |
+| Live Knowledge Fetch (`Abraham Lincoln` / `Marie Curie`) | — | fresh fetch | `0.39s` | `$0.0000` | 8 real facts hydrated & cached |
+| Live SubQ Snap NPC Decision (`subq-snap-1.3`) | — | — | `0.14s–0.30s` | — | `99.0%–99.4%` calibrated decisions |
+| Live OpenStreetMap Place (`Hyattsville` / `Embarcadero SF`) | — | fresh fetch | `~0.9s` | `$0.0000` | `80` / `28` real footprints + `65` streets |
+| Cold Prime (Frozen Turn 1, once at boot) | `1,665,798` | `0.00%` | `57.4s` | `$0.1666` | Prefix warmed (`a8d957fad22b66a7`) |
+| **Live Mutation** (create 144-line patrolling robot + Tone.js beeps) | `1,667,460` | **`99.915%`** | `22.3s` (`9.3s` TTFT) | **`$0.0177`** | 1st-try pass · 0 grep turns |
+| **Live Mutation** (create 222-line Abraham Lincoln + Max Quip Snap debate) | `1,677,987` | **`99.754%`** | `24.8s` (`11.6s` TTFT) | **`$0.0187`** | 1st-try pass · 0 grep turns |
+| **Live Mutation** (287-line interruptible dual-NPC chat + controls) | `1,685,629` | **`99.803%`** | `20.2s` (`6.4s` TTFT) | **`$0.0186`** | 1st-try pass · 0 grep turns |
+| **Live Voice Debug** (silence auto-debate loop in `lincolnDebate.ts`) | `1,689,342` | **`99.773%`** | **`10.6s`** (`9.1s` TTFT) | **`$0.0175`** | 1st-try pass · 0 grep turns |
+| **Live Voice Debug** (diagnose & fix queued `speechSynthesis` post-HMR) | `1,690,280` | **`99.937%`** | **`16.5s`** (`12.8s` TTFT) | **`$0.0178`** | 1st-try pass · 0 grep turns |
+| **Live Mutation** (329-line speech-synced voice chat with mic) | `1,691,649` | **`99.917%`** | `30.7s` (`14.3s` TTFT) | **`$0.0192`** | 1st-try pass · 0 grep turns |
+| **Instant Undo & Git Checkpoint** | — | preserves prefix | `< 0.01s` | `$0.0000` | Disk restored / committed locally |
 
 *Why a 1M dense model or RAG coding loop can't match this:* `1,665,798` tokens exceeds every 1M dense model's hard input ceiling (`HTTP 400`), and a small-context agent must burn 10–25 sequential grep/read/fix turns (2–6 minutes) to inspect Three.js internals, shader uniforms, physics bindings, and runtime contracts before touching code.
 
@@ -98,17 +112,18 @@ npm run wrap -- examples/demo-app
 # Opens http://localhost:5174 with the floating Tornus Voice & Radial-Donut HUD
 ```
 
-### Inspect Context Layers & Run Deterministic Tests
+### Inspect Context Layers, Automated Playtesting & Tests
 ```bash
 npm run inspect
-npm run inspect -- examples/demo-app
+npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm test
 npm run typecheck
 npm run bench -- --live
+npm run playtest        # Runs isolated sandbox stress-test across Mode 1 + Mode 2
 ```
 
 ---
 
 ## Third-Party Credits & License
 
-Tornus is MIT licensed. Mode 1 bundles and credits the MIT-licensed open-source libraries [Three.js](https://threejs.org/), [cannon-es](https://pmndrs.github.io/cannon-es/), and [Tone.js](https://tonejs.github.io/) as its Layer 1 capability surface.
+Tornus is MIT licensed. Mode 1 bundles and credits the MIT-licensed open-source libraries [Three.js](https://threejs.org/), [cannon-es](https://pmndrs.github.io/cannon-es/), and [Tone.js](https://tonejs.github.io/) as its Layer 1 capability surface. Real-world geography data is fetched on demand from [OpenStreetMap](https://www.openstreetmap.org/copyright) (`© OpenStreetMap contributors`, ODbL), and encyclopedic reference digests from [Wikipedia](https://www.wikipedia.org/) (CC BY-SA).
