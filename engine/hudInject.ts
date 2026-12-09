@@ -765,36 +765,43 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (drawer.classList.contains("open")) void refreshStatus();
   });
 
-  // Web Speech API live voice capture
+  // Web Speech API live voice capture (continuous mode — click mic to start, click again or press Enter to send so natural pauses never cut you off!)
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
   let listening = false;
+  let speechBaseText = "";
+  let speechFinalText = "";
   if (SpeechRec) {
     recognition = new SpeechRec();
     recognition.lang = "en-US";
     recognition.interimResults = true;
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.onresult = (ev) => {
-      let transcript = "";
-      let isFinal = false;
+      let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        transcript += ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) isFinal = true;
+        const piece = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) {
+          speechFinalText += (speechFinalText ? " " : "") + piece.trim();
+        } else {
+          interim += piece;
+        }
       }
-      promptInput.value = transcript.trim();
-      if (isFinal && transcript.trim()) {
-        listening = false;
-        micBtn.classList.remove("listening");
-        void submitInstruction(transcript.trim());
-      }
+      const combined = [speechBaseText, speechFinalText, interim.trim()].filter(Boolean).join(" ").trim();
+      promptInput.value = combined;
     };
     recognition.onend = () => {
+      const wasListening = listening;
       listening = false;
       micBtn.classList.remove("listening");
+      promptInput.placeholder = "Speak or type a live change to this running software...";
+      if (wasListening && promptInput.value.trim()) {
+        promptInput.focus();
+      }
     };
     recognition.onerror = () => {
       listening = false;
       micBtn.classList.remove("listening");
+      promptInput.placeholder = "Speak or type a live change to this running software...";
     };
   }
 
@@ -805,13 +812,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       return;
     }
     if (listening) {
-      recognition.stop();
       listening = false;
       micBtn.classList.remove("listening");
+      recognition.stop();
+      promptInput.placeholder = "Speak or type a live change to this running software...";
+      if (promptInput.value.trim()) {
+        void submitInstruction(promptInput.value.trim());
+      }
     } else {
+      speechBaseText = promptInput.value.trim();
+      speechFinalText = "";
       listening = true;
       micBtn.classList.add("listening");
-      promptInput.placeholder = "Listening... speak your change aloud";
+      promptInput.placeholder = "Listening... speak freely, click mic again (or press Enter) to send";
       recognition.start();
     }
   });
