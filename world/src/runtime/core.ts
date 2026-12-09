@@ -80,6 +80,7 @@ export class TornusCore implements TornusRuntime {
   private readonly playerPos = new THREE.Vector3(0, 1.75, 11.5);
   private yaw = 0;
   private pitch = -0.08;
+  private cameraOverrideOwner: string | null = null;
   private readonly keys = new Set<string>();
   private dragging = false;
   private dragMoved = false;
@@ -105,7 +106,7 @@ export class TornusCore implements TornusRuntime {
       62,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.1,
-      450
+      2_000_000
     );
     this.camera.rotation.order = "YXZ";
     this.syncCamera();
@@ -113,6 +114,7 @@ export class TornusCore implements TornusRuntime {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
+      logarithmicDepthBuffer: true,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -161,8 +163,29 @@ export class TornusCore implements TornusRuntime {
   }
 
   getAimRay(): THREE.Ray {
+    if (this.cameraOverrideOwner) {
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      return new THREE.Ray(this.camera.position.clone(), dir);
+    }
     const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ")).normalize();
     return new THREE.Ray(this.camera.position.clone(), dir);
+  }
+
+  setCameraOverride(moduleId: string | null): void {
+    this.cameraOverrideOwner = moduleId;
+    if (!moduleId) {
+      this.camera.rotation.order = "YXZ";
+      this.syncCamera();
+    }
+  }
+
+  setPlayerPosition(x: number, y: number, z: number, yaw?: number, pitch?: number): void {
+    this.playerPos.set(x, y, z);
+    if (yaw !== undefined) this.yaw = yaw;
+    if (pitch !== undefined) this.pitch = pitch;
+    if (!this.cameraOverrideOwner) {
+      this.syncCamera();
+    }
   }
 
   getPlayerSnapshot(distance = 6): PlayerSnapshot {
@@ -381,6 +404,9 @@ export class TornusCore implements TornusRuntime {
     const rec = this.modules.get(id);
     if (!rec) return;
     this.modules.delete(id);
+    if (this.cameraOverrideOwner === id) {
+      this.setCameraOverride(null);
+    }
 
     // Clear all Layer-1 managed timers & flush any queued TTS utterances from previous module instances
     for (const tid of rec.intervals) window.clearInterval(tid);
@@ -505,14 +531,14 @@ export class TornusCore implements TornusRuntime {
     });
 
     window.addEventListener("mousemove", (e) => {
-      if (!this.isPointerLocked()) return;
+      if (!this.isPointerLocked() || this.cameraOverrideOwner) return;
       this.yaw -= e.movementX * 0.0026;
       this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.0022, -1.25, 1.25);
       this.syncCamera();
     });
 
     window.addEventListener("pointermove", (e) => {
-      if (!this.dragging || this.isPointerLocked()) return;
+      if (!this.dragging || this.isPointerLocked() || this.cameraOverrideOwner) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       if (Math.abs(dx) + Math.abs(dy) > 3) this.dragMoved = true;
@@ -582,6 +608,7 @@ export class TornusCore implements TornusRuntime {
   }
 
   private updatePlayer(dt: number): void {
+    if (this.cameraOverrideOwner) return;
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const move = new THREE.Vector3();

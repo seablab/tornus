@@ -192,6 +192,13 @@ export interface TornusRuntime {
   togglePointerLock(): void;
   /** Ray extending straight out from the center crosshair / camera look direction. */
   getAimRay(): THREE.Ray;
+  /**
+   * Hand camera/movement control to a vehicle/spaceship/flight module (disables ground snapping & ±75m walk clamp).
+   * Automatically released when the owning module unmounts or hot-swaps!
+   */
+  setCameraOverride(moduleId: string | null): void;
+  /** Teleport the walking player position cleanly (e.g., exiting a spaceship back at a landing pad or waypoint). */
+  setPlayerPosition(x: number, y: number, z: number, yaw?: number, pitch?: number): void;
   /** Broadcast a named world event to all active modules & NPCs. */
   emitEvent(type: string, detail: string, position?: THREE.Vector3, data?: Record<string, unknown>): void;
   /** Read the most recent world events (for NPC situational awareness). */
