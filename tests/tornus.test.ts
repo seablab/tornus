@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { loadTornusConfig } from "../engine/config";
-import { projectLatLonToMeters } from "../engine/geoPipeline";
+import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
@@ -221,4 +221,9 @@ test("GeoPipeline tangent-plane projection maps +East to +X and +North to -Z acc
   const east = projectLatLonToMeters(38.9559, -76.9445, 38.9559, -76.9455);
   assert.equal(east.z, 0);
   assert.ok(east.x > 80 && east.x < 95, `0.001 deg east at 39N should be ~86.5m X, got ${east.x}`);
+
+  const cands = buildGeocodeCandidates("Baltimore Avenue and Jefferson Street, Hyattsville, Maryland");
+  assert.ok(cands.includes("Jefferson Street, Hyattsville, Maryland"), "Must decompose cross-street intersections");
+  assert.ok(cands.includes("Baltimore Avenue, Hyattsville, Maryland"), "Must include primary avenue fallback");
+  assert.ok(cands.includes("Hyattsville, Maryland"), "Must include city fallback");
 });

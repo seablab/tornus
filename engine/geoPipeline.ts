@@ -121,6 +121,39 @@ function parseHeightMeters(tags: Record<string, string>): { levels: number; heig
  * Strictly adheres to OSM Usage Policies: identifying User-Agent, >=1.5s spacing between live
  * external calls, small bounded radius (<= 220m), local disk caching, and ODbL attribution.
  */
+/** Build progressive Nominatim fallback queries (handles "Street A and Street B, City" intersections cleanly). */
+export function buildGeocodeCandidates(cleanQuery: string): string[] {
+  const candidates: string[] = [];
+  const push = (q: string) => {
+    const t = q.trim();
+    if (t && !candidates.includes(t)) candidates.push(t);
+  };
+
+  push(cleanQuery);
+  const wordToDigit = cleanQuery.replace(/\b(One|Two|Three|Four|Five)\b/gi, (w) => {
+    const m: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5" };
+    return m[w.toLowerCase()] ?? w;
+  });
+  push(wordToDigit);
+
+  const commaParts = cleanQuery.split(",").map((s) => s.trim()).filter(Boolean);
+  if (commaParts.length >= 2) {
+    const tail = commaParts.slice(1).join(", ");
+    const first = commaParts[0].replace(/^(downtown|central|old\s+town|intersection\s+of)\s+/i, "").trim();
+    push(`${first}, ${tail}`);
+
+    // If first segment is an intersection ("A and B", "A & B", "A at B"), try each cross-street then the city
+    const interParts = first.split(/\s+(?:and|&|at)\s+/i).map((s) => s.trim()).filter(Boolean);
+    if (interParts.length >= 2) {
+      // Try second street first (often the shorter cross street closer to the intersection), then first street
+      push(`${interParts[1]}, ${tail}`);
+      push(`${interParts[0]}, ${tail}`);
+    }
+    push(tail);
+  }
+  return candidates;
+}
+
 export class GeoPipeline {
   private readonly cacheDir: string;
   private lastExternalCallMs = 0;
@@ -153,20 +186,8 @@ export class GeoPipeline {
       Accept: "application/json",
     };
 
-    // 1. Geocode with OpenStreetMap Nominatim (single query, limit=1, with one cleaned fallback if needed)
-    const queryCandidates = [cleanQuery];
-    const wordToDigit = cleanQuery.replace(/\b(One|Two|Three|Four|Five)\b/gi, (w) => {
-      const m: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5" };
-      return m[w.toLowerCase()] ?? w;
-    });
-    if (wordToDigit !== cleanQuery) queryCandidates.push(wordToDigit);
-    const commaParts = cleanQuery.split(",").map((s) => s.trim()).filter(Boolean);
-    if (commaParts.length >= 2) {
-      const simplified = [commaParts[0].replace(/^(downtown|central|old\s+town)\s+/i, ""), ...commaParts.slice(1)].join(", ");
-      if (simplified !== cleanQuery && !queryCandidates.includes(simplified)) {
-        queryCandidates.push(simplified);
-      }
-    }
+    // 1. Geocode with OpenStreetMap Nominatim (progressive fallbacks for intersections & prefixes)
+    const queryCandidates = buildGeocodeCandidates(cleanQuery);
 
     let nomHits: Array<{ lat: string; lon: string; display_name: string }> = [];
     for (const candidate of queryCandidates) {
