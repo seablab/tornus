@@ -50,6 +50,116 @@ export interface TornusGeoBridge {
   fetchPlace(query: string, radiusMeters?: number): Promise<GeoPlaceSnapshot>;
 }
 
+export type AssetKind = "texture" | "hdri" | "model" | "image";
+export type AssetResolution = "1k" | "2k";
+
+export interface AssetSearchHit {
+  id: string;
+  provider: "polyhaven" | "wikimedia";
+  kind: AssetKind;
+  name: string;
+  description: string;
+  tags: string[];
+  categories: string[];
+  license: string;
+  attribution: string;
+  thumbnailUrl?: string;
+  polycount?: number;
+  downloadCount?: number;
+  score: number;
+}
+
+export interface AssetBundle {
+  id: string;
+  provider: "polyhaven" | "wikimedia";
+  kind: AssetKind;
+  name: string;
+  resolution: AssetResolution;
+  license: string;
+  attribution: string;
+  cached: boolean;
+  resolvedAt: string;
+  urls: {
+    diffuse?: string;
+    normal?: string;
+    roughness?: string;
+    ao?: string;
+    displacement?: string;
+    metalness?: string;
+    hdri?: string;
+    gltf?: string;
+    image?: string;
+  };
+  files: string[];
+  totalBytes: number;
+}
+
+export interface LoadPbrMaterialOptions {
+  resolution?: AssetResolution;
+  repeat?: number | [number, number];
+  normalScale?: number;
+  roughness?: number;
+  metalness?: number;
+  aoMapIntensity?: number;
+  envMapIntensity?: number;
+  color?: THREE.ColorRepresentation;
+  fallbackColor?: THREE.ColorRepresentation;
+}
+
+export interface LoadHdriOptions {
+  resolution?: AssetResolution;
+  /** Apply PMREM environment lighting to runtime.scene.environment (default true). */
+  setEnvironment?: boolean;
+  /** Replace runtime.scene.background with this HDRI skybox (automatically hides starter_sky_dome; default false). */
+  setBackground?: boolean;
+  backgroundBlurriness?: number;
+  backgroundIntensity?: number;
+}
+
+export interface LoadedHdriResult {
+  envMap: THREE.Texture;
+  texture: THREE.DataTexture;
+  asset: AssetBundle;
+  /** Restore prior scene.environment / scene.background and dispose GPU textures cleanly (call inside scope.onCleanup!). */
+  dispose(): void;
+}
+
+export interface LoadModelOptions {
+  resolution?: AssetResolution;
+  /** Normalize the loaded 3D model so its bounding-box height equals targetHeight meters. */
+  targetHeight?: number;
+  /** Normalize the loaded 3D model so its largest dimension equals maxDimension meters. */
+  maxDimension?: number;
+  /** Center X/Z around local origin (default true). */
+  centerXZ?: boolean;
+  /** Align bottom of model flush at local y = 0 (default true). */
+  groundBase?: boolean;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+}
+
+export interface LoadedModelResult {
+  group: THREE.Group;
+  animations: THREE.AnimationClip[];
+  size: THREE.Vector3;
+  asset: AssetBundle;
+}
+
+export interface TornusAssetBridge {
+  /** Search Poly Haven CC0 textures/HDRIs/GLTF models or Wikimedia Commons open images by plain English. */
+  search(query: string, kind?: AssetKind, limit?: number): Promise<AssetSearchHit[]>;
+  /** Resolve and locally cache an asset bundle (returns zero-CORS /api/tornus/assets/files/... URLs). */
+  resolve(opts: { query?: string; id?: string; kind: AssetKind; resolution?: AssetResolution }): Promise<AssetBundle>;
+  /** One-line CC0 PBR material loader (diffuse + normal_gl + roughness + ao + metalness with graceful fallback). */
+  loadPBRMaterial(queryOrId: string, opts?: LoadPbrMaterialOptions): Promise<THREE.MeshStandardMaterial>;
+  /** One-line CC0 HDRI sky + PMREM IBL environment loader (call returned handle.dispose() in scope.onCleanup!). */
+  loadHDRI(queryOrId: string, opts?: LoadHdriOptions): Promise<LoadedHdriResult>;
+  /** One-line CC0 GLTF 3D model loader with automatic meter scaling and ground-flush alignment. */
+  loadModel(queryOrId: string, opts?: LoadModelOptions): Promise<LoadedModelResult>;
+  /** One-line open Wikimedia Commons image texture loader (zero CORS, cached locally). */
+  loadImageTexture(queryOrId: string, opts?: { repeat?: number | [number, number] }): Promise<{ texture: THREE.Texture; asset: AssetBundle }>;
+}
+
 export interface SnapDecisionResult {
   choice: string;
   probabilities: Record<string, number>;
@@ -224,6 +334,7 @@ export interface TornusRuntime {
   readonly audio: TornusAudio;
   readonly ai: TornusAiBridge;
   readonly geo: TornusGeoBridge;
+  readonly assets: TornusAssetBridge;
   /** Shared key-value state bag that persists across module hot-reloads (e.g., lighting refs, shared registries). */
   readonly shared: Map<string, unknown>;
   /** Sample the starter terrain height at world (x, z). Flat courtyard (y=0) within radius 16. */

@@ -6,6 +6,13 @@ import path from "node:path";
 import test from "node:test";
 import * as esbuild from "esbuild";
 import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
+import {
+  AssetBridge,
+  assertAllowedUpstreamUrl,
+  mimeTypeForPath,
+  resolveSafeCachePath,
+  scoreCatalogEntry,
+} from "../engine/assetBridge";
 import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
@@ -735,4 +742,80 @@ test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CR
       }),
     /Surgical repair REPLACE anchor not found/
   );
+});
+
+test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ranking, and both world/wrap prompts", () => {
+  // 1. Upstream host allowlist (SSRF protection)
+  assert.equal(assertAllowedUpstreamUrl("https://api.polyhaven.com/assets?t=textures").hostname, "api.polyhaven.com");
+  assert.equal(assertAllowedUpstreamUrl("https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/test.hdr").hostname, "dl.polyhaven.org");
+  assert.equal(assertAllowedUpstreamUrl("https://thumb.wikimedia.org/wikipedia/commons/thumb/a/b.jpg").hostname, "thumb.wikimedia.org");
+  assert.throws(() => assertAllowedUpstreamUrl("http://api.polyhaven.com/assets"), /must use https/i);
+  assert.throws(() => assertAllowedUpstreamUrl("https://169.254.169.254/latest/meta-data"), /allowlist/i);
+  assert.throws(() => assertAllowedUpstreamUrl("https://evil.example.com/payload.gltf"), /allowlist/i);
+
+  // 2. Cache path traversal guard (failing controls)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-assets-test-"));
+  try {
+    const bridge = new AssetBridge(tmpRoot);
+    const okPath = resolveSafeCachePath(bridge.cacheRoot, "polyhaven/texture/marble_01/1k/diffuse.jpg");
+    assert.ok(okPath.startsWith(path.resolve(bridge.cacheRoot) + path.sep));
+    assert.throws(() => resolveSafeCachePath(bridge.cacheRoot, "../secrets.env"), /Path traversal rejected/i);
+    assert.throws(() => resolveSafeCachePath(bridge.cacheRoot, "polyhaven/%2e%2e/%2e%2e/etc/passwd"), /Path traversal rejected/i);
+
+    // Cached file resolution + MIME types
+    fs.mkdirSync(path.dirname(okPath), { recursive: true });
+    fs.writeFileSync(okPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+    const served = bridge.resolveCachedFile("polyhaven/texture/marble_01/1k/diffuse.jpg");
+    assert.ok(served && served.contentType === "image/jpeg" && served.size === 4);
+    assert.equal(bridge.resolveCachedFile("polyhaven/texture/missing/1k/diffuse.jpg"), null);
+    assert.equal(mimeTypeForPath("scene.gltf"), "model/gltf+json");
+    assert.equal(mimeTypeForPath("sky.hdr"), "image/vnd.radiance");
+
+    // 3. Catalog ranking accuracy
+    const marbleScore = scoreCatalogEntry(
+      "marble_01",
+      {
+        name: "Marble 01",
+        tags: ["marble", "white", "polished", "stone", "roman"],
+        categories: ["stone", "marble"],
+        description: "Polished white Roman marble with subtle veining.",
+        download_count: 50000,
+      },
+      ["white", "marble"],
+      "white marble"
+    );
+    const asphaltScore = scoreCatalogEntry(
+      "aerial_asphalt_01",
+      {
+        name: "Aerial Asphalt 01",
+        tags: ["road", "asphalt"],
+        categories: ["road"],
+        description: "Worn road surface.",
+        download_count: 150000,
+      },
+      ["white", "marble"],
+      "white marble"
+    );
+    assert.ok(marbleScore > 60, `Expected high marble score, got ${marbleScore}`);
+    assert.equal(asphaltScore, 0, "Unrelated catalog entry must score 0");
+
+    // 4. Verify Layer-1 packing + both World and Wrap system prompts expose the Asset Bridge
+    const packedWorld = packWorldContext(repoRoot, 1_850_000);
+    assert.ok(
+      packedWorld.files.some((f) => f.relPath === "world/src/runtime/assetClient.ts"),
+      "world/src/runtime/assetClient.ts must be packed in Layer 1"
+    );
+    const cfg = loadTornusConfig(repoRoot);
+    const worldSession = new TornusSession(cfg, packedWorld);
+    const worldSys = (worldSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+    assert.match(worldSys, /runtime\.assets\.loadPBRMaterial/);
+    assert.match(worldSys, /runtime\.assets\.loadHDRI/);
+    assert.match(worldSys, /runtime\.assets\.loadModel/);
+
+    const wrapSession = new TornusSession(cfg, packWrappedAppContext(path.join(repoRoot, "examples/demo-app")));
+    const wrapSys = (wrapSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+    assert.match(wrapSys, /\/api\/tornus\/assets\/resolve/, "Wrap mode prompt must expose generalizable Asset Bridge endpoint");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

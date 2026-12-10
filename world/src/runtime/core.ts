@@ -5,12 +5,14 @@ import {
   type ControlSpec,
   type ModuleScope,
   type PlayerSnapshot,
+  type TornusAssetBridge,
   type TornusRuntime,
   type WorldEvent,
   type WorldModule,
 } from "./types";
 import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
+import { createAssetBridge } from "./assetClient";
 import { sampleTerrainHeight } from "./builders";
 
 interface MountedModuleRecord {
@@ -101,6 +103,7 @@ export class TornusCore implements TornusRuntime {
   readonly audio = createTornusAudio();
   readonly ai = createAiBridge();
   readonly geo = createGeoBridge();
+  readonly assets: TornusAssetBridge;
   readonly shared = new Map<string, unknown>();
 
   private readonly canvas: HTMLCanvasElement;
@@ -161,6 +164,7 @@ export class TornusCore implements TornusRuntime {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.assets = createAssetBridge(this.renderer, this.scene);
 
     this.physics = new CANNON.World({
       gravity: new CANNON.Vec3(0, -9.82, 0),

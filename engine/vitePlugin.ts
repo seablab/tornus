@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
 import { createHostAdapter } from "./adapter";
+import { AssetBridge, type AssetKind, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
@@ -90,6 +92,7 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   const dialogueClient = new SavantClient(cfg);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
+  const assets = new AssetBridge(packed.rootDir);
 
   const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt
@@ -357,6 +360,78 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }
+          return;
+        }
+
+        // Generalizable Layer-1 Asset Bridge (CC0 PBR textures, HDRIs, GLTF models, & open Wikimedia images; cached locally, zero CORS)
+        if (pathname === "/api/tornus/assets/providers" && req.method === "GET") {
+          sendJson(res, 200, {
+            providers: assets.getProviders(),
+            cache: assets.getCacheStats(),
+          });
+          return;
+        }
+        if (pathname === "/api/tornus/assets/search" && req.method === "GET") {
+          try {
+            const q = parsedUrl.searchParams.get("q") ?? "";
+            const rawKind = (parsedUrl.searchParams.get("kind") ?? "texture").toLowerCase();
+            const kind: AssetKind =
+              rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
+            const limit = Number(parsedUrl.searchParams.get("limit") ?? 6) || 6;
+            const hits = await assets.search(q, kind, limit);
+            sendJson(res, 200, { query: q, kind, hits });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/assets/resolve" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const rawKind = String(body?.kind ?? "texture").toLowerCase();
+            const kind: AssetKind =
+              rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
+            const resolution: AssetResolution = body?.resolution === "2k" ? "2k" : "1k";
+            const bundle = await assets.resolve({
+              query: typeof body?.query === "string" ? body.query : undefined,
+              id: typeof body?.id === "string" ? body.id : undefined,
+              kind,
+              resolution,
+            });
+            sendJson(res, 200, bundle);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/assets/files/") && (req.method === "GET" || req.method === "HEAD")) {
+          try {
+            const rel = pathname.slice("/api/tornus/assets/files/".length);
+            const file = assets.resolveCachedFile(rel);
+            if (!file) {
+              sendJson(res, 404, { error: "Cached asset file not found." });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader("Content-Type", file.contentType);
+            res.setHeader("Content-Length", String(file.size));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/assets/")) {
+          const isTraversal = /(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(rawUrl);
+          sendJson(res, isTraversal ? 400 : 404, {
+            error: isTraversal ? "Path traversal rejected by Layer-1 Asset Bridge." : "Unknown asset bridge route.",
+          });
           return;
         }
 

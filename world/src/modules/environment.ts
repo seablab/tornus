@@ -219,12 +219,15 @@ export const environmentModule: WorldModule = {
     const dist = runtime.camera.position.length();
     const spaceBlend = THREE.MathUtils.smoothstep(dist, 75, 340);
     runtime.shared.set("spaceBlend", spaceBlend);
+    const customSky = Boolean(
+      runtime.shared.get("customAtmosphere") || runtime.scene.background instanceof THREE.Texture
+    );
     if (skyDomeRef && skyMatRef) {
       skyDomeRef.position.copy(runtime.camera.position);
       skyMatRef.uniforms.opacity.value = 1 - spaceBlend;
-      skyDomeRef.visible = spaceBlend < 0.99;
+      skyDomeRef.visible = !customSky && spaceBlend < 0.99;
     }
-    if (!runtime.shared.get("customAtmosphere")) {
+    if (!customSky) {
       const fog = runtime.scene.fog as THREE.FogExp2 | null;
       if (fog) {
         fog.density = 0.0085 * (1 - spaceBlend);
