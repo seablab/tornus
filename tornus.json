@@ -1,0 +1,37 @@
+{
+  "name": "tornus-world",
+  "description": "Tornus Mode 1 — Live 3D Malleable World (Three.js + Cannon-es + Tone.js + SubQ Savant & Snap)",
+  "mode": "world",
+  "defaultTier": "systems",
+  "layers": {
+    "layer0_exclude": [
+      "node_modules/three/build/**",
+      "node_modules/three/examples/jsm/libs/**",
+      "dist/**",
+      ".vite/**",
+      ".tornus-cache/**",
+      ".tornus-sessions/**"
+    ],
+    "layer1_frozen": [
+      "world/src/runtime/**",
+      "node_modules/three/**",
+      "node_modules/cannon-es/**",
+      "node_modules/tone/**",
+      "tornus.json",
+      "package.json",
+      "tsconfig.json"
+    ],
+    "layer2b_systems": [
+      "world/index.html",
+      "world/src/main.ts",
+      "world/src/modules/environment.ts",
+      "world/src/modules/lighting.ts"
+    ],
+    "layer2a_content": [
+      "world/src/modules/**"
+    ]
+  },
+  "adapter": {
+    "type": "vite"
+  }
+}

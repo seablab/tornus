@@ -376,6 +376,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <span id="cost-pill" class="pill">$0.000</span>
       <button id="prime-btn" class="btn-sm" title="Warm Turn-1 prefix in Savant KV cache">Prime</button>
       <button id="mute-btn" class="btn-sm" title="Mute/unmute world audio and NPC speech">Audio: On</button>
+      <button id="tier-btn" class="btn-sm" title="Toggle Malleability Tier: Layer 2A (Content Only) vs Layer 2A+2B (Full Systems) without busting cache">Tier: 2A+2B</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
@@ -443,6 +444,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const costPill = $("cost-pill");
   const primeBtn = $("prime-btn");
   const muteBtn = $("mute-btn");
+  const tierBtn = $("tier-btn");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
@@ -473,6 +475,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let progressEstMs = 26000;
   let lastRuntimeErr = null;
   let activeAbortController = null;
+  let currentTier = "systems";
 
   QUICK_PROMPTS.forEach((p) => {
     const b = document.createElement("button");
@@ -548,17 +551,24 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       primeBtn.style.display = "";
     }
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
+    currentTier = st.activeTier === "content" ? "content" : "systems";
+    tierBtn.textContent = currentTier === "content" ? "Tier: 2A Only" : "Tier: 2A+2B";
+    tierBtn.style.borderColor = currentTier === "content" ? "rgba(246, 173, 85, 0.55)" : "rgba(99, 179, 237, 0.45)";
+    tierBtn.style.color = currentTier === "content" ? "#fbd38d" : "#bfe3ff";
     saveBtn.disabled = busy || !st.unsavedMutations;
     saveBtn.textContent = st.unsavedMutations ? "Save (" + st.unsavedMutations + ")" : "Save";
     undoBtn.disabled = busy || !st.totalMutations;
 
     const l1 = st.layers?.layer1_capability;
-    const l2 = st.layers?.layer2_malleable;
+    const l2b = st.layers?.layer2b_systems;
+    const l2a = st.layers?.layer2a_content;
     const ex = st.excludedStats;
     layersContent.innerHTML = \`
       <div class="layer-row"><span class="muted">Layer 0 (Excluded substrate)</span><span class="mono">0 tok (\${ex?.filesSkipped ?? 0} skipped)</span></div>
-      <div class="layer-row"><span class="muted">Layer 1 (Frozen engine & SDK)</span><span class="mono">\${((l1?.estTokens ?? 0)/1e6).toFixed(2)}M tok (\${l1?.files ?? 0} files)</span></div>
-      <div class="layer-row"><span class="muted">Layer 2 (Malleable app v0)</span><span class="mono">\${((l2?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2?.files ?? 0} files)</span></div>
+      <div class="layer-row"><span class="muted">Layer 1 (Frozen engine/invariants)</span><span class="mono">\${((l1?.estTokens ?? 0)/1e6).toFixed(2)}M tok (\${l1?.files ?? 0} files)</span></div>
+      <div class="layer-row"><span class="muted">Layer 2B (Systems · \${currentTier === "systems" ? "UNLOCKED" : "LOCKED"})</span><span class="mono">\${((l2b?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2b?.files ?? 0} files)</span></div>
+      <div class="layer-row"><span class="muted">Layer 2A (Content & UI · OPEN)</span><span class="mono">\${((l2a?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2a?.files ?? 0} files)</span></div>
+      <div class="layer-row"><span class="muted">Manifest / Adapter</span><span class="mono">\${escapeHtml(st.manifestName || "auto")} · \${escapeHtml(st.adapterKind || "vite")}</span></div>
       <div class="layer-row"><span class="muted">Turn-1 Prefix Hash</span><span class="mono">\${st.prefixHash}</span></div>
       <div class="layer-row"><span class="muted">Model / Snap</span><span class="mono">\${st.model} + \${st.snapModel}</span></div>
       <div class="layer-row"><span class="muted">Avg Warm Mutation</span><span class="mono">\${st.avgWarmMs ? (st.avgWarmMs/1000).toFixed(1) + "s" : "—"} · 0 grep turns</span></div>
@@ -908,6 +918,24 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       muteBtn.textContent = nextMuted ? "Audio: Off" : "Audio: On";
     } else if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
+    }
+  });
+
+  tierBtn.addEventListener("click", async () => {
+    if (busy) return;
+    const nextTier = currentTier === "content" ? "systems" : "content";
+    try {
+      const r = await fetch("/api/tornus/tier", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier: nextTier }),
+      });
+      if (r.ok) {
+        const data = await r.json();
+        renderStatus(data.status);
+      }
+    } catch {
+      // ignore
     }
   });
 

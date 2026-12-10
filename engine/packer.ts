@@ -1,13 +1,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { classifyPath, loadManifest, type TornusManifest } from "./manifest";
 
 export type ContextLayer = "layer1_capability" | "layer2_malleable";
+export type MalleableSublayer = "layer2a_content" | "layer2b_systems";
 
 export interface PackedFile {
   relPath: string;
   absPath: string;
   layer: ContextLayer;
+  sublayer?: MalleableSublayer;
   group: string;
   bytes: number;
   estTokens: number;
@@ -25,6 +28,7 @@ export interface PackedContext {
   mode: "world" | "wrap";
   rootDir: string;
   malleablePrefix: string;
+  manifest: TornusManifest | null;
   prefixHash: string;
   text: string;
   totalFiles: number;
@@ -38,6 +42,8 @@ export interface PackedContext {
   layers: {
     layer1_capability: LayerStats;
     layer2_malleable: LayerStats;
+    layer2b_systems: LayerStats;
+    layer2a_content: LayerStats;
   };
   files: PackedFile[];
 }
@@ -161,7 +167,8 @@ function buildFileEntry(
   absPath: string,
   layer: ContextLayer,
   group: string,
-  displayRelPath?: string
+  displayRelPath?: string,
+  sublayer?: MalleableSublayer
 ): { meta: PackedFile; content: string } {
   const content = fs.readFileSync(absPath, "utf-8");
   const bytes = Buffer.byteLength(content, "utf-8");
@@ -172,6 +179,7 @@ function buildFileEntry(
       relPath,
       absPath,
       layer,
+      ...(sublayer ? { sublayer } : {}),
       group,
       bytes,
       estTokens: estimateCodeTokens(bytes),
@@ -210,13 +218,13 @@ function formatManifestAndBlocks(
 
   const l2Header = [
     `## FILE INDEX (LAYER 2 — MALLEABLE APPLICATION SURFACE: ${l2.length} files)`,
-    ...l2.map((i) => `- ${i.meta.relPath} (${i.meta.bytes} bytes)`),
+    ...l2.map((i) => `- ${i.meta.relPath} [${i.meta.sublayer ?? "layer2a_content"}] (${i.meta.bytes} bytes)`),
     ``,
   ].join("\n");
 
   const l2Blocks = l2.map(
     (item) =>
-      `=== FILE: ${item.meta.relPath} [layer=${item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
+      `=== FILE: ${item.meta.relPath} [layer=${item.meta.sublayer ?? item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
   );
 
   return [l1Header, ...l1Blocks, l2Header, ...l2Blocks].join("\n\n");
@@ -230,6 +238,7 @@ export function packWorldContext(
   repoRoot: string,
   targetMaxTokens = 1_850_000
 ): PackedContext {
+  const manifest = loadManifest(repoRoot);
   const excludedCounter = { files: 0, bytes: 0 };
   const items: Array<{ meta: PackedFile; content: string }> = [];
   const seen = new Set<string>();
@@ -247,7 +256,13 @@ export function packWorldContext(
   ) => {
     for (const abs of absPaths) {
       if (seen.has(abs)) continue;
-      const entry = buildFileEntry(repoRoot, abs, layer, group);
+      const rel = path.relative(repoRoot, abs).split(path.sep).join("/");
+      let sublayer: MalleableSublayer | undefined;
+      if (layer === "layer2_malleable") {
+        const cls = manifest ? classifyPath(rel, manifest) : "layer2a";
+        sublayer = cls === "layer2b" ? "layer2b_systems" : "layer2a_content";
+      }
+      const entry = buildFileEntry(repoRoot, abs, layer, group, undefined, sublayer);
       if (enforceBudget && layer === "layer1_capability" && layer1Tokens + entry.meta.estTokens > layer1MaxTokens) {
         excludedCounter.files++;
         excludedCounter.bytes += entry.meta.bytes;
@@ -360,8 +375,15 @@ export function packWorldContext(
 
   const l1Stats = makeEmptyLayerStats();
   const l2Stats = makeEmptyLayerStats();
+  const l2bStats = makeEmptyLayerStats();
+  const l2aStats = makeEmptyLayerStats();
   for (const { meta } of items) {
-    recordLayerFile(meta.layer === "layer1_capability" ? l1Stats : l2Stats, meta);
+    if (meta.layer === "layer1_capability") {
+      recordLayerFile(l1Stats, meta);
+    } else {
+      recordLayerFile(l2Stats, meta);
+      recordLayerFile(meta.sublayer === "layer2b_systems" ? l2bStats : l2aStats, meta);
+    }
   }
 
   const text = formatManifestAndBlocks("world", "world/src/", items);
@@ -372,6 +394,7 @@ export function packWorldContext(
     mode: "world",
     rootDir: repoRoot,
     malleablePrefix: "world/src/",
+    manifest,
     prefixHash,
     text,
     totalFiles: items.length,
@@ -387,6 +410,8 @@ export function packWorldContext(
     layers: {
       layer1_capability: l1Stats,
       layer2_malleable: l2Stats,
+      layer2b_systems: l2bStats,
+      layer2a_content: l2aStats,
     },
     files: items.map((i) => i.meta),
   };
@@ -407,6 +432,7 @@ export function packWrappedAppContext(
   if (!fs.existsSync(absTarget)) {
     throw new Error(`Target app directory not found: ${absTarget}`);
   }
+  const manifest = loadManifest(absTarget);
   const excludedCounter = { files: 0, bytes: 0 };
   const allFiles = walkFiles(absTarget, {
     skipNodeModules: true,
@@ -420,20 +446,56 @@ export function packWrappedAppContext(
 
   for (const abs of allFiles) {
     const rel = path.relative(absTarget, abs).split(path.sep).join("/");
-    const isConfigOrTypes =
-      rel.endsWith(".d.ts") ||
-      rel === "package.json" ||
-      rel.startsWith("tsconfig") ||
-      rel.startsWith("vite.config") ||
-      rel.endsWith(".md");
-    const layer: ContextLayer = isConfigOrTypes ? "layer1_capability" : "layer2_malleable";
-    const group = isConfigOrTypes
-      ? "app-config-and-types"
-      : rel.includes("/")
-        ? rel.split("/")[0]
-        : "root";
+    let layer: ContextLayer;
+    let sublayer: MalleableSublayer | undefined;
 
-    const entry = buildFileEntry(absTarget, abs, layer, group);
+    if (manifest) {
+      const cls = classifyPath(rel, manifest);
+      if (cls === "layer0") {
+        excludedCounter.files++;
+        excludedCounter.bytes += fs.statSync(abs).size;
+        continue;
+      }
+      if (cls === "layer1") {
+        layer = "layer1_capability";
+      } else if (cls === "layer2b") {
+        layer = "layer2_malleable";
+        sublayer = "layer2b_systems";
+      } else if (cls === "layer2a") {
+        layer = "layer2_malleable";
+        sublayer = "layer2a_content";
+      } else {
+        const fallbackFrozen =
+          rel.endsWith(".d.ts") ||
+          rel === "package.json" ||
+          rel === "tornus.json" ||
+          rel.startsWith("tsconfig") ||
+          rel.startsWith("vite.config") ||
+          rel.endsWith(".md");
+        layer = fallbackFrozen ? "layer1_capability" : "layer2_malleable";
+        if (layer === "layer2_malleable") sublayer = "layer2a_content";
+      }
+    } else {
+      const isConfigOrTypes =
+        rel.endsWith(".d.ts") ||
+        rel === "package.json" ||
+        rel.startsWith("tsconfig") ||
+        rel.startsWith("vite.config") ||
+        rel.endsWith(".md");
+      layer = isConfigOrTypes ? "layer1_capability" : "layer2_malleable";
+      if (layer === "layer2_malleable") sublayer = "layer2a_content";
+    }
+
+    const group =
+      layer === "layer1_capability"
+        ? "app-frozen-layer1"
+        : sublayer === "layer2b_systems"
+          ? "app-systems-2b"
+          : rel.includes("/")
+            ? rel.split("/")[0]
+            : "root";
+
+    const entry = buildFileEntry(absTarget, abs, layer, group, undefined, sublayer);
     if (runningTokens + entry.meta.estTokens > targetMaxTokens) {
       excludedCounter.files++;
       excludedCounter.bytes += entry.meta.bytes;
@@ -444,9 +506,14 @@ export function packWrappedAppContext(
     items.push(entry);
   }
 
+  // Merge optional CLI --knowledge paths with any manifest-declared knowledge packs
+  const combinedKnowledge = [
+    ...(manifest?.knowledge ?? []).map((kp) => path.resolve(absTarget, kp)),
+    ...knowledgePaths.map((kp) => path.resolve(kp)),
+  ];
+
   // Proactively preload optional external knowledge/SDK packs into leftover Layer 1 budget
-  for (const rawPack of knowledgePaths) {
-    const absPack = path.resolve(rawPack);
+  for (const absPack of combinedKnowledge) {
     if (!fs.existsSync(absPack)) {
       throw new Error(`Knowledge pack path not found: ${absPack}`);
     }
@@ -475,8 +542,15 @@ export function packWrappedAppContext(
 
   const l1Stats = makeEmptyLayerStats();
   const l2Stats = makeEmptyLayerStats();
+  const l2bStats = makeEmptyLayerStats();
+  const l2aStats = makeEmptyLayerStats();
   for (const { meta } of items) {
-    recordLayerFile(meta.layer === "layer1_capability" ? l1Stats : l2Stats, meta);
+    if (meta.layer === "layer1_capability") {
+      recordLayerFile(l1Stats, meta);
+    } else {
+      recordLayerFile(l2Stats, meta);
+      recordLayerFile(meta.sublayer === "layer2b_systems" ? l2bStats : l2aStats, meta);
+    }
   }
 
   const text = formatManifestAndBlocks("wrap", "", items);
@@ -487,6 +561,7 @@ export function packWrappedAppContext(
     mode: "wrap",
     rootDir: absTarget,
     malleablePrefix: "",
+    manifest,
     prefixHash,
     text,
     totalFiles: items.length,
@@ -502,6 +577,8 @@ export function packWrappedAppContext(
     layers: {
       layer1_capability: l1Stats,
       layer2_malleable: l2Stats,
+      layer2b_systems: l2bStats,
+      layer2a_content: l2aStats,
     },
     files: items.map((i) => i.meta),
   };

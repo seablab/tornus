@@ -1,0 +1,29 @@
+{
+  "name": "tornus-demo-kanban",
+  "description": "Tornus Mode 2 — Live Malleable Sprint Kanban App",
+  "mode": "wrap",
+  "defaultTier": "systems",
+  "layers": {
+    "layer0_exclude": [
+      "node_modules/**",
+      "dist/**",
+      ".vite/**"
+    ],
+    "layer1_frozen": [
+      "package.json",
+      "tsconfig.json",
+      "vite.config.ts",
+      "tornus.json"
+    ],
+    "layer2b_systems": [
+      "src/store.ts",
+      "index.html"
+    ],
+    "layer2a_content": [
+      "src/**"
+    ]
+  },
+  "adapter": {
+    "type": "vite"
+  }
+}

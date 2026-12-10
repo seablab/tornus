@@ -1,0 +1,232 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export type MalleabilityTier = "content" | "systems";
+export type StratifiedLayer = "layer0" | "layer1" | "layer2b" | "layer2a" | "unclassified";
+
+export interface TornusManifest {
+  /** Human-readable name of the malleable application. */
+  name: string;
+  description?: string;
+  mode?: "world" | "wrap" | "generic";
+  /**
+   * Default malleability tier when the app launches:
+   * - "content": Layer 2A only (content, tuning, UI, spawning — protects core systems in 2B)
+   * - "systems": Layer 2A + Layer 2B unlocked (full structural/mechanics reshaping)
+   */
+  defaultTier: MalleabilityTier;
+  layers: {
+    /** Excluded from context (0 tokens): binaries, caches, opaque drivers. */
+    layer0_exclude: string[];
+    /** Frozen read-only in Turn-1 cache (never editable by live mutations). */
+    layer1_frozen: string[];
+    /** Deeper mechanics, architecture, schema & world substrate (editable in "systems" tier). */
+    layer2b_systems: string[];
+    /** Everyday content, gameplay modules, tuning & UI (always editable in Layer 2). */
+    layer2a_content: string[];
+  };
+  /** Optional proactive knowledge/SDK paths preloaded into leftover Layer 1 context. */
+  knowledge?: string[];
+  /** Optional language-agnostic pre-commit verification command (e.g. "python3 -m py_compile", "cargo check"). */
+  verify?: {
+    command: string;
+    timeoutMs?: number;
+  };
+  /** Runtime host adapter configuration (browser Vite HMR, generic local HTTP runtime, or noop). */
+  adapter?: {
+    type: "vite" | "http" | "noop";
+    stateUrl?: string;
+    reloadUrl?: string;
+  };
+}
+
+export interface EditPermissionCheck {
+  allowed: boolean;
+  layer: StratifiedLayer;
+  reason?: string;
+}
+
+function normalizeRel(relPath: string): string {
+  return path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/^\/+/, "");
+}
+
+/**
+ * Match a POSIX relative path against a clean glob/prefix pattern:
+ * - trailing "/" matches the directory and anything inside it
+ * - "**" matches zero or more path segments
+ * - "*" matches any single-segment characters except "/"
+ */
+export function matchLayerPattern(relPath: string, rawPattern: string): boolean {
+  const normPath = normalizeRel(relPath);
+  const pattern = rawPattern.replace(/\\/g, "/").trim().replace(/^\/+/, "");
+  if (!pattern) return false;
+
+  if (pattern.endsWith("/")) {
+    const prefix = pattern.slice(0, -1);
+    return normPath === prefix || normPath.startsWith(prefix + "/");
+  }
+
+  // Convert glob pattern cleanly to RegExp
+  let rx = "^";
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern[i] === "*" && pattern[i + 1] === "*") {
+      if (pattern[i + 2] === "/") {
+        rx += "(?:.*/)?";
+        i += 3;
+      } else {
+        rx += ".*";
+        i += 2;
+      }
+    } else if (pattern[i] === "*") {
+      rx += "[^/]*";
+      i += 1;
+    } else {
+      rx += pattern[i].replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
+  }
+  rx += "$";
+  return new RegExp(rx).test(normPath);
+}
+
+function matchesAny(relPath: string, patterns: string[]): boolean {
+  for (const p of patterns) {
+    if (matchLayerPattern(relPath, p)) return true;
+  }
+  return false;
+}
+
+/**
+ * Classify a relative file path into Tornus's 4-tier stratified architecture.
+ * Strictest boundary wins: layer0 -> layer1 -> layer2b -> layer2a -> unclassified.
+ */
+export function classifyPath(relPath: string, manifest: TornusManifest): StratifiedLayer {
+  const norm = normalizeRel(relPath);
+  if (matchesAny(norm, manifest.layers.layer0_exclude)) return "layer0";
+  if (matchesAny(norm, manifest.layers.layer1_frozen)) return "layer1";
+  if (matchesAny(norm, manifest.layers.layer2b_systems)) return "layer2b";
+  if (matchesAny(norm, manifest.layers.layer2a_content)) return "layer2a";
+  return "unclassified";
+}
+
+/**
+ * Enforce declarative Layer 1 / Layer 2B / Layer 2A edit permissions before a patch touches disk.
+ */
+export function checkEditPermission(
+  relPath: string,
+  manifest: TornusManifest,
+  activeTier: MalleabilityTier
+): EditPermissionCheck {
+  const norm = normalizeRel(relPath);
+  const layer = classifyPath(norm, manifest);
+
+  if (layer === "layer0") {
+    return {
+      allowed: false,
+      layer,
+      reason: `Path "${norm}" is in Layer 0 (excluded substrate) per tornus.json and cannot be modified.`,
+    };
+  }
+  if (layer === "layer1") {
+    return {
+      allowed: false,
+      layer,
+      reason: `Path "${norm}" is locked in Layer 1 (frozen engine/invariants) per tornus.json and cannot be modified.`,
+    };
+  }
+  if (layer === "layer2b") {
+    if (activeTier === "systems") {
+      return { allowed: true, layer };
+    }
+    return {
+      allowed: false,
+      layer,
+      reason: `Path "${norm}" is in Layer 2B (Systems/Mechanics). Active malleability tier is "content" (Layer 2A only) — switch to "systems" (Full 2A+2B) to reshape core mechanics or structure.`,
+    };
+  }
+  if (layer === "layer2a") {
+    return { allowed: true, layer };
+  }
+
+  return {
+    allowed: false,
+    layer,
+    reason: `Path "${norm}" is outside the malleable Layer 2A/2B rules declared in tornus.json.`,
+  };
+}
+
+function asStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.map((x) => String(x).trim()).filter(Boolean);
+}
+
+/**
+ * Load and validate `<rootDir>/tornus.json` if present. Returns null if the repo has no manifest.
+ */
+export function loadManifest(rootDir: string): TornusManifest | null {
+  const manifestPath = path.join(path.resolve(rootDir), "tornus.json");
+  if (!fs.existsSync(manifestPath)) return null;
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`Invalid tornus.json at ${manifestPath}: root must be a JSON object.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const layersObj = (obj.layers && typeof obj.layers === "object"
+    ? obj.layers
+    : {}) as Record<string, unknown>;
+
+  const rawTier = String(obj.defaultTier ?? "systems").toLowerCase();
+  const defaultTier: MalleabilityTier = rawTier === "content" ? "content" : "systems";
+
+  const rawMode = obj.mode ? String(obj.mode).toLowerCase() : undefined;
+  const mode: TornusManifest["mode"] =
+    rawMode === "world" || rawMode === "wrap" || rawMode === "generic" ? rawMode : undefined;
+
+  let verify: TornusManifest["verify"];
+  if (obj.verify && typeof obj.verify === "object") {
+    const v = obj.verify as Record<string, unknown>;
+    if (typeof v.command === "string" && v.command.trim()) {
+      verify = {
+        command: v.command.trim(),
+        timeoutMs: typeof v.timeoutMs === "number" && v.timeoutMs > 0 ? v.timeoutMs : 20_000,
+      };
+    }
+  }
+
+  let adapter: TornusManifest["adapter"];
+  if (obj.adapter && typeof obj.adapter === "object") {
+    const a = obj.adapter as Record<string, unknown>;
+    const t = String(a.type ?? "vite").toLowerCase();
+    adapter = {
+      type: t === "http" || t === "noop" ? t : "vite",
+      stateUrl: typeof a.stateUrl === "string" && a.stateUrl.trim() ? a.stateUrl.trim() : undefined,
+      reloadUrl: typeof a.reloadUrl === "string" && a.reloadUrl.trim() ? a.reloadUrl.trim() : undefined,
+    };
+  }
+
+  return {
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : path.basename(rootDir),
+    description: typeof obj.description === "string" ? obj.description.trim() : undefined,
+    mode,
+    defaultTier,
+    layers: {
+      layer0_exclude: asStringArray(layersObj.layer0_exclude),
+      layer1_frozen: asStringArray(layersObj.layer1_frozen),
+      layer2b_systems: asStringArray(layersObj.layer2b_systems),
+      layer2a_content: asStringArray(layersObj.layer2a_content),
+    },
+    knowledge: asStringArray(obj.knowledge),
+    verify,
+    adapter,
+  };
+}

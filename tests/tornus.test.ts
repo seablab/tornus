@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import * as esbuild from "esbuild";
+import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
 import { loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
 import { buildHudScript } from "../engine/hudInject";
+import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
@@ -311,4 +314,147 @@ test("System prompts rely on universal runtime introspection without domain-spec
   assert.match(worldSys, /LIVE RUNTIME STATE/, "World prompt must instruct reading LIVE RUNTIME STATE");
   assert.match(wrapSys, /LIVE RUNTIME STATE/, "Wrap prompt must instruct reading LIVE RUNTIME STATE");
   assert.doesNotMatch(worldSys, /planetary Earth|starfield|Saturn|Neptune/i, "World prompt must not hardcode solar-system crutches");
+});
+
+test("Declarative tornus.json manifest classifies Layer 0 / 1 / 2B / 2A and enforces live tier switching without cache bust", async () => {
+  const worldManifest = loadManifest(repoRoot);
+  assert.ok(worldManifest, "Root tornus.json must load cleanly");
+  assert.equal(classifyPath("node_modules/three/build/three.module.js", worldManifest), "layer0");
+  assert.equal(classifyPath("world/src/runtime/core.ts", worldManifest), "layer1");
+  assert.equal(classifyPath("world/src/modules/lighting.ts", worldManifest), "layer2b");
+  assert.equal(classifyPath("world/src/modules/spaceship.ts", worldManifest), "layer2a");
+
+  // Hard failing controls on permission checks
+  assert.equal(checkEditPermission("world/src/runtime/core.ts", worldManifest, "systems").allowed, false);
+  const blocked2B = checkEditPermission("world/src/modules/lighting.ts", worldManifest, "content");
+  assert.equal(blocked2B.allowed, false);
+  assert.match(blocked2B.reason ?? "", /Layer 2B/i);
+  assert.equal(checkEditPermission("world/src/modules/lighting.ts", worldManifest, "systems").allowed, true);
+  assert.equal(checkEditPermission("world/src/modules/spaceship.ts", worldManifest, "content").allowed, true);
+
+  // Verify Mode 2 Kanban manifest + atomic patcher enforcement in an isolated temp copy
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-manifest-tier-"));
+  try {
+    fs.cpSync(path.join(repoRoot, "examples/demo-app"), tmpDir, { recursive: true });
+    const packed = packWrappedAppContext(tmpDir);
+    assert.ok(packed.manifest, "examples/demo-app/tornus.json must be detected");
+    assert.ok(packed.layers.layer2b_systems.files >= 2, "src/store.ts + index.html should be Layer 2B Systems");
+    assert.ok(packed.layers.layer2a_content.files >= 2, "src/main.ts + src/styles.css should be Layer 2A Content");
+
+    // Switching tiers on TornusSession must keep Turn-1 byte count 100% invariant (zero KV cache bust!)
+    const cfg = loadTornusConfig(repoRoot);
+    const session = new TornusSession(cfg, packed);
+    const before = session.getPrefixDebug().turn1Bytes;
+    session.setTier("content");
+    assert.equal(session.getTier(), "content");
+    assert.equal(session.getPrefixDebug().turn1Bytes, before);
+
+    // Failing control: editing Layer 2B (src/store.ts) while in "content" tier MUST be rejected before touching disk
+    await assert.rejects(
+      () =>
+        applyMutationPlan(
+          tmpDir,
+          "",
+          {
+            summary: "Try to rewrite core store in 2A mode",
+            spokenReply: "Blocked",
+            operations: [{ op: "replace", path: "src/store.ts", search: "export", replace: "// hacked\nexport" }],
+          },
+          { manifest: packed.manifest, activeTier: "content" }
+        ),
+      /Layer 2B/i
+    );
+    assert.doesNotMatch(fs.readFileSync(path.join(tmpDir, "src/store.ts"), "utf-8"), /hacked/);
+
+    // Layer 2A (src/styles.css) succeeds while in "content" tier
+    const ok2A = await applyMutationPlan(
+      tmpDir,
+      "",
+      {
+        summary: "Tune UI accent",
+        spokenReply: "Done",
+        operations: [{ op: "create", path: "src/themeTune.css", content: "body { outline: none; }\n" }],
+      },
+      { manifest: packed.manifest, activeTier: "content" }
+    );
+    assert.equal(ok2A.filesChanged[0], "src/themeTune.css");
+
+    // Layer 2B (src/store.ts) succeeds once user switches to "systems" tier
+    session.setTier("systems");
+    const ok2B = await applyMutationPlan(
+      tmpDir,
+      "",
+      {
+        summary: "Update store system",
+        spokenReply: "Done",
+        operations: [{ op: "replace", path: "src/store.ts", search: "export interface Task", replace: "// 2B unlocked\nexport interface Task" }],
+      },
+      { manifest: packed.manifest, activeTier: session.getTier() }
+    );
+    assert.equal(ok2B.filesChanged[0], "src/store.ts");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Runtime-agnostic HttpHostAdapter pulls live state, signals reload, and enforces verify commands", async () => {
+  const reloadedBatches: string[][] = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === "/state" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ screen: "race-track", fps: 60, cars: 8 }));
+      return;
+    }
+    if (req.url === "/reload" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(Buffer.from(c)));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+        reloadedBatches.push(body.filesChanged ?? []);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const adapter = createHostAdapter({
+      name: "mock-native-host",
+      defaultTier: "content",
+      layers: { layer0_exclude: [], layer1_frozen: [], layer2b_systems: [], layer2a_content: ["**"] },
+      adapter: {
+        type: "http",
+        stateUrl: `http://127.0.0.1:${port}/state`,
+        reloadUrl: `http://127.0.0.1:${port}/reload`,
+      },
+      verify: { command: "test -f package.json" },
+    });
+    assert.ok(adapter instanceof HttpHostAdapter);
+
+    const snap = await adapter.snapshot();
+    assert.equal(snap?.screen, "race-track");
+    assert.equal(snap?.cars, 8);
+
+    const rel = await adapter.reload(["gameplay/cars.lua"]);
+    assert.equal(rel.reloaded, true);
+    assert.deepEqual(reloadedBatches, [["gameplay/cars.lua"]]);
+
+    const passErrors = await adapter.verify!(repoRoot, ["package.json"]);
+    assert.equal(passErrors.length, 0);
+
+    // Failing control: verify command that exits non-zero must return an error
+    const failAdapter = new HttpHostAdapter(undefined, undefined, { command: "exit 1" });
+    const failErrors = await failAdapter.verify!(repoRoot, ["broken.py"]);
+    assert.equal(failErrors.length, 1);
+    assert.match(failErrors[0], /Manifest verify command failed/i);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

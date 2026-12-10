@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
+import type { MalleabilityTier } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
@@ -31,20 +32,26 @@ function parseKnowledgeFlags(args: string[]): string[] {
     .map((p) => path.resolve(process.cwd(), p));
 }
 
+function parseTierFlag(args: string[]): MalleabilityTier | undefined {
+  const raw = parseFlag(args, "--tier")?.toLowerCase();
+  if (raw === "content" || raw === "systems") return raw;
+  return undefined;
+}
+
 function printHelp(): void {
   console.log(`
 Tornus — Live Runtime-Malleable Software on SubQ Savant (4M Context) + SubQ Snap
 
 Usage:
-  tornus world [--port 5173] [--max-tokens 1850000]
+  tornus world [--port 5173] [--max-tokens 1850000] [--tier content|systems]
       Launch Mode 1: The Live 3D Malleable World (Three.js + Cannon-es + Tone.js + Snap SDK frozen in Turn 1).
 
-  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--port 5174] [--max-tokens 3400000]
+  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--tier content|systems] [--port 5174] [--max-tokens 3400000]
       Launch Mode 2: Wrap ANY existing Vite/web codebase so you can talk live features directly into it.
       Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
 
   tornus inspect [target-app-dir] [--knowledge <dir1,dir2>] [--max-tokens 1850000]
-      Print the Stratified Context Architecture breakdown (Layer 0 excluded, Layer 1 frozen, Layer 2 malleable).
+      Print the Stratified Context & tornus.json Manifest breakdown (Layer 0, Layer 1 Frozen, Layer 2B Systems, Layer 2A Content).
 
   tornus bench [--live]
       Run reproducible verification of Stratified Context, Append-Only Cache Preservation, and live Savant+Snap receipts.
@@ -56,6 +63,7 @@ async function runWorld(args: string[]): Promise<void> {
   const maxTokens = parseFlag(args, "--max-tokens")
     ? Number(parseFlag(args, "--max-tokens"))
     : undefined;
+  const initialTier = parseTierFlag(args);
 
   const server = await createServer({
     configFile: false,
@@ -70,6 +78,7 @@ async function runWorld(args: string[]): Promise<void> {
         mode: "world",
         repoRoot,
         targetMaxTokens: maxTokens,
+        initialTier,
       }),
     ],
   });
@@ -79,7 +88,7 @@ async function runWorld(args: string[]): Promise<void> {
 
 async function runWrap(args: string[]): Promise<void> {
   const flagValues = new Set(
-    ["--port", "--max-tokens", "--knowledge"]
+    ["--port", "--max-tokens", "--knowledge", "--tier"]
       .map((f) => parseFlag(args, f))
       .filter((v): v is string => Boolean(v))
   );
@@ -99,6 +108,7 @@ async function runWrap(args: string[]): Promise<void> {
     ? Number(parseFlag(args, "--max-tokens"))
     : 3_400_000;
   const knowledgePaths = parseKnowledgeFlags(args);
+  const initialTier = parseTierFlag(args);
 
   const server = await createServer({
     configFile: false,
@@ -115,6 +125,7 @@ async function runWrap(args: string[]): Promise<void> {
         targetDir,
         targetMaxTokens: maxTokens,
         knowledgePaths,
+        initialTier,
       }),
     ],
   });
@@ -155,11 +166,13 @@ function runInspect(args: string[]): void {
 
   console.log(`\n=== TORNUS STRATIFIED CONTEXT INSPECTION (${packed.mode.toUpperCase()}) ===`);
   console.log(`Root:             ${packed.rootDir}`);
+  console.log(`Manifest:         ${packed.manifest ? `${packed.manifest.name} (defaultTier=${packed.manifest.defaultTier}, adapter=${packed.manifest.adapter?.type ?? "vite"})` : "none (auto heuristics)"}`);
   console.log(`Prefix SHA-256:   ${packed.prefixHash}`);
   console.log(`Total Packed:     ${packed.totalFiles} files · ${(packed.totalBytes / 1024 / 1024).toFixed(2)} MB · ~${packed.estTokens.toLocaleString()} tokens`);
   console.log(`Layer 0 Skipped:  ${packed.excludedStats.filesSkipped} files (${(packed.excludedStats.bytesSkipped / 1024 / 1024).toFixed(2)} MB) -> 0 tokens`);
   console.log(`Layer 1 Frozen:   ${packed.layers.layer1_capability.files} files · ~${packed.layers.layer1_capability.estTokens.toLocaleString()} tokens`);
-  console.log(`Layer 2 Editable: ${packed.layers.layer2_malleable.files} files · ~${packed.layers.layer2_malleable.estTokens.toLocaleString()} tokens`);
+  console.log(`Layer 2B Systems: ${packed.layers.layer2b_systems.files} files · ~${packed.layers.layer2b_systems.estTokens.toLocaleString()} tokens`);
+  console.log(`Layer 2A Content: ${packed.layers.layer2a_content.files} files · ~${packed.layers.layer2a_content.estTokens.toLocaleString()} tokens`);
   console.log(`Est. Cold Prime:  $${coldEstUsd.toFixed(4)} (once at boot)`);
   console.log(`Est. Warm Edit:   $${warmEstUsd.toFixed(4)} per live mutation (99.9%+ cached, 0 grep turns)\n`);
 }

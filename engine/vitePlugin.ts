@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
+import { createHostAdapter } from "./adapter";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
 import { buildHudScript } from "./hudInject";
 import { KnowledgePipeline } from "./knowledgePipeline";
+import type { MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
 import { TornusSession } from "./session";
@@ -15,6 +17,7 @@ export interface TornusPluginOptions {
   targetDir?: string;
   targetMaxTokens?: number;
   knowledgePaths?: string[];
+  initialTier?: MalleabilityTier;
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<any> {
@@ -62,14 +65,18 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
     );
   }
 
-  const session = new TornusSession(cfg, packed);
+  const adapter = createHostAdapter(packed.manifest);
+  const session = new TornusSession(cfg, packed, adapter);
+  if (options.initialTier) {
+    session.setTier(options.initialTier);
+  }
   const snapClient = new SnapClient(cfg);
   const dialogueClient = new SavantClient(cfg);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
 
   console.log(
-    `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Packed ${packed.totalFiles} files (${(
+    `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Manifest=${packed.manifest?.name ?? "auto"} | Tier=${session.getTier()} | Adapter=${adapter.kind} | Packed ${packed.totalFiles} files (${(
       packed.totalBytes /
       1024 /
       1024
@@ -106,6 +113,19 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
         // Session status & Stratified Context breakdown
         if (pathname === "/api/tornus/status" && req.method === "GET") {
           sendJson(res, 200, session.getStatus());
+          return;
+        }
+
+        // Toggle live malleability tier (2A Content Only vs 2A+2B Full Systems) without busting KV cache
+        if (pathname === "/api/tornus/tier" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const nextTier: MalleabilityTier = body?.tier === "content" ? "content" : "systems";
+            const status = session.setTier(nextTier);
+            sendJson(res, 200, { activeTier: nextTier, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
           return;
         }
 

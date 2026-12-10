@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { createHostAdapter, type HostAdapter } from "./adapter";
 import type { TornusConfig } from "./config";
+import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
   applyMutationPlan,
@@ -38,6 +40,9 @@ export interface SessionStatus {
   mode: "world" | "wrap";
   rootDir: string;
   malleablePrefix: string;
+  manifestName: string | null;
+  activeTier: MalleabilityTier;
+  adapterKind: HostAdapter["kind"];
   primed: boolean;
   busy: boolean;
   model: string;
@@ -142,10 +147,12 @@ function buildSystemPrompt(ctx: PackedContext): string {
 
 export class TornusSession {
   private readonly client: SavantClient;
+  private readonly adapter: HostAdapter;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
   private readonly history: MutationTurnRecord[] = [];
   private readonly receiptsPath: string;
+  private activeTier: MalleabilityTier;
   private primed = false;
   private busy = false;
   private lastMeasuredPromptTokens = 0;
@@ -158,9 +165,12 @@ export class TornusSession {
 
   constructor(
     private readonly cfg: TornusConfig,
-    private readonly packed: PackedContext
+    private readonly packed: PackedContext,
+    adapter?: HostAdapter
   ) {
     this.client = new SavantClient(cfg);
+    this.adapter = adapter ?? createHostAdapter(packed.manifest);
+    this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
       { role: "system", content: buildSystemPrompt(packed) },
       { role: "user", content: packed.text },
@@ -171,6 +181,16 @@ export class TornusSession {
       },
     ];
     this.receiptsPath = path.join(packed.rootDir, ".tornus-sessions", "receipts.jsonl");
+  }
+
+  /** Switch live malleability tier (Layer 2A Content vs Layer 2A+2B Full Systems) WITHOUT busting Turn-1 KV cache! */
+  setTier(tier: MalleabilityTier): SessionStatus {
+    this.activeTier = tier === "content" ? "content" : "systems";
+    return this.getStatus();
+  }
+
+  getTier(): MalleabilityTier {
+    return this.activeTier;
   }
 
   /** Expose immutable Turn-1 prefix hash & message count for deterministic tests. */
@@ -207,6 +227,9 @@ export class TornusSession {
       mode: this.packed.mode,
       rootDir: this.packed.rootDir,
       malleablePrefix: this.packed.malleablePrefix,
+      manifestName: this.packed.manifest?.name ?? null,
+      activeTier: this.activeTier,
+      adapterKind: this.adapter.kind,
       primed: this.primed,
       busy: this.busy,
       model: this.cfg.savantModel,
@@ -341,8 +364,13 @@ export class TornusSession {
     const turnId = this.nextTurnId++;
 
     try {
-      const stateBlock = liveState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(liveState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use scope.onUpdate() inside mount() for per-frame logic and keep internal reasoning brief.`;
+      const resolvedState = liveState ?? (await this.adapter.snapshot()) ?? undefined;
+      const tierRule =
+        this.activeTier === "content"
+          ? "ACTIVE MALLEABILITY TIER: content (Layer 2A only — Layer 2B systems/mechanics files and Layer 1 frozen files are locked; create/edit ONLY Layer 2A content/UI files)."
+          : "ACTIVE MALLEABILITY TIER: systems (Layer 2A Content + Layer 2B Systems unlocked; Layer 1 remains frozen).";
+      const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use scope.onUpdate() inside mount() for per-frame logic and keep internal reasoning brief.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -391,6 +419,22 @@ export class TornusSession {
       let totalAttempts = res.attempts;
       let selfRepaired = false;
 
+      const applyAndVerifyWithAdapter = async (rawContent: string) => {
+        const plan = parseMutationPlan(rawContent);
+        const resApplied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan, {
+          manifest: this.packed.manifest,
+          activeTier: this.activeTier,
+        });
+        if (resApplied.filesChanged.length > 0 && this.adapter.verify) {
+          const adapterErrors = await this.adapter.verify(this.packed.rootDir, resApplied.filesChanged);
+          if (adapterErrors.length > 0) {
+            revertBackups(this.packed.rootDir, resApplied.backups);
+            throw new Error(`Adapter verification failed (rolled back cleanly):\n${adapterErrors.join("\n")}`);
+          }
+        }
+        return resApplied;
+      };
+
       let applied;
       try {
         if (res.finishReason === "length") {
@@ -398,8 +442,7 @@ export class TornusSession {
             `Output truncated at max_tokens (${res.usage.reasoningTokens} reasoning + ${res.usage.completionTokens - res.usage.reasoningTokens} content tokens).`
           );
         }
-        const plan = parseMutationPlan(res.content);
-        applied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan);
+        applied = await applyAndVerifyWithAdapter(res.content);
       } catch (firstErr) {
         if (signal?.aborted) throw firstErr;
         // Automatic 1-turn warm-cached self-repair!
@@ -456,12 +499,11 @@ export class TornusSession {
           estimatedUsd: Number((res.usage.estimatedUsd + repairRes.usage.estimatedUsd).toFixed(5)),
         };
 
-        const repairedPlan = parseMutationPlan(repairRes.content);
-        applied = await applyMutationPlan(
-          this.packed.rootDir,
-          this.packed.malleablePrefix,
-          repairedPlan
-        );
+        applied = await applyAndVerifyWithAdapter(repairRes.content);
+      }
+
+      if (applied.filesChanged.length > 0) {
+        await this.adapter.reload(applied.filesChanged);
       }
 
       if (combinedUsage.cachedTokens > 0) {
@@ -518,6 +560,9 @@ export class TornusSession {
       throw new Error("No mutations to undo.");
     }
     const revertedFiles = revertBackups(this.packed.rootDir, last.backups);
+    if (revertedFiles.length > 0) {
+      void this.adapter.reload(revertedFiles);
+    }
     const nextLen = Math.max(this.baseMessageCount, this.messages.length - last.messageCountAdded);
     this.messages.length = nextLen;
     if (this.history.length < this.savedMutationCount) {

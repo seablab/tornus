@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import * as esbuild from "esbuild";
 import ts from "typescript";
+import { checkEditPermission, type MalleabilityTier, type TornusManifest } from "./manifest";
+
+export interface PatchPolicy {
+  manifest?: TornusManifest | null;
+  activeTier?: MalleabilityTier;
+}
 
 export type PatchOp =
   | { op: "create"; path: string; content: string }
@@ -182,7 +188,12 @@ function extractBalancedJsonObjects(text: string): string[] {
   return out;
 }
 
-function assertSafePath(rootDir: string, allowedPrefix: string, relPath: string): string {
+function assertSafePath(
+  rootDir: string,
+  allowedPrefix: string,
+  relPath: string,
+  policy?: PatchPolicy
+): string {
   const normalized = path.posix.normalize(relPath.replace(/\\/g, "/"));
   if (normalized.startsWith("..") || path.isAbsolute(normalized)) {
     throw new Error(`Unsafe path outside repository root: ${relPath}`);
@@ -193,7 +204,12 @@ function assertSafePath(rootDir: string, allowedPrefix: string, relPath: string)
       throw new Error(`Forbidden target path segment "${seg}" in ${relPath}`);
     }
   }
-  if (allowedPrefix && !normalized.startsWith(allowedPrefix)) {
+  if (policy?.manifest) {
+    const perm = checkEditPermission(normalized, policy.manifest, policy.activeTier ?? "systems");
+    if (!perm.allowed) {
+      throw new Error(perm.reason ?? `Path "${relPath}" is not editable under tornus.json.`);
+    }
+  } else if (allowedPrefix && !normalized.startsWith(allowedPrefix)) {
     throw new Error(`Path "${relPath}" is outside editable Layer 2 prefix "${allowedPrefix}"`);
   }
   const abs = path.resolve(rootDir, normalized);
@@ -430,7 +446,8 @@ async function validateStagedFiles(
 export async function applyMutationPlan(
   rootDir: string,
   allowedPrefix: string,
-  plan: ParsedMutationPlan
+  plan: ParsedMutationPlan,
+  policy?: PatchPolicy
 ): Promise<AppliedPatchResult> {
   if (plan.operations.length === 0) {
     return {
@@ -447,7 +464,7 @@ export async function applyMutationPlan(
   const diffs: Array<{ path: string; op: string; preview: string }> = [];
 
   for (const op of plan.operations) {
-    const abs = assertSafePath(rootDir, allowedPrefix, op.path);
+    const abs = assertSafePath(rootDir, allowedPrefix, op.path, policy);
     const rel = path.relative(rootDir, abs).split(path.sep).join("/");
 
     if (!backupsMap.has(rel)) {

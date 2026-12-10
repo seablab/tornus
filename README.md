@@ -57,11 +57,15 @@ flowchart LR
 
 ## How Tornus Uses SubQ Savant & SubQ Snap
 
-### 1. Stratified Context Architecture (`engine/packer.ts`)
-Rather than dumping raw files indiscriminately, Tornus stratifies the workspace into three layers so every token in Savant's 4M window earns its keep:
+### 1. Stratified Context & Declarative Layer Manifest (`tornus.json`, `engine/manifest.ts`, `engine/packer.ts`)
+Rather than dumping raw files indiscriminately, Tornus stratifies any application into **four declarative layers** (defined in each app's `tornus.json` manifest) so every token in Savant's 4M window earns its keep and users can choose how deeply to reshape the running program:
 - **Layer 0 — Opaque Substrate (`0` tokens, excluded):** WebGL drivers, bundler internals (`.vite`, `dist`), binary/WASM vendor libs (`three/examples/jsm/libs`, `9.3 MB`), minified bundles (`three/build`), lockfiles. Nothing the user asks for modifies WebGL itself.
-- **Layer 1 — Frozen Capability Surface (`1,086` files · `~1.66M` measured Savant tokens, frozen forever in Turn 1):** Complete readable source code of `three/src/` + curated `three/examples/jsm/` (`objects/Sky`, `Water`, `postprocessing`, `shaders`, `controls`, `geometries`, `lights`, `modifiers`, `utils`), `cannon-es` 3D physics, `tone` procedural WebAudio instruments/effects, and the Tornus Runtime SDK (`world/src/runtime/*`). Because Savant sees the exact installed engine source, it wires real shader uniforms, physics colliders, audio synths, and AI bridges cleanly in one pass without hallucinating APIs.
-- **Layer 2 — Malleable Live Application (`world/src/modules/*`, or target repo `src/*`):** Frozen at base `v0` in Turn 1 and evolved cleanly without ever busting the base prefix.
+- **Layer 1 — Frozen Invariants & Capability Surface (`1,086` files · `~1.66M` measured Savant tokens, read-only in Turn 1):** Complete readable source code of `three/src/` + curated `three/examples/jsm/`, `cannon-es` 3D physics, `tone` procedural WebAudio instruments/effects, and the Tornus Runtime SDK (`world/src/runtime/*`) — or any `--knowledge` SDK/docs preloaded in Mode 2. Savant reads all of it to wire real APIs cleanly, while the patcher hard-blocks edits to it.
+- **Layer 2B — Systems & Mechanics (`systems` tier):** Core world substrate, lighting/atmosphere pipelines, or application data schemas (e.g. `world/src/modules/environment.ts`, `lighting.ts`, or `examples/demo-app/src/store.ts`). Locked when playing in `2A: Content` mode, unlocked live with 1 click (`Tier: 2A+2B`) with **zero KV cache bust**.
+- **Layer 2A — Content, Tuning & UI (`content` tier):** Everyday gameplay modules, spawned entities, UI controls, themes, and parameters (`world/src/modules/**`, `src/main.ts`, `src/styles.css`). Always open in Layer 2.
+
+### 1b. Runtime-Agnostic Host Adapter Protocol (`engine/adapter.ts`)
+Tornus's core engine is decoupled from Vite and browsers behind a 3-method `HostAdapter` interface: `snapshot()` (pull live runtime state/errors), `verify()` (optional language-specific pre-commit command such as `python3 -m py_compile` or `cargo check`), and `reload(changedFiles)` (signal in-process hot-reload). Ships with both `ViteBrowserAdapter` (for Mode 1 & Mode 2 web apps) and `HttpHostAdapter` (`GET stateUrl` + `POST reloadUrl` over local HTTP for non-browser apps, desktop tools, or game engines).
 
 ### 2. Multi-Turn Boundary + Append-Only Delta Tape (`engine/session.ts`)
 Savant's KV prefix cache requires a clean multi-turn message boundary (`[system, user(frozen_turn_1), assistant(ack)]`) — stuffing the corpus into `system` or a single `user` turn yields `0%` cache hits. Furthermore, re-packing modified files into Turn 1 would bust the cache on every edit.
