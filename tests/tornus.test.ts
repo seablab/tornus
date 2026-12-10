@@ -122,6 +122,11 @@ test("Patcher parser handles zero-escaping Tornus blocks, JSON fallback, and rej
   assert.equal(dcPlan.operations[1].op, "create");
   assert.match((dcPlan.operations[1] as { content: string }).content, /planets = 8/);
 
+  // Regression test: accidental 4th '>' in <<<CREATE path>>>> must never leak '>' onto line 1 of file body
+  const extraAnglePlan = parseMutationPlan("SUMMARY: Extra >\nSPOKEN: Ok\n<<<CREATE src/main.ts>>>>\nexport const ok = 1;\n<<<END>>>");
+  assert.equal(extraAnglePlan.operations.length, 1);
+  assert.equal((extraAnglePlan.operations[0] as { content: string }).content, "export const ok = 1;\n");
+
   // Failing control: truncated block missing <<<END>>> MUST throw
   assert.throws(
     () => parseMutationPlan("SUMMARY: Cut off\n<<<CREATE world/src/modules/half.ts>>>\nconst h"),

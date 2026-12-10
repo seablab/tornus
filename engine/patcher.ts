@@ -46,8 +46,9 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
     const spokenMatch = trimmed.match(/^SPOKEN:\s*(.+)$/m);
 
     // Match standalone <<<DELETE path>>> cleanly WITHOUT swallowing subsequent <<<CREATE/REPLACE>>> blocks!
+    // Tolerates accidental extra '>' (e.g. '>>>>') so a stray '>' never leaks into line 1 of the file body.
     const blockRe =
-      /<<<DELETE\s+([^\n>]+)>>>(?:[ \t]*\r?\n<<<END>>>)?|<<<(CREATE|REPLACE)\s+([^\n>]+)>>>([\s\S]*?)(?:<<<END>>>|$)/g;
+      /<<<DELETE\s+([^\n>]+)>>>+(?:[ \t]*\r?\n<<<END>>>+)?|<<<(CREATE|REPLACE)\s+([^\n>]+)>>>+([\s\S]*?)(?:<<<END>>>+|$)/g;
     let bm: RegExpExecArray | null;
     while ((bm = blockRe.exec(trimmed)) !== null) {
       if (bm[1]) {
@@ -62,7 +63,7 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
       if (!relPath) continue;
 
       // Require explicit <<<END>>> terminator for CREATE/REPLACE so truncated output is rejected cleanly
-      if (!bm[0].endsWith("<<<END>>>")) {
+      if (!/<<<END>>>+$/.test(bm[0])) {
         throw new Error(`Truncated ${kind} block for ${relPath} (missing <<<END>>> terminator).`);
       }
       const cleanBody = body.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
