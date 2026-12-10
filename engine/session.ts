@@ -17,6 +17,7 @@ import {
   type ParsedMutationPlan,
 } from "./patcher";
 import {
+  SavantApiError,
   SavantClient,
   type ChatMessage,
   type SavantUsage,
@@ -110,6 +111,7 @@ export type StreamEvent =
     }
   | { type: "hud_theme"; theme: TornusHudTheme }
   | { type: "reasoning"; text: string; elapsedMs: number }
+  | { type: "reasoning_progress"; tokens: number; elapsedMs: number }
   | { type: "content"; chars: number; elapsedMs: number }
   | { type: "retry"; attempt: number; reason: string; waitMs: number }
   | { type: "repair"; error: string }
@@ -941,24 +943,26 @@ export class TornusSession {
 
         let stageSpecBlock = "";
         if (isMultiStage && item.stage) {
-          const roadmapLines = plannedStages
-            .map((st, idx) => {
-              const marker =
-                idx + 1 < item.stageIndex ? "DONE" : idx + 1 === item.stageIndex ? "CURRENT STAGE" : "UPCOMING";
-              return `  ${idx + 1}. [${marker}] ${st.title}: ${st.goal}`;
-            })
+          // Blind earlier stages to upcoming stage specs so Savant never spirals trying to pre-architect future stages!
+          const doneLines = plannedStages
+            .slice(0, item.stageIndex - 1)
+            .map((st, idx) => `  - Stage ${idx + 1} (${st.title}): ALREADY LIVE`)
             .join("\n");
           const stageHandoffRule =
-            item.stageIndex < item.totalStages
-              ? `Implement ONLY Stage ${item.stageIndex} right now so it compiles, renders, and runs cleanly on its own (do NOT build upcoming stages prematurely!), and expose clean shared hooks/state so Stage ${item.stageIndex + 1} stacks seamlessly on top.`
-              : `This is the FINAL stage (${item.stageIndex}/${item.totalStages}) — stack cleanly onto the live Stage 1–${item.stageIndex - 1} files without breaking earlier work (prefer adding a clean companion module or surgical <<<REPLACE>>> edits over rewriting large files).`;
-          stageSpecBlock = `\n\nPROGRESSIVE BUILD PLAN (${planTitle}):\n${roadmapLines}\n\nCURRENT STAGE ${item.stageIndex}/${item.totalStages} SPEC (${item.stage.title}):\n${item.stage.brief}\n${stageHandoffRule}`;
+            item.stageIndex === 1
+              ? `Build ONLY Stage 1 (${item.stage.title}) right now as one clean, self-contained, immediately usable module (~220–380 lines). Do NOT anticipate or pre-build later features.`
+              : `Stack ONLY Stage ${item.stageIndex}/${item.totalStages} (${item.stage.title}) cleanly onto the already-live code (prefer a crisp new companion module or surgical <<<REPLACE>>> edits without rewriting large unchanged files).`;
+          stageSpecBlock = `\n\nFOCUSED STAGE ${item.stageIndex}/${item.totalStages} — ${item.stage.title} (part of "${planTitle}"):${doneLines ? `\nCompleted:\n${doneLines}` : ""}\n${item.stage.brief}\n${stageHandoffRule}`;
         } else if (item.stage) {
           stageSpecBlock = `\n\nHARNESS-COMPILED ARCHITECTURAL SPEC (${planTitle || item.stage.title} — faithful expansion of the user's concise request; implement cleanly using this repo's real capabilities):\n${item.stage.brief}`;
         }
 
         const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${cleanInstruction}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
+        const leadDirective =
+          isMultiStage && item.stage
+            ? `Build Stage ${item.stageIndex}/${item.totalStages} (${item.stage.title}) for: ${cleanInstruction}`
+            : cleanInstruction;
+        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
 
         try {
           this.messages.push({ role: "user", content: userPrompt });
@@ -974,37 +978,86 @@ export class TornusSession {
           });
 
           let contentChars = 0;
-          const res = await this.client.chatStream(this.messages, {
-            runName: `tornus_mut_${stageTurnId}${isMultiStage ? `_s${item.stageIndex}` : ""}`,
-            timeoutMs: 360_000,
-            signal,
-            callbacks: {
-              onPhase: (phase) => {
-                const label =
-                  phase === "reasoning"
-                    ? `${stageTag}Savant reasoning over full engine & live app...`
-                    : phase === "streaming"
-                      ? `${stageTag}Streaming verified Tornus patch...`
-                      : phase === "prefilling"
-                        ? `${stageTag}Hitting warm Turn-1 Savant KV cache...`
-                        : `${stageTag}Connecting to SubQ Savant...`;
-                onEvent?.({
-                  type: "phase",
-                  phase,
-                  message: label,
-                  estimatedMs: stageEst.midMs,
-                  estimatedMinMs: stageEst.minMs,
-                  estimatedMaxMs: stageEst.maxMs,
-                });
-              },
-              onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
-              onContentDelta: (chunk, elapsedMs) => {
-                contentChars += chunk.length;
-                onEvent?.({ type: "content", chars: contentChars, elapsedMs });
-              },
-              onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
+          const stageMaxTokens = isMultiStage ? 16_384 : 24_576;
+          const stageReasoningCap = isMultiStage
+            ? 6_500
+            : snapRoute?.scope === "quick_tweak"
+              ? 3_000
+              : 10_500;
+          const makeCallbacks = () => ({
+            onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
+              const label =
+                phase === "reasoning"
+                  ? `${stageTag}Savant reasoning over full engine & live app...`
+                  : phase === "streaming"
+                    ? `${stageTag}Streaming verified Tornus patch...`
+                    : phase === "prefilling"
+                      ? `${stageTag}Hitting warm Turn-1 Savant KV cache...`
+                      : `${stageTag}Connecting to SubQ Savant...`;
+              onEvent?.({
+                type: "phase",
+                phase,
+                message: label,
+                estimatedMs: stageEst.midMs,
+                estimatedMinMs: stageEst.minMs,
+                estimatedMaxMs: stageEst.maxMs,
+              });
             },
+            onReasoningDelta: (text: string, elapsedMs: number) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+            onReasoningProgress: (tokens: number, elapsedMs: number) =>
+              onEvent?.({ type: "reasoning_progress", tokens, elapsedMs }),
+            onContentDelta: (chunk: string, elapsedMs: number) => {
+              contentChars += chunk.length;
+              onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+            },
+            onRetry: (attempt: number, reason: string, waitMs: number) =>
+              onEvent?.({ type: "retry", attempt, reason, waitMs }),
           });
+
+          let res;
+          try {
+            res = await this.client.chatStream(this.messages, {
+              runName: `tornus_mut_${stageTurnId}${isMultiStage ? `_s${item.stageIndex}` : ""}`,
+              maxTokens: stageMaxTokens,
+              maxReasoningTokens: stageReasoningCap,
+              timeoutMs: 360_000,
+              signal,
+              callbacks: makeCallbacks(),
+            });
+          } catch (streamErr) {
+            if (
+              streamErr instanceof SavantApiError &&
+              streamErr.code === "reasoning_budget_exceeded" &&
+              !signal?.aborted
+            ) {
+              // Runaway reasoning circuit breaker tripped (~2m instead of 10m+!): retry cleanly with an ultra-direct concise prompt!
+              onEvent?.({
+                type: "phase",
+                phase: "repairing",
+                message: `${stageTag}Reasoning loop breaker tripped (${stageReasoningCap.toLocaleString()} tok) — retrying with direct concise emit...`,
+                estimatedMs: 65_000,
+                estimatedMinMs: 30_000,
+                estimatedMaxMs: 130_000,
+              });
+              this.messages.pop();
+              this.messages.push({
+                role: "user",
+                content: `${userPrompt}\n\nCRITICAL ANTI-LOOP OVERRIDE: Your prior attempt spent over ${stageReasoningCap.toLocaleString()} tokens planning without emitting code. Do NOT over-design or draft code in internal thinking — keep thinking under 100 words, emit ONE clean compact working module (~180–300 lines), and start streaming SUMMARY: immediately!`,
+              });
+              await new Promise<void>((r) => setTimeout(r, 3_000));
+              contentChars = 0;
+              res = await this.client.chatStream(this.messages, {
+                runName: `tornus_mut_${stageTurnId}_direct`,
+                maxTokens: 16_384,
+                maxReasoningTokens: 7_500,
+                timeoutMs: 360_000,
+                signal,
+                callbacks: makeCallbacks(),
+              });
+            } else {
+              throw streamErr;
+            }
+          }
 
           this.messages.push({ role: "assistant", content: res.content });
           this.primed = true;
@@ -1078,10 +1131,13 @@ export class TornusSession {
             const repairStartedAt = Date.now();
             const repairRes = await this.client.chatStream(this.messages, {
               runName: `tornus_repair_${stageTurnId}`,
+              maxTokens: 16_384,
+              maxReasoningTokens: canSurgicalPatchInMemory ? 3_500 : 6_000,
               timeoutMs: 240_000,
               signal,
               callbacks: {
                 onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+                onReasoningProgress: (tokens, elapsedMs) => onEvent?.({ type: "reasoning_progress", tokens, elapsedMs }),
                 onContentDelta: (chunk, elapsedMs) => {
                   contentChars += chunk.length;
                   onEvent?.({ type: "content", chars: contentChars, elapsedMs });

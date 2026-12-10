@@ -23,6 +23,7 @@ import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpan
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { TornusSession } from "../engine/session";
 import { heuristicRoute } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
@@ -921,6 +922,7 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   const hudJs = buildHudScript("world");
   assert.match(hudJs, /stage-strip/, "HUD must render progressive stage chips");
   assert.match(hudJs, /stage_done/, "HUD must handle stage_done live updates");
+  assert.match(hudJs, /reasoning_progress/, "HUD must display live redacted reasoning token progress");
 
   // Zero KV cache bust when toggling Auto-Spec
   const cfg = loadTornusConfig(repoRoot);
@@ -930,4 +932,50 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   assert.equal(session.setAutoSpec(false).autoSpec, false);
   assert.equal(session.getStatus().prefixHash, hash0, "Toggling Auto-Spec must NEVER bust Turn-1 KV cache");
   assert.equal(session.setAutoSpec(true).autoSpec, true);
+});
+
+test("SavantClient tracks redacted delta.reasoning=null tokens and trips runaway-reasoning circuit breaker cleanly", async () => {
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    // Emit 12 redacted SubQ reasoning chunks (delta.reasoning: null) without any content token
+    for (let i = 0; i < 12; i++) {
+      res.write(`data: ${JSON.stringify({ id: "cmpl_test", choices: [{ index: 0, delta: { reasoning: null }, finish_reason: null }] })}\n\n`);
+    }
+    res.write(`data: [DONE]\n\n`);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const client = new SavantClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "test-key",
+      savantModel: "subq-savant-1.4",
+      snapModel: "subq-snap-1.3",
+      reasoningEffort: "low",
+      maxTokens: 1024,
+      targetMaxContextTokens: 100_000,
+    });
+
+    const phases: string[] = [];
+    const counts: number[] = [];
+    await assert.rejects(
+      () =>
+        client.chatStream([{ role: "user", content: "test" }], {
+          maxReasoningTokens: 5,
+          callbacks: {
+            onPhase: (p) => phases.push(p),
+            onReasoningProgress: (n) => counts.push(n),
+          },
+        }),
+      (err: unknown) =>
+        err instanceof SavantApiError && err.code === "reasoning_budget_exceeded"
+    );
+    assert.ok(phases.includes("reasoning"), "Must transition to 'reasoning' phase on redacted delta.reasoning=null chunks");
+    assert.ok(counts.length >= 1 && counts[0] === 1, `Expected live reasoning counter progress, got ${counts}`);
+  } finally {
+    srv.close();
+  }
 });

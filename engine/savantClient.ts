@@ -20,6 +20,7 @@ export interface SavantUsage {
 export interface SavantStreamCallbacks {
   onPhase?: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => void;
   onReasoningDelta?: (chunk: string, elapsedMs: number) => void;
+  onReasoningProgress?: (reasoningTokens: number, elapsedMs: number) => void;
   onContentDelta?: (chunk: string, elapsedMs: number) => void;
   onRetry?: (attempt: number, reason: string, waitMs: number) => void;
 }
@@ -72,6 +73,8 @@ export class SavantClient {
       model?: string;
       maxTokens?: number;
       reasoningEffort?: "low" | "high" | "max";
+      /** Client-side circuit breaker: abort runaway reasoning if reasoning chunks exceed this ceiling before any content token arrives. */
+      maxReasoningTokens?: number;
       runName?: string;
       timeoutMs?: number;
       maxRetries?: number;
@@ -114,6 +117,7 @@ export class SavantClient {
         return await this.executeStreamOnce(payload, {
           runName: opts?.runName,
           timeoutMs,
+          maxReasoningTokens: opts?.maxReasoningTokens,
           signal: opts?.signal,
           callbacks: opts?.callbacks,
           attempts: attempt,
@@ -121,6 +125,9 @@ export class SavantClient {
       } catch (err) {
         if (opts?.signal?.aborted || (err instanceof SavantApiError && err.code === "aborted")) {
           throw new SavantApiError(499, "aborted", "Request cancelled by user.");
+        }
+        if (err instanceof SavantApiError && err.code === "reasoning_budget_exceeded") {
+          throw err;
         }
         const apiErr =
           err instanceof SavantApiError
@@ -148,6 +155,7 @@ export class SavantClient {
     opts: {
       runName?: string;
       timeoutMs: number;
+      maxReasoningTokens?: number;
       signal?: AbortSignal;
       callbacks?: SavantStreamCallbacks;
       attempts: number;
@@ -256,9 +264,12 @@ export class SavantClient {
           let firstContentMs: number | null = null;
           let inReasoning = false;
           let inContent = false;
+          let liveReasoningChunks = 0;
+          let lastProgressEmit = 0;
           let lineBuf = "";
           let dataLines: string[] = [];
           let streamError: SavantApiError | null = null;
+          let reasoningAborted = false;
 
           const consumeEvent = (rawData: string) => {
             const trimmed = rawData.trim();
@@ -290,14 +301,41 @@ export class SavantClient {
             const nowMs = Math.round(performance.now() - t0);
 
             const rc = delta.reasoning_content ?? delta.reasoning;
-            if (typeof rc === "string" && rc.length > 0) {
+            const hasRedactedReasoning =
+              !inContent &&
+              (("reasoning" in delta && delta.reasoning === null) ||
+                ("reasoning_content" in delta && delta.reasoning_content === null));
+            if ((typeof rc === "string" && rc.length > 0) || hasRedactedReasoning) {
               if (ttftMs === null) ttftMs = nowMs;
               if (!inReasoning) {
                 inReasoning = true;
                 opts.callbacks?.onPhase?.("reasoning");
               }
-              reasoningParts.push(rc);
-              opts.callbacks?.onReasoningDelta?.(rc, nowMs);
+              liveReasoningChunks++;
+              if (typeof rc === "string" && rc.length > 0) {
+                reasoningParts.push(rc);
+                opts.callbacks?.onReasoningDelta?.(rc, nowMs);
+              }
+              if (liveReasoningChunks === 1 || liveReasoningChunks - lastProgressEmit >= 25) {
+                lastProgressEmit = liveReasoningChunks;
+                opts.callbacks?.onReasoningProgress?.(liveReasoningChunks, nowMs);
+              }
+              if (
+                opts.maxReasoningTokens &&
+                opts.maxReasoningTokens > 0 &&
+                !inContent &&
+                liveReasoningChunks >= opts.maxReasoningTokens
+              ) {
+                reasoningAborted = true;
+                cleanupSignal();
+                const breakerErr = new SavantApiError(
+                  499,
+                  "reasoning_budget_exceeded",
+                  `Runaway reasoning circuit breaker tripped after ${liveReasoningChunks.toLocaleString()} reasoning tokens with 0 code tokens emitted (${(nowMs / 1000).toFixed(1)}s).`
+                );
+                req.destroy(breakerErr);
+                return;
+              }
             }
 
             const cc = delta.content;
@@ -315,10 +353,12 @@ export class SavantClient {
 
           res.setEncoding("utf-8");
           res.on("data", (chunk: string) => {
+            if (reasoningAborted) return;
             lineBuf += chunk;
             const lines = lineBuf.split(/\r?\n/);
             lineBuf = lines.pop() ?? "";
             for (const line of lines) {
+              if (reasoningAborted) return;
               if (line.startsWith("data:")) {
                 dataLines.push(line.slice(5).trimStart());
               } else if (line === "" && dataLines.length > 0) {
@@ -329,6 +369,7 @@ export class SavantClient {
           });
 
           res.on("end", () => {
+            if (reasoningAborted) return;
             if (lineBuf.startsWith("data:")) {
               dataLines.push(lineBuf.slice(5).trimStart());
             }

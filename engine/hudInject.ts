@@ -952,6 +952,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             reasoningBuf += evt.text;
             const tail = reasoningBuf.replace(/\\s+/g, " ").trim().slice(-140);
             thoughtStream.textContent = "Savant thinking: " + tail;
+          } else if (evt.type === "reasoning_progress") {
+            if (!reasoningBuf) {
+              const sec = ((evt.elapsedMs || 0) / 1000).toFixed(0);
+              thoughtStream.textContent = "Savant thinking over full 1.7M context (" + Number(evt.tokens || 0).toLocaleString() + " reasoning tokens · " + sec + "s)...";
+            }
           } else if (evt.type === "content") {
             const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);
             progressEta.textContent = "Streaming · " + kChars + " chars";
