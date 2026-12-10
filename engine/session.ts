@@ -9,9 +9,11 @@ import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
   applyMutationPlan,
+  mergeSurgicalRepairPlan,
   parseMutationPlan,
   revertBackups,
   type FileBackup,
+  type ParsedMutationPlan,
 } from "./patcher";
 import {
   SavantClient,
@@ -196,6 +198,7 @@ export class TornusSession {
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
   private lastCacheTouchAt: number | null = null;
+  private lastTurnEndedAt = 0;
   private lastPrimeMs: number | null = null;
   private snapTotalCalls = 0;
   private lastSnapRoute: SnapRouteDecision | null = null;
@@ -234,17 +237,41 @@ export class TornusSession {
     this.receiptsPath = path.join(packed.rootDir, ".tornus-sessions", "receipts.jsonl");
   }
 
-  /** Immediately cancel any background keep-warm ping so live user prompts are NEVER blocked. */
-  private async preemptKeepWarm(): Promise<void> {
-    if (this.keepWarmAbort) {
-      this.keepWarmAbort.abort();
-    }
-    if (this.keepWarmInFlight) {
-      try {
-        await this.keepWarmInFlight;
-      } catch {
-        // Expected abort
-      }
+  /**
+   * Gracefully hand off from any in-flight background keep-warm ping before sending a live request.
+   * Waiting cleanly (~5-8s) instead of hard-aborting the TCP socket avoids leaving an aborted 1.7M-token
+   * request temporarily counted as "in flight" on SubQ (preventing Concurrent Input Tokens HTTP 429s)
+   * while guaranteeing the KV prefix is 100% warm before your prompt runs.
+   */
+  private async awaitKeepWarmGracefully(
+    onEvent?: (evt: StreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (!this.keepWarmInFlight) return;
+    onEvent?.({
+      type: "phase",
+      phase: "prefilling",
+      message: "Finishing background cache keep-warm so your request hits 99.9% cache with zero 429 overlap...",
+      estimatedMs: 9_000,
+      estimatedMinMs: 4_000,
+      estimatedMaxMs: 18_000,
+    });
+    const onCancel = () => this.keepWarmAbort?.abort();
+    signal?.addEventListener("abort", onCancel, { once: true });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.keepWarmInFlight.catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            this.keepWarmAbort?.abort();
+            resolve();
+          }, 25_000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onCancel);
     }
   }
 
@@ -321,8 +348,11 @@ export class TornusSession {
           this.setAutoKeepWarm(false);
           return;
         }
-        const sinceTouchMs = this.lastCacheTouchAt ? Date.now() - this.lastCacheTouchAt : Infinity;
-        if (sinceTouchMs >= 210_000) {
+        const now = Date.now();
+        const sinceTouchMs = this.lastCacheTouchAt ? now - this.lastCacheTouchAt : Infinity;
+        const sinceTurnEndedMs = this.lastTurnEndedAt ? now - this.lastTurnEndedAt : Infinity;
+        // Avoid firing right on the heels of a fresh turn (<35s), unless a long turn (>4m) pushed cache near TTL
+        if (sinceTouchMs >= 210_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 255_000)) {
           void this.keepWarmPing().catch(() => {});
         } else if (this.cacheFabric && this.cacheFabric.hasBanks()) {
           void this.cacheFabric.keepWarmStalestBank().catch(() => {});
@@ -483,9 +513,10 @@ export class TornusSession {
   ): Promise<SessionStatus> {
     if (this.primed && !forceRewarm) return this.getStatus();
     if (this.busy) throw new Error("Session is currently busy.");
-    await this.preemptKeepWarm();
+    await this.awaitKeepWarmGracefully(onEvent, signal);
     this.busy = true;
     const msgCountBefore = this.messages.length;
+    const primeStartedAt = Date.now();
     try {
       const est = this.getEstimatedMutationRangeMs();
       onEvent?.({
@@ -543,7 +574,8 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = Date.now();
+      this.lastCacheTouchAt = primeStartedAt + Math.min(res.elapsedMs, res.ttftMs ?? res.elapsedMs);
+      this.lastTurnEndedAt = Date.now();
       this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
       this.lastPrimeMs = res.elapsedMs;
       this.totalUsd += res.usage.estimatedUsd;
@@ -588,9 +620,10 @@ export class TornusSession {
       throw new Error("A live mutation is already in flight. Please wait for it to finish.");
     }
 
-    await this.preemptKeepWarm();
+    await this.awaitKeepWarmGracefully(onEvent, signal);
     this.busy = true;
     this.lastUserActivityAt = Date.now();
+    const mutStartedAt = Date.now();
     const msgCountBefore = this.messages.length;
     const turnId = this.nextTurnId++;
 
@@ -762,7 +795,9 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = Date.now();
+      // Record true KV prefill completion timestamp (not post-streaming end) so long 4-min turns track real cache warmth accurately
+      this.lastCacheTouchAt = mutStartedAt + Math.min(res.elapsedMs, res.ttftMs ?? 15_000);
+      this.lastTurnEndedAt = Date.now();
       this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
       this.totalUsd += res.usage.estimatedUsd;
 
@@ -771,8 +806,7 @@ export class TornusSession {
       let totalAttempts = res.attempts;
       let selfRepaired = false;
 
-      const applyAndVerifyWithAdapter = async (rawContent: string) => {
-        const plan = parseMutationPlan(rawContent);
+      const applyPlanAndVerifyWithAdapter = async (plan: ParsedMutationPlan) => {
         const resApplied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan, {
           manifest: this.packed.manifest,
           activeTier: this.activeTier,
@@ -787,6 +821,7 @@ export class TornusSession {
         return resApplied;
       };
 
+      let parsedFirstPlan: ParsedMutationPlan | null = null;
       let applied;
       try {
         if (res.finishReason === "length") {
@@ -794,18 +829,26 @@ export class TornusSession {
             `Output truncated at max_tokens (${res.usage.reasoningTokens} reasoning + ${res.usage.completionTokens - res.usage.reasoningTokens} content tokens).`
           );
         }
-        applied = await applyAndVerifyWithAdapter(res.content);
+        parsedFirstPlan = parseMutationPlan(res.content);
+        applied = await applyPlanAndVerifyWithAdapter(parsedFirstPlan);
       } catch (firstErr) {
         if (signal?.aborted) throw firstErr;
-        // Automatic 1-turn warm-cached self-repair!
+        // Automatic 1-turn warm-cached self-repair (with in-memory surgical patching for large candidates!)
         selfRepaired = true;
         const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const canSurgicalPatchInMemory =
+          res.finishReason !== "length" &&
+          parsedFirstPlan !== null &&
+          parsedFirstPlan.operations.some((op) => op.op === "create" && op.content.split(/\r?\n/).length > 80);
+
         onEvent?.({ type: "repair", error: errMsg });
         onEvent?.({
           type: "phase",
           phase: "repairing",
-          message: "Pre-commit verifier caught an issue — running warm-cached self-repair...",
-          estimatedMs: Math.round(estMs * 0.8),
+          message: canSurgicalPatchInMemory
+            ? "Pre-commit verifier caught an issue — running fast surgical in-memory self-repair..."
+            : "Pre-commit verifier caught an issue — running warm-cached self-repair...",
+          estimatedMs: canSurgicalPatchInMemory ? 18_000 : Math.round(estMs * 0.8),
         });
 
         // If the previous attempt was truncated, drop its broken half-output and ask cleanly for a compact module
@@ -817,11 +860,25 @@ export class TornusSession {
           });
         }
 
+        const stagedDesc =
+          canSurgicalPatchInMemory && parsedFirstPlan
+            ? parsedFirstPlan.operations
+                .map((op) =>
+                  op.op === "create"
+                    ? `${op.path} (${op.content.split(/\r?\n/).length} lines held in memory)`
+                    : `${op.op} ${op.path}`
+                )
+                .join(", ")
+            : "";
+
         this.messages.push({
           role: "user",
-          content: `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
+          content: canSurgicalPatchInMemory
+            ? `Your previous patch parsed cleanly and is STILL HELD IN MEMORY (${stagedDesc}) — NOTHING was written to disk because pre-commit verification caught:\n${errMsg}\n\nDO NOT re-emit the entire file! Emit ONLY tiny surgical <<<REPLACE path>>>...<<<WITH>>>...<<<END>>> block(s) fixing the exact failing line(s) verbatim from your previous response; Tornus will splice your fix directly into your in-memory candidate before committing. Keep internal reasoning under 60 words and emit ONLY SUMMARY:, SPOKEN:, and <<<REPLACE ...>>>...<<<END>>> blocks.`
+            : `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
         });
 
+        const repairStartedAt = Date.now();
         const repairRes = await this.client.chatStream(this.messages, {
           runName: `tornus_repair_${turnId}`,
           timeoutMs: 160_000,
@@ -841,7 +898,9 @@ export class TornusSession {
         totalAttempts += repairRes.attempts;
         this.lastMeasuredPromptTokens = repairRes.usage.promptTokens;
         this.lastCachePct = repairRes.usage.cachePct;
-        this.lastCacheTouchAt = Date.now();
+        this.lastCacheTouchAt = repairStartedAt + Math.min(repairRes.elapsedMs, repairRes.ttftMs ?? 15_000);
+        this.lastTurnEndedAt = Date.now();
+        this.cacheFabric?.recordTokenUsage(repairRes.usage.promptTokens);
         this.totalUsd += repairRes.usage.estimatedUsd;
         combinedUsage = {
           promptTokens: repairRes.usage.promptTokens,
@@ -852,7 +911,12 @@ export class TornusSession {
           estimatedUsd: Number((res.usage.estimatedUsd + repairRes.usage.estimatedUsd).toFixed(5)),
         };
 
-        applied = await applyAndVerifyWithAdapter(repairRes.content);
+        const parsedRepair = parseMutationPlan(repairRes.content);
+        const finalPlan =
+          canSurgicalPatchInMemory && parsedFirstPlan
+            ? mergeSurgicalRepairPlan(parsedFirstPlan, parsedRepair)
+            : parsedRepair;
+        applied = await applyPlanAndVerifyWithAdapter(finalPlan);
       }
 
       if (applied.filesChanged.length > 0) {

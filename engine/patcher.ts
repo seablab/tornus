@@ -151,6 +151,58 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
   );
 }
 
+/**
+ * Merge a tiny surgical self-repair plan (e.g. a 5-line <<<REPLACE>>> fix) directly onto
+ * an in-memory failed candidate plan from Attempt #1 so Savant never has to re-emit a 900-line
+ * file from scratch just to fix a 1-line TypeScript or syntax catch!
+ */
+export function mergeSurgicalRepairPlan(
+  originalPlan: ParsedMutationPlan,
+  repairPlan: ParsedMutationPlan
+): ParsedMutationPlan {
+  const ops: PatchOp[] = originalPlan.operations.map((o) => ({ ...o }));
+
+  for (const rop of repairPlan.operations) {
+    if (rop.op === "create") {
+      // Full rewrite of this path supersedes prior staged ops for the same path
+      for (let i = ops.length - 1; i >= 0; i--) {
+        if (ops[i].path === rop.path) ops.splice(i, 1);
+      }
+      ops.push({ ...rop });
+    } else if (rop.op === "delete") {
+      for (let i = ops.length - 1; i >= 0; i--) {
+        if (ops[i].path === rop.path) ops.splice(i, 1);
+      }
+      ops.push({ ...rop });
+    } else if (rop.op === "replace") {
+      // If originalPlan staged a brand-new `create` for this path in memory, patch it directly in memory!
+      const createIdx = ops.findIndex((o) => o.op === "create" && o.path === rop.path);
+      if (createIdx >= 0) {
+        const target = ops[createIdx] as { op: "create"; path: string; content: string };
+        const normSearch = rop.search.replace(/\r\n/g, "\n");
+        const normContent = target.content.replace(/\r\n/g, "\n");
+        const idx = normContent.indexOf(normSearch);
+        if (idx === -1) {
+          throw new Error(
+            `Surgical repair REPLACE anchor not found in in-memory candidate for "${rop.path}".`
+          );
+        }
+        const normReplace = rop.replace.replace(/\r\n/g, "\n");
+        target.content =
+          normContent.slice(0, idx) + normReplace + normContent.slice(idx + normSearch.length);
+      } else {
+        ops.push({ ...rop });
+      }
+    }
+  }
+
+  return {
+    summary: repairPlan.summary || originalPlan.summary,
+    spokenReply: originalPlan.spokenReply || repairPlan.spokenReply,
+    operations: ops,
+  };
+}
+
 function extractBalancedJsonObjects(text: string): string[] {
   const out: string[] = [];
   let depth = 0;

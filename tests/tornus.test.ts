@@ -14,7 +14,7 @@ import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hu
 import { parseClarificationJson } from "../engine/intentClarifier";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
-import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
 import { heuristicRoute } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
@@ -575,7 +575,8 @@ test("Layer-1 audio lifecycle hooks, preemptible Keep-Warm, and large-file surgi
   assert.equal(session.getStatus().busy, false);
 
   const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
-  assert.match(sessionSrc, /preemptKeepWarm/, "Session must preempt background keep-warm before user mutations");
+  assert.match(sessionSrc, /awaitKeepWarmGracefully/, "Session must gracefully await background keep-warm before user mutations to avoid 429 overlap");
+  assert.match(sessionSrc, /mergeSurgicalRepairPlan/, "Session must support in-memory surgical self-repair on large create candidates");
   assert.match(sessionSrc, /surgical `<<<REPLACE/, "World prompt must guide surgical REPLACE on large existing files");
   assert.match(sessionSrc, /localToWorld/, "World prompt must instruct target-object world-transform alignment");
   assert.match(sessionSrc, /onStart, onEnd/, "World prompt must expose Layer-1 audio.speak lifecycle hooks");
@@ -646,4 +647,92 @@ test("Layer-1 universal input, overlay, raycast, and bounds primitives are wired
   assert.match(worldSys, /scope\.addOverlay/, "World system prompt must instruct Savant to use managed scope.addOverlay()");
   assert.match(worldSys, /runtime\.raycastGround/, "World system prompt must instruct Savant to use runtime.raycastGround()");
   assert.match(worldSys, /disablePointerLockKey/, "World system prompt must expose disablePointerLockKey camera override option");
+});
+
+test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CREATE candidates", () => {
+  const originalPlan = {
+    summary: "Create large driving module",
+    spokenReply: "Built the driving world.",
+    operations: [
+      {
+        op: "create" as const,
+        path: "world/src/modules/drivingGame.ts",
+        content: [
+          "import * as THREE from 'three';",
+          "const tex = runtime.createProceduralTexture('asphalt', 256);",
+          "const speed = 10;",
+          "export const id = 'drivingGame';",
+        ].join("\n"),
+      },
+      {
+        op: "replace" as const,
+        path: "world/src/modules/environment.ts",
+        search: "const fog = false;",
+        replace: "const fog = true;",
+      },
+    ],
+  };
+
+  // Happy path: splice 2 tiny surgical REPLACE fixes directly onto the in-memory CREATE candidate
+  const merged = mergeSurgicalRepairPlan(originalPlan, {
+    summary: "Fix createProceduralTexture arg order and initial speed",
+    spokenReply: "Patched the texture call.",
+    operations: [
+      {
+        op: "replace",
+        path: "world/src/modules/drivingGame.ts",
+        search: "const tex = runtime.createProceduralTexture('asphalt', 256);",
+        replace: "const tex = runtime.createProceduralTexture(256, 256, () => {});",
+      },
+      {
+        op: "replace",
+        path: "world/src/modules/drivingGame.ts",
+        search: "const speed = 10;",
+        replace: "const speed = 25;",
+      },
+    ],
+  });
+
+  assert.equal(merged.operations.length, 2, "Should preserve other staged ops and patch CREATE in-place");
+  assert.equal(merged.operations[0].op, "create");
+  if (merged.operations[0].op === "create") {
+    assert.match(merged.operations[0].content, /createProceduralTexture\(256, 256, \(\) => \{\}\)/);
+    assert.match(merged.operations[0].content, /const speed = 25;/);
+    assert.match(merged.operations[0].content, /export const id = 'drivingGame';/);
+  }
+  assert.equal(merged.spokenReply, "Built the driving world.", "Preserves user-facing spokenReply from Attempt 1");
+
+  // Full CREATE fallback in repair supersedes prior staged op for the same path
+  const superseded = mergeSurgicalRepairPlan(originalPlan, {
+    summary: "Full fallback rewrite",
+    spokenReply: "Rewrote module.",
+    operations: [
+      {
+        op: "create",
+        path: "world/src/modules/drivingGame.ts",
+        content: "export const id = 'drivingGameV2';\n",
+      },
+    ],
+  });
+  const createOps = superseded.operations.filter((o) => o.path === "world/src/modules/drivingGame.ts");
+  assert.equal(createOps.length, 1);
+  assert.equal(createOps[0].op, "create");
+
+  // Failing control: non-matching REPLACE anchor against in-memory CREATE must throw explicitly
+  assert.throws(
+    () =>
+      mergeSurgicalRepairPlan(originalPlan, {
+        summary: "Bad anchor",
+        spokenReply: "",
+        operations: [
+          {
+            op: "replace",
+            path: "world/src/modules/drivingGame.ts",
+            search: "const doesNotExist = 999;",
+            replace: "const doesNotExist = 1000;",
+          },
+        ],
+      }),
+    /Surgical repair REPLACE anchor not found/
+  );
 });
