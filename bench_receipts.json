@@ -1,69 +1,224 @@
 {
-  "timestamp": "2026-12-09T21:16:32.428Z",
-  "packed": {
+  "timestamp": "2026-12-10T07:27:52Z",
+  "models": {
+    "system2": "subq-savant-1.4",
+    "system1": "subq-snap-1.3"
+  },
+  "verifiedPublishedRatesUsdPer1M": {
+    "savantUncachedInput": 0.1,
+    "savantCachedInput": 0.01,
+    "savantOutputIncludingReasoning": 0.5,
+    "snapTextInput": 0.04,
+    "snapOutput": 0.0
+  },
+  "mode1WorldBaseline": {
     "totalFiles": 1091,
     "totalBytes": 5649386,
-    "estTokens": 1547777,
-    "prefixHash": "a8d957fad22b66a7"
-  },
-  "knowledgePipeline": {
-    "topic": "Abraham Lincoln",
-    "title": "Abraham Lincoln",
-    "summaryChars": 240,
-    "extractChars": 1205,
-    "keyFacts": 8,
-    "cached": false,
-    "latencyMs": 389
-  },
-  "snapDecision": {
-    "choice": "take_cover_and_check_bystanders",
-    "probabilities": {
-      "take_cover_and_check_bystanders": 0.9939,
-      "continue_debate_calmly": 0.0034,
-      "tell_a_joke": 0.0015,
-      "ignore_and_walk_away": 0.0012
+    "measuredPromptTokens": 1694480,
+    "coldPrimeSec": 57.4,
+    "coldPrimeUsd": 0.1666,
+    "keepWarmEphemeralPing": {
+      "elapsedMs": 6804,
+      "cachePct": 99.996,
+      "estimatedUsd": 0.01695,
+      "tapeGrowthMessages": 0
     },
-    "confidence": 0.9939,
-    "latencyMs": 297,
-    "model": "subq-snap-1.3",
-    "fallback": false
-  },
-  "liveMutations": [
-    {
-      "id": 1,
-      "elapsedMs": 27167,
-      "ttftMs": 9116,
-      "firstContentMs": 9116,
-      "usage": {
-        "promptTokens": 1665952,
-        "cachedTokens": 1665792,
-        "cachePct": 99.99,
-        "completionTokens": 1434,
-        "reasoningTokens": 44,
-        "estimatedUsd": 0.01739
-      },
+    "snapFastPathQuickTweak": {
+      "instruction": "Change the glowing floating sphere inside the courtyard centerpiece rings to warm golden amber",
+      "snapLatencyMs": 176,
+      "snapConfidence": 0.9989,
+      "elapsedMs": 8496,
+      "promptTokens": 1694739,
+      "cachedTokens": 1694336,
+      "cachePct": 99.976,
+      "reasoningTokens": 118,
+      "completionTokens": 297,
+      "estimatedUsd": 0.01713,
+      "selfRepaired": false,
       "filesChanged": [
-        "world/src/modules/benchGlowStone.ts"
-      ],
-      "selfRepaired": false
+        "world/src/modules/courtyardCenterpiece.ts"
+      ]
     },
-    {
-      "id": 2,
-      "elapsedMs": 32692,
-      "ttftMs": 16773,
-      "firstContentMs": 16773,
-      "usage": {
-        "promptTokens": 1667462,
-        "cachedTokens": 1665920,
-        "cachePct": 99.908,
-        "completionTokens": 1586,
-        "reasoningTokens": 500,
-        "estimatedUsd": 0.01761
-      },
+    "snapLatencyGovernorSingleFeatureRobot": {
+      "instruction": "Spawn a small wheeled companion robot in front of me that patrols around the courtyard and plays a cheerful Tone.js chime whenever I walk near it.",
+      "snapLatencyMs": 127,
+      "snapScopeConfidence": 0.9893,
+      "elapsedMs": 44117,
+      "ttftMs": 10749,
+      "promptTokens": 1704985,
+      "cachedTokens": 1698432,
+      "cachePct": 99.616,
+      "reasoningTokens": 0,
+      "completionTokens": 2428,
+      "estimatedUsd": 0.01885,
+      "selfRepaired": false,
+      "tscErrors": 0,
       "filesChanged": [
-        "world/src/modules/benchGlowStone.ts"
-      ],
-      "selfRepaired": false
+        "world/src/modules/companionRobot.ts"
+      ]
+    },
+    "snapLatencyGovernorSpaceshipAB": {
+      "instruction": "Place a spaceship with a cockpit on the ground near me with realistic flight controls, warp speed, and a clean cockpit instrument readout so I can board it and take off.",
+      "withoutGovernor": {
+        "elapsedMs": 179592,
+        "reasoningTokens": 11175,
+        "completionTokens": 15765,
+        "cachePct": 99.969,
+        "estimatedUsd": 0.02488,
+        "selfRepaired": false
+      },
+      "withSnapLatencyGovernor": {
+        "snapLatencyMs": 120,
+        "elapsedMs": 150920,
+        "reasoningTokens": 1528,
+        "completionTokens": 7664,
+        "cachePct": 99.837,
+        "estimatedUsd": 0.02107,
+        "selfRepaired": false,
+        "tscErrors": 0
+      },
+      "reasoningTokenReductionPct": 86.3,
+      "outputTokenReductionPct": 51.4,
+      "wallTimeSavedSec": 28.7
+    },
+    "autonomousTrueScaleSolarSystem": {
+      "promptTokens": 1700228,
+      "cachedTokens": 1695232,
+      "cachePct": 99.706,
+      "elapsedMs": 375924,
+      "estimatedUsd": 0.03331,
+      "selfRepaired": false,
+      "autonomousCameraFarScalingFromPlainEnglish": true,
+      "tscErrors": 0,
+      "filesChanged": [
+        "world/src/modules/solarSystem.ts",
+        "world/src/modules/spaceship.ts"
+      ]
     }
-  ]
+  },
+  "dualSavantOver5MProof": {
+    "brainAFiles": 1091,
+    "brainBFiles": 2995,
+    "combinedFiles": 4086,
+    "brainAMeasuredTokens": 1694480,
+    "brainBMeasuredTokens": 3661618,
+    "combinedMeasuredHotTokens": 5357069,
+    "exceeds4MSingleWindowByTokens": 1357069,
+    "parallelPrimeWallMs": 144987,
+    "endToEnd3ModelPipeline": {
+      "snapLatencyMs": 117,
+      "snapConsultSpecialistConfidence": 0.9338,
+      "brainBElapsedMs": 21219,
+      "brainBCachePct": 99.996,
+      "brainBUsd": 0.03714,
+      "brainAElapsedMs": 149557,
+      "brainACachePct": 99.947,
+      "brainAUsd": 0.02095,
+      "selfRepaired": false,
+      "tscErrors": 0,
+      "filesChanged": [
+        "world/src/modules/crystalChime.ts"
+      ]
+    },
+    "midScale4_93MRun": {
+      "combinedMeasuredHotTokens": 4933773,
+      "brainBMeasuredTokens": 3228788,
+      "brainBCachePct": 99.996,
+      "brainAElapsedMs": 42719,
+      "brainACachePct": 99.918,
+      "brainAReasoningTokens": 125,
+      "tscErrors": 0,
+      "filesChanged": [
+        "world/src/modules/harmonicMonolith.ts"
+      ]
+    }
+  },
+  "snapSystem1RouterBench": {
+    "casesPassed": 6,
+    "casesTotal": 6,
+    "latencyRangeMs": [112, 192],
+    "confidenceRange": [0.8732, 0.9998],
+    "usdPerRoute": [0.000003, 0.000004]
+  },
+  "safeMalleableHud": {
+    "snapLatencyMs": 115,
+    "snapSurface": "hud_ui",
+    "snapSurfaceConfidence": 0.9996,
+    "elapsedMs": 943,
+    "estimatedUsd": 0.00016,
+    "undoVerified": true
+  },
+  "mode2WrapLiveTierSwitch": {
+    "manifestName": "tornus-demo-kanban",
+    "packedFilesWithToneKnowledge": 375,
+    "measuredPromptTokens": 317307,
+    "primeElapsedMs": 12500,
+    "prefixHashIdenticalAcrossTierSwitch": true,
+    "turn1Tier2AContent": {
+      "snapLatencyMs": 113,
+      "elapsedMs": 27961,
+      "cachePct": 99.871,
+      "reasoningTokens": 279,
+      "estimatedUsd": 0.0048,
+      "lockedLayer2bUntouched": true,
+      "selfRepaired": false,
+      "filesChanged": [
+        "src/main.ts",
+        "src/styles.css"
+      ]
+    },
+    "turn2Tier2BSystems": {
+      "snapLatencyMs": 145,
+      "elapsedMs": 28097,
+      "cachePct": 99.004,
+      "reasoningTokens": 186,
+      "estimatedUsd": 0.00503,
+      "modifiedLayer2bStore": true,
+      "selfRepaired": false,
+      "filesChanged": [
+        "src/store.ts",
+        "src/main.ts",
+        "src/styles.css"
+      ]
+    },
+    "undoVerified": true
+  },
+  "mode3NonBrowserPythonTui": {
+    "runtime": "Python 3.14.3 (stdlib-only HTTP host + importlib.reload)",
+    "verifier": "python3 -m py_compile",
+    "turn1Tier2AContent": {
+      "elapsedMs": 18713,
+      "estimatedUsd": 0.00091,
+      "selfRepaired": false,
+      "filesChanged": [
+        "renderer.py"
+      ],
+      "liveTickPreserved": "6 -> 290",
+      "reloadCount": 1
+    },
+    "turn2Tier2BSystems": {
+      "elapsedMs": 40302,
+      "estimatedUsd": 0.00131,
+      "selfRepaired": false,
+      "filesChanged": [
+        "simulation.py",
+        "renderer.py"
+      ],
+      "liveBodyCountAfterReload": 4,
+      "liveBodyNamesAfterReload": [
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Nova"
+      ],
+      "reloadCount": 2
+    },
+    "totalUsd": 0.00269
+  },
+  "knowledgeAndNpcPipelines": {
+    "wikipediaFetchLatencyMs": 389,
+    "wikipediaKeyFacts": 8,
+    "snapNpcDecisionLatencyMs": 297,
+    "snapNpcDecisionConfidence": 0.9939
+  }
 }

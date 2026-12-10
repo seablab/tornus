@@ -1,131 +1,128 @@
 # Tornus
 
-**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context and SubQ Snap.**
+**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled past 5.36M live tokens via Dual-Savant) and SubQ Snap System-1 routing.**
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
-Today, repositories sit at the center of software and users sit downstream of frozen releases. When a running program carries its own 4M-token cached context, **the live experience becomes the source of truth**: the developer ships **Layer 1** (the invariants, engine, and capability rules that cannot break) frozen in cache, the user owns **Layer 2** as live clay reshaped in real time from inside the app, and **git becomes the backup ledger** via 1-click checkpoints.
+Today, repositories sit at the center of software and users sit downstream of frozen releases. When a running program carries its own multi-million-token cached context, **the live experience becomes the source of truth**: the developer ships **Layer 1** (the engine, invariants, and safety rails that cannot break) frozen in Turn 1, the user shapes **Layer 2** live by voice or plain English while the software keeps running, and **git becomes the backup ledger** via 1-click checkpoints.
 
-And for smaller applications that don't fill 4M tokens on their own, Tornus uses the leftover window for **proactive expertise preloading** (`--knowledge`): load entire SDK source trees, platform documentation sets, or domain references into Layer 1 up front so the agent already holds the full space of what the software can become — no search loops, no guessing docs.
+And when an application is smaller than 4M tokens, Tornus uses the remaining context window — or an independent **Brain B Specialist** stream (`--specialist`) — to preload entire SDK source trees, platform documentation sets, or domain corpora up front so the model already holds the complete possibility space with zero search loops.
 
 ---
 
-## Two Modes on One Engine
+## Three Modes on One Engine
 
 ### Mode 1: Live 3D Malleable World (`npm run world`)
-Walk around a sunlit 3D courtyard (`Three.js` + `Cannon-es` physics + `Tone.js` procedural audio) and speak changes directly into existence while the world keeps running:
-- *"Add three swaying pine trees in front of me with soft shadows"*
-- *"Switch to golden-hour sunset lighting with a Three.js Sky shader and warm sun glow"*
-- *"Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via `fetchKnowledge`, wire their behavior through SubQ Snap, and have them debate each other with speech bubbles"*
-- *"Make the courtyard pillars destructible with real Cannon-es physics and let me click anywhere to fire glowing cannonballs"*
+Walk around a sunlit 3D courtyard (`Three.js` + `Cannon-es` physics + `Tone.js` procedural audio) backed by **`1.69M` measured Savant tokens** (`1,091` files) and speak changes directly into existence while the world keeps running:
+- *"Change the glowing sphere inside the courtyard rings to warm golden amber"* -> **`8.5s`** (`99.976%` cached · `$0.0171` · 118 reasoning tokens)
+- *"Spawn a small wheeled companion robot in front of me that patrols around the courtyard and plays a cheerful Tone.js chime whenever I walk near it"* -> **`44.1s`** (`99.616%` cached · `$0.0189` · 0 reasoning tokens · 0 `tsc` errors)
+- *"Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via `fetchKnowledge`, wire their behavior through SubQ Snap, and give me a voice-synced chat box to talk to both of them"*
+- *"Place a spaceship with a cockpit on the ground near me so I can get in, fly into space, and warp across a scale solar system with Earth under the courtyard"*
+- *"Move the Tornus prompt bar to the top, make the progress donut 35% bigger, and hide the cost pill"* -> **`0.94s`** (`$0.00016` via Safe Malleable HUD)
 
 Every edit writes and hot-swaps real TypeScript modules under `world/src/modules/*.ts` in a single pass — zero pre-canned cheat switches, zero full-page reloads, zero camera resets.
 
-### Mode 2: Existing-App Wrap Mode (`npm run wrap -- <path-to-any-vite-app>`)
-Point Tornus at **any** local Vite/web repository (up to 3.4M tokens). Tornus packs the codebase into Layer 2, optionally preloads entire SDKs, platform docs, or domain references into leftover Layer 1 context via `--knowledge`, injects its Shadow-DOM Voice + Radial Progress Donut + 1-click **Save** checkpoint HUD, and lets you talk buttons, sliders, filters, themes, and behaviors straight into your running app:
+### Mode 2: Existing-App Wrap Mode (`npm run wrap -- <dir> [--knowledge ...] [--specialist ...]`)
+Point Tornus at **any** local Vite/web repository. Tornus classifies the app via its `tornus.json` Layer Manifest, optionally preloads entire SDKs/docs into leftover Layer 1 context (`--knowledge`) or attaches a second 3.66M-token Specialist Brain (`--specialist`), injects its Shadow-DOM Voice + Radial Donut + Live Tier Toggle + 1-click **Save** HUD, and hot-shapes the running app live:
 
 ```bash
 npm run wrap -- examples/demo-app
-# or preload leftover Layer 1 context with full SDK/platform docs for a small app:
+# Preload Tone.js ESM source into leftover Layer 1 context (375 files, 317K tokens):
 npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
-# or point at any external Vite codebase on disk:
-npm run wrap -- /path/to/your-vite-app --knowledge /path/to/sdk-docs
+# Attach a second independent Brain B Specialist stream (>5.3M combined live tokens!):
+npm run world -- --specialist node_modules/three/examples/jsm/postprocessing,node_modules/tone/build/esm
+```
+
+### Mode 3: Non-Browser Runtime Mode (`npm run connect -- <dir>`)
+Tornus is **not browser-only**. Any local program — Python TUI, game server, daemon, or native tool — becomes runtime-malleable by exposing two tiny local HTTP endpoints (`GET /state`, `POST /reload`) and a `tornus.json` manifest using `HttpHostAdapter`. Ships with a zero-dependency **Python 3 live orbital terminal simulation** (`examples/python-tui/`):
+
+```bash
+# Terminal 1: start the live Python orbital TUI (renders live ANSI orbits + HTTP control port)
+python3 examples/python-tui/host.py
+
+# Terminal 2: attach Tornus CLI over HttpHostAdapter (verifies via `python3 -m py_compile` + live `importlib.reload`)
+npm run connect -- examples/python-tui
 ```
 
 ---
 
-## Architecture: Stratified Context + Append-Only Delta Tape
+## Architecture: Dual-Process System-1/System-2 + Dual-Savant Multi-Brain
 
 ```mermaid
 flowchart LR
-  User["User Voice / Text Inside Live App"] --> HUD["Floating Shadow-DOM HUD (Voice + Radial Donut)"]
-  HUD --> Session["Tornus Append-Only Session Tape"]
-  subgraph Turn1["Frozen Turn-1 Prefix (99.8%–99.99% KV Cached)"]
-    L1["Layer 1: Engine Source, SDKs, Safety Rails, --knowledge (~1.66M tok)"]
-    L2["Layer 2: Malleable App Base v0"]
+  User["User Voice / Text Inside Running Software"] --> Snap["SubQ Snap System-1 Router (~120ms, $0.000003)"]
+  Snap -- "surface=hud_ui" --> HudTheme["Safe Malleable HUD (~0.9s, Undo/Reset, Recovery Plane Frozen)"]
+  Snap -- "consultSpecialist=yes" --> BrainB["Brain B: Independent Savant Specialist (up to 3.66M tok, 99.996% cached)"]
+  BrainB -- "Cited [S####] Brief" --> Session["Tornus Append-Only Delta Tape + Latency Governor"]
+  Snap -- "scope: quick_tweak / single_feature / multi_system" --> Session
+  subgraph Turn1["Frozen Turn-1 Prefix (99.6%–99.996% KV Cached · Sequential [L1-####] / [L2-###] Tags)"]
+    L1["Layer 1: Frozen Engine, SDKs, Safety Rails, --knowledge (~1.69M tok)"]
+    L2B["Layer 2B: Systems & Mechanics (Live Toggle, Zero Cache Bust)"]
+    L2A["Layer 2A: Content, Tuning & UI (Always Open)"]
   end
   Turn1 --> Session
-  Session --> Savant["SubQ Savant (subq-savant-1.4, 4M Context)"]
-  Savant --> Gate["Pre-Commit esbuild + TypeScript Semantic Verifier"]
+  Session --> BrainA["Brain A: SubQ Savant Code Architect (subq-savant-1.4, 4M Context)"]
+  BrainA --> Gate["Pre-Commit Verifier (esbuild + In-Memory tsc --noEmit / Adapter verify.command)"]
   Gate -- "Error -> 1-Turn Warm Repair" --> Session
-  Gate -- "Pass -> Atomic Write" --> HMR["Vite State-Preserving HMR (<150ms)"]
-  HMR --> Runtime["Live App / 3D World + 18ms Watchdog + DOM/Scene Observer"]
-  Runtime -- "Live Snapshot + Post-HMR Runtime Auto-Heal" --> Session
-  Runtime <--> Snap["SubQ Snap (subq-snap-1.3, ~150ms NPC Decisions)"]
-  Runtime <--> Pipelines["Wikipedia Knowledge + OpenStreetMap Geo"]
+  Gate -- "Pass -> Atomic Write" --> Adapter["Runtime-Agnostic HostAdapter (ViteBrowserAdapter / HttpHostAdapter)"]
+  Adapter --> Runtime["Running App / 3D World / Python TUI (State-Preserving Hot-Reload)"]
+  Runtime -- "Live Snapshot + Post-HMR Auto-Heal" --> Session
+  Runtime <--> NpcSnap["SubQ Snap NPC Cortex (~150ms) + Wikipedia + OpenStreetMap"]
 ```
-
-## How Tornus Uses SubQ Savant & SubQ Snap
-
-### 1. Stratified Context & Declarative Layer Manifest (`tornus.json`, `engine/manifest.ts`, `engine/packer.ts`)
-Rather than dumping raw files indiscriminately, Tornus stratifies any application into **four declarative layers** (defined in each app's `tornus.json` manifest) so every token in Savant's 4M window earns its keep and users can choose how deeply to reshape the running program:
-- **Layer 0 — Opaque Substrate (`0` tokens, excluded):** WebGL drivers, bundler internals (`.vite`, `dist`), binary/WASM vendor libs (`three/examples/jsm/libs`, `9.3 MB`), minified bundles (`three/build`), lockfiles. Nothing the user asks for modifies WebGL itself.
-- **Layer 1 — Frozen Invariants & Capability Surface (`1,086` files · `~1.66M` measured Savant tokens, read-only in Turn 1):** Complete readable source code of `three/src/` + curated `three/examples/jsm/`, `cannon-es` 3D physics, `tone` procedural WebAudio instruments/effects, and the Tornus Runtime SDK (`world/src/runtime/*`) — or any `--knowledge` SDK/docs preloaded in Mode 2. Savant reads all of it to wire real APIs cleanly, while the patcher hard-blocks edits to it.
-- **Layer 2B — Systems & Mechanics (`systems` tier):** Core world substrate, lighting/atmosphere pipelines, or application data schemas (e.g. `world/src/modules/environment.ts`, `lighting.ts`, or `examples/demo-app/src/store.ts`). Locked when playing in `2A: Content` mode, unlocked live with 1 click (`Tier: 2A+2B`) with **zero KV cache bust**.
-- **Layer 2A — Content, Tuning & UI (`content` tier):** Everyday gameplay modules, spawned entities, UI controls, themes, and parameters (`world/src/modules/**`, `src/main.ts`, `src/styles.css`). Always open in Layer 2.
-
-### 1b. Runtime-Agnostic Host Adapter Protocol (`engine/adapter.ts`)
-Tornus's core engine is decoupled from Vite and browsers behind a 3-method `HostAdapter` interface: `snapshot()` (pull live runtime state/errors), `verify()` (optional language-specific pre-commit command such as `python3 -m py_compile` or `cargo check`), and `reload(changedFiles)` (signal in-process hot-reload). Ships with both `ViteBrowserAdapter` (for Mode 1 & Mode 2 web apps) and `HttpHostAdapter` (`GET stateUrl` + `POST reloadUrl` over local HTTP for non-browser apps, desktop tools, or game engines).
-
-### 2. Multi-Turn Boundary + Append-Only Delta Tape (`engine/session.ts`)
-Savant's KV prefix cache requires a clean multi-turn message boundary (`[system, user(frozen_turn_1), assistant(ack)]`) — stuffing the corpus into `system` or a single `user` turn yields `0%` cache hits. Furthermore, re-packing modified files into Turn 1 would bust the cache on every edit.
-
-Tornus keeps **Turn 1 byte-for-byte immutable** and appends each spoken mutation + surgical JSON diff as a compact tail turn:
-- Savant caches both Turn 1 **and** prior delta turns on 128-token blocks (`99.91%–99.99%` measured cache hits).
-- Always configures `reasoning_effort: "low"` and `max_tokens: 32768` (avoiding `max_tokens = 2048` reasoning starvation or truncation on large multi-file patches).
-- **Three-layer pre-commit verifier (`engine/patcher.ts`):** Every staged file passes `esbuild` syntax checking (`<15ms`), relative import verification, AND an in-memory cached TypeScript semantic type-check (`~410ms`, zero disk writes) catching undefined symbols or wrong API calls BEFORE anything touches disk or Vite HMR. Any caught error triggers an automatic 1-turn warm-cached self-repair.
-- **Instant 1-click Undo:** Reverts exact pre-patch backups on disk (triggering HMR removal) and pops the tail turn off the message tape — keeping Turn 1..N-1 hot in cache.
-
-### 3. Live Multi-Product Synergy: Savant + Snap + Knowledge & Geography Pipelines
-- **SubQ Savant (`subq-savant-1.4`)** acts as the **1.67M-token live code architect** (and character dialogue voice).
-- **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** acts as the **140–300ms calibrated NPC decision cortex** (`runtime.ai.snapDecide`), returning calibrated choice probabilities rendered live above each NPC's head (`SNAP: crack a joke (95%)`, `SNAP: inspect_glowing_phenomenon_scientifically (99.0%)`).
-- **Live Knowledge Pipeline (`engine/knowledgePipeline.ts`):** `runtime.ai.fetchKnowledge(topic)` hydrates real encyclopedic facts from Wikipedia on demand (cached locally in `.tornus-cache/knowledge/`).
-- **Live Real-World Geography Pipeline (`engine/geoPipeline.ts`):** `runtime.geo.fetchPlace(place, radiusMeters)` fetches real building footprints, heights, road centerlines, and named landmarks in local meters via OpenStreetMap Nominatim + `api.openstreetmap.org/api/0.6/map.json` (strictly rate-limited, bounded `<= 220m` radius, cached locally in `.tornus-cache/geo/`, attributed `© OpenStreetMap contributors (ODbL)`).
-
-### 4. Bounded Malleability: Layer-1 Safety Rails (`world/src/runtime/core.ts`)
-Users reshape Layer 2 freely without being able to crash the substrate:
-- **Path & sandbox isolation:** Browser tab sandbox + strict Layer-2 path prefix enforcement (blocks `.env`, `.git`, `node_modules`, and `engine/`).
-- **Three-layer pre-commit compile & TypeScript semantic gate:** Broken syntax, unresolved imports, undefined variables (`TS2304`), and mismatched API calls never touch disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
-- **Universal Live Runtime Introspection & Post-HMR Self-Healing (`engine/hudInject.ts`, `world/src/runtime/core.ts`):** Every mutation receives live telemetry from the running browser in **both Mode 1 and Mode 2**—visible DOM controls, headings, fixed-overlay overlap/overflow warnings, active scene lights/objects/duplicate warnings, and uncaught errors. A 2.6-second post-HMR watch window traps any new runtime exception or unhandled promise rejection and automatically runs one warm-cached self-heal turn with the real stack trace.
-- **Per-module resource quotas & scoped lifecycle:** Max `120` top-level objects, `64` physics bodies, and `8` managed timers (`scope.setInterval`, min `50ms`), plus closure-safe `scope.onUpdate()` callbacks — all auto-disposed on hot-swap or Undo (including automatic `speechSynthesis.cancel()` and vehicle `setCameraOverride()` release).
-- **Logarithmic-depth planetary scale & seamless EVA:** `2,000,000m` far clip plane, smooth surface-to-space sky/fog/lighting handoff, and automatic zero-G EVA when exiting a spacecraft in orbit.
-- **18ms frame-time watchdog:** Automatically suspends any module whose `update()` exceeds `18ms` for `12` consecutive frames (or throws `5` consecutive runtime errors) and surfaces a 1-click **Auto-Fix** prompt.
-- **Native FPS Pointer-Lock (`F` key):** Seamless toggle between HUD cursor mode and native center-crosshair FPS mouse-look (`runtime.getAimRay()`).
 
 ---
 
-## Live Verified Receipts (`npm run bench -- --live` & Live Courtyard Session)
+## Key Innovations Built Specifically for SubQ Savant & SubQ Snap
 
-Measured live on December 9, 2026 against the full `1,091`-file (`5.39 MB`) World Mode Stratified Context (`bench_receipts.json` and `.tornus-sessions/receipts.jsonl`):
+### 1. SubQ Snap as System-1 Router & Latency Governor (`engine/snapRouter.ts`, `engine/session.ts`)
+Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** in **`112–192ms`** for **`$0.000003`** (one multi-question call):
+- **Surface Routing:** Classifies `content_2a`, `systems_2b`, or `hud_ui` (`99.96%` confidence on HUD requests, routing straight to Tornus's `0.94s` Safe Malleable HUD without touching the 1.69M-token code tape).
+- **Specialist Dispatch:** Automatically triggers **Brain B** (`consultSpecialist: yes`) when a prompt requires deep external SDK/corpus reference.
+- **System-1 Latency Governor:** Calibrates Savant's internal planning budget to match task scope (`quick_tweak` -> `8.5s`, `118` reasoning tokens; `single_feature` -> `44.1s`, `0` reasoning tokens; controlled exact-same spaceship A/B -> **`-86.3%` reasoning tokens** and **`-51.4%` output tokens** with `0` `tsc` errors!).
 
-| Step | Measured Tokens | Cache Hit | Wall Time | Est. Marginal Cost | Result |
+### 2. Dual-Savant Multi-Brain Scaling Past 5.36M Live Tokens (`engine/specialist.ts`)
+Why stop at a single 4M context window? Tornus pairs **Brain A** (the live codebase in its own frozen Turn-1 KV cache) with **Brain B** (`SpecialistBrain` — an independent 2nd Savant stream holding up to 3.7M tokens of external SDKs, platform docs, or domain lore with sequential `[S0001]..[S2995]` doc tags):
+- **Measured Live:** **`5,357,069` combined hot tokens** (`4,086` files: Brain A `1,694,480` tok + Brain B `3,661,618` tok), primed in parallel in `145.0s`.
+- **Both brains stay hot independently:** In our live 3-model pipeline receipt, Snap routed in `117ms`, Brain B answered from **`3.66M` tokens in `21.2s` at `99.996%` cached**, and Brain A integrated the cited brief across **`1.69M` tokens at `99.947%` cached** to emit `0`-error verified TypeScript (`crystalChime.ts`).
+
+### 3. Stratified Context & 4-Tier Declarative Layer Manifest (`tornus.json`, `engine/manifest.ts`, `engine/packer.ts`)
+Any app declares four clean malleability tiers in `tornus.json`, stamped with deterministic sequential `[L1-0001]` / `[L2-001]` index IDs for fast long-context lookup:
+- **Layer 0 — Excluded Substrate (`0` tokens):** GPU/WebGL drivers, bundler internals (`.vite`, `dist`), binary/WASM vendor libs (`three/examples/jsm/libs`, `9.3 MB`), minified bundles, lockfiles.
+- **Layer 1 — Frozen Invariants & Capability Surface (Read-Only):** Core engine/runtime SDKs (`three/src`, curated `three/examples/jsm`, `cannon-es`, `tone`, `world/src/runtime/*`, or `host.py` in Python TUI) + optional `--knowledge` docs. Patcher hard-blocks writes.
+- **Layer 2B — Systems & Mechanics (`systems` tier):** Core substrate, lighting/atmosphere pipelines, or app data stores (`environment.ts`, `lighting.ts`, `src/store.ts`, `simulation.py`). Locked in `Tier: 2A Only`, unlocked with 1 click (`Tier: 2A+2B`) with **zero KV cache bust** (`99.004%` measured cache hit right across a live `2A -> 2A+2B` flip!).
+- **Layer 2A — Content, Tuning & UI (`content` tier):** Spawned entities, gameplay modules, themes, UI controls (`world/src/modules/**`, `src/main.ts`, `renderer.py`). Always open.
+
+### 4. Ephemeral Keep-Warm Heartbeat & Immutable Turn-1 Delta Tape (`engine/session.ts`)
+- **Multi-turn KV prefix boundary (`[system, user(frozen_turn_1), assistant(ack)]`):** Turn 1 stays byte-identical forever; edits append compact tail turns (`99.6%–99.996%` measured cache hits).
+- **Ephemeral Keep-Warm Ping (`Keep-Warm: Auto`):** SubQ's KV cache stays hot for ~5 minutes of inactivity. Tornus offers an opt-in 3.5-minute read-only heartbeat (`max_tokens: 128`, **0 tape growth**, auto-pauses after 25 min user inactivity) verified live at **`6.8s` · `99.996%` cached · `$0.01695`** — 10x cheaper and 15x faster than cold re-prefill.
+- **Safe Malleable HUD (`engine/hudTheme.ts`):** Users can reshape Tornus's own HUD chrome in plain English (dock position, accent palette, progress donut scale, telemetry pills, compact mode) in **`~0.9s`** with full Undo + 1-click **Reset HUD**, while the recovery plane (`patcher.ts`, `session.ts`, Undo/Cancel) stays frozen in Layer 1 so users can never brick their own controls.
+
+### 5. Bounded Malleability & Pre-Commit Safety (`engine/patcher.ts`, `engine/adapter.ts`, `world/src/runtime/core.ts`)
+- **Three-layer pre-commit verifier:** `esbuild` syntax check (`<15ms`) + relative import validation + in-memory cached TypeScript semantic check (`tsc --noEmit`, `~410ms`, zero disk writes) OR custom `tornus.json` `verify.command` (e.g., `python3 -m py_compile`). Broken candidates never touch disk and trigger 1-turn warm-cached self-repair.
+- **Universal Live Runtime Introspection & Post-HMR Auto-Heal:** Every turn receives live runtime telemetry (DOM controls, fixed-overlay overlap/overflow warnings, 3D scene camera/lights/objects/sharedKeys, or Python `/state` telemetry). A 2.6s post-HMR watch window catches new browser errors and auto-heals once with the real stack trace.
+- **Layer-1 Runtime Safety Rails:** Scoped `scope.onUpdate()` / `scope.setInterval()` / `scope.onCleanup()` auto-disposal on hot-swap/Undo, resource quotas (`120` objects, `64` physics bodies, `8` timers), `18ms` frame-time watchdog, logarithmic depth buffer for planetary scales, zero-G EVA, and native FPS Pointer-Lock (`F` key).
+
+---
+
+## Verified Live Receipts & Pricing (`bench_receipts.json`)
+
+All costs below are computed from verified published SubQ API rates (`subq-savant-1.4`: `$0.10/1M` uncached input, `$0.01/1M` cached input, `$0.50/1M` output including reasoning tokens; `subq-snap-1.3`: `$0.04/1M` input, `$0.00` output):
+
+| Benchmark / Capability | Measured Tokens | Cache Hit | Wall Time | Verified Cost | Outcome |
 |---|---:|---:|---:|---:|---|
-| Live Knowledge Fetch (`Abraham Lincoln` / `Marie Curie`) | — | fresh fetch | `0.39s` | `$0.0000` | 8 real facts hydrated & cached |
-| Live SubQ Snap NPC Decision (`subq-snap-1.3`) | — | — | `0.14s–0.30s` | — | `99.0%–99.4%` calibrated decisions |
-| Live OpenStreetMap Place (`Hyattsville` / `Embarcadero SF`) | — | fresh fetch | `~0.9s` | `$0.0000` | `80` / `28` real footprints + `65` streets |
-| Cold Prime (Frozen Turn 1, once at boot) | `1,665,798` | `0.00%` | `57.4s` | `$0.1666` | Prefix warmed (`a8d957fad22b66a7`) |
-| **Live Mutation** (create 144-line patrolling robot + Tone.js beeps) | `1,667,460` | **`99.915%`** | `22.3s` (`9.3s` TTFT) | **`$0.0177`** | 1st-try pass · 0 grep turns |
-| **Live Mutation** (create 222-line Abraham Lincoln + Max Quip Snap debate) | `1,677,987` | **`99.754%`** | `24.8s` (`11.6s` TTFT) | **`$0.0187`** | 1st-try pass · 0 grep turns |
-| **Live Mutation** (287-line interruptible dual-NPC chat + controls) | `1,685,629` | **`99.803%`** | `20.2s` (`6.4s` TTFT) | **`$0.0186`** | 1st-try pass · 0 grep turns |
-| **Live Voice Debug** (silence auto-debate loop in `lincolnDebate.ts`) | `1,689,342` | **`99.773%`** | **`10.6s`** (`9.1s` TTFT) | **`$0.0175`** | 1st-try pass · 0 grep turns |
-| **Live Voice Debug** (diagnose & fix queued `speechSynthesis` post-HMR) | `1,690,280` | **`99.937%`** | **`16.5s`** (`12.8s` TTFT) | **`$0.0178`** | 1st-try pass · 0 grep turns |
-| **Live Mutation** (329-line speech-synced voice chat with mic) | `1,691,649` | **`99.917%`** | `30.7s` (`14.3s` TTFT) | **`$0.0192`** | 1st-try pass · 0 grep turns |
-| **Plain-English Starship** (386-line cockpit ship, FTL drive, beacon, recall) | `1,672,531` | **`99.980%`** | `254.5s` | **`$0.0246`** | 1st-try pass · 0 `tsc` errors · zero API hints |
-| **Plain-English Solar System** (430-line Earth, Sun `PointLight`, 8 planets, rings, warp) | `1,677,214` | **`99.716%`** | `212.3s` | **`$0.0239`** | 1st-try pass · 0 `tsc` errors · zero API hints |
-| **Instant Undo & Git Checkpoint** | — | preserves prefix | `< 0.01s` | `$0.0000` | Disk restored / committed locally |
+| **SubQ Snap System-1 Router** (`6/6` routing suite) | `70–106` | — | **`0.11s–0.19s`** | **`$0.000003`** | `6/6` exact (`87%–100%` conf) |
+| **Safe Malleable HUD** (top dock, amber, 1.35x donut, hide cost) | — | — | **`0.94s`** | **`$0.00016`** | Live SSE apply + Undo verified |
+| **Ephemeral Keep-Warm Ping** (Mode 1 `1.69M` tok) | `1,694,385` | **`99.996%`** | **`6.8s`** | **`$0.01695`** | `0` tape growth · TTL refreshed |
+| **Snap Fast-Path Quick Tweak** (Mode 1 `1.69M` tok) | `1,694,739` | **`99.976%`** | **`8.5s`** | **`$0.01713`** | `118` reasoning tok · 1st-try pass |
+| **Snap Latency Governor — Companion Robot** (`1.70M` tok) | `1,704,985` | **`99.616%`** | **`44.1s`** (`10.7s` TTFT) | **`$0.01885`** | **`0` reasoning tok** · 0 `tsc` err |
+| **Controlled Spaceship A/B (No Governor -> Snap Governor)** | `1,698,508` | **`99.837%`** | `179.6s` -> **`150.9s`** | `$0.0249` -> **`$0.0211`** | **`-86.3%` reasoning** (`11,175 -> 1,528`) |
+| **Autonomous True-Scale Solar System** (zero `camera.far` hints) | `1,700,228` | **`99.706%`** | `375.9s` | **`$0.03331`** | Self-adjusted `camera.far` · 0 `tsc` err |
+| **Dual-Savant >5.3M Proof** (`Brain A` + `Brain B`, `4,086` files) | **`5,357,069`** | **`99.996%` / `99.947%`** | **Brain B `21.2s`** (`117ms` Snap) | `$0.037` + `$0.021` | **+1.36M past 4M cap** · 0 `tsc` err |
+| **Mode 2 `wrap --knowledge`** (`2A` -> live `2A+2B` tier flip) | `317,307` (`375` files) | **`99.87%` -> `99.00%`** | **`28.0s` / `28.1s`** | **`$0.0048` / `$0.0050`** | Zero cache bust across tier switch |
+| **Mode 3 Non-Browser Python 3.14 TUI** (`HttpHostAdapter`) | — | warm | **`18.7s` / `40.3s`** | **`$0.0009` / `$0.0013`** | `py_compile` + live `importlib.reload` (state kept!) |
+| **Lincoln + Max Quip Snap Debate** (Mode 1 `1.68M` tok) | `1,677,987` | **`99.754%`** | **`24.8s`** (`11.6s` TTFT) | **`$0.01870`** | Live Wikipedia + Snap + 3D speech bubbles |
 
-### Isolated Automated Playtest Suite (`npm run playtest` -> `playtest_receipts.json`)
-
-| Suite & Turn | Cache Hit | Wall Time (TTFT) | Est. Cost | First-Try Pass | Notes |
-|---|---:|---:|---:|---|---|
-| **Mode 1 (`1.67M` tok) · Turn 1** (Pines + `Sky.js` golden-hour sunset) | **`99.987%`** | `66.4s` (`47.5s`) | `$0.0190` | Yes | Multi-file (`pineTrees.ts` + `lighting.ts`) |
-| **Mode 1 (`1.67M` tok) · Turn 2** (Lincoln + Marie Curie Snap debate) | **`99.869%`** | `32.1s` (`14.8s`) | `$0.0178` | Yes | Live `fetchKnowledge` + `snapDecide` + `scope.setInterval` |
-| **Mode 1 (`1.67M` tok) · Turn 3** (FPS crosshair physics orb launcher) | **`99.881%`** | `33.5s` (`14.9s`) | `$0.0178` | Yes | `runtime.getAimRay()` + Cannon-es + Tone.js |
-| **Mode 1 (`1.67M` tok) · Turn 4** (Cross-module Snap reaction to orbs) | **`99.888%`** | `54.7s` (`28.3s`) | `$0.0183` | Yes | **`npx tsc --noEmit`: 0 errors after all 4 stacked turns** |
-| **Mode 2 (`wrap --knowledge`) · Turn 1** (Dark/Light toggle + search) | **`99.716%`** | `109.8s` (`80.1s`) | `$0.0049` | Yes | 84 preloaded Tone.js files in Layer 1 + 4-file Kanban app |
-| **Mode 2 (`wrap --knowledge`) · Turn 2** (Priority filters + audio chime) | **`95.690%`** | `50.3s` (`15.2s`) | `$0.0032` | Yes | Clean Undo restored all files byte-for-byte |
-
-*Why a 1M dense model or RAG coding loop can't match this:* `1,665,798` tokens exceeds every 1M dense model's hard input ceiling (`HTTP 400`), and a small-context agent must burn 10–25 sequential grep/read/fix turns (2–6 minutes) to inspect Three.js internals, shader uniforms, physics bindings, and runtime contracts before touching code.
+*Why a 1M dense model or RAG coding loop can't match this:* `1.69M` tokens already exceeds every 1M dense model's hard input ceiling (`HTTP 400`), and Dual-Savant scales live cached working memory to **`5.36M` tokens** (`99.95%–99.996%` cached) with zero grep/search loops.
 
 ---
 
@@ -139,27 +136,36 @@ cp .env.example .env.local
 # Edit .env.local and set SUBQ_API_KEY=<your key from console.subq.ai>
 ```
 
-### Run Mode 1 — Live 3D Malleable World
+### Mode 1 — Live 3D Malleable World (`1.69M` tokens)
 ```bash
 npm run world
 # Opens http://localhost:5173
-# Click "Prime" once (or speak/type straight into the bottom dock)
+# Click "Prime" once (or enable Keep-Warm: Auto in Layers) and speak or type into the dock!
 ```
 
-### Run Mode 2 — Wrap Any Existing Vite App
+### Mode 2 — Wrap Any Existing Vite App (`--knowledge` / `--specialist`)
 ```bash
-npm run wrap -- examples/demo-app
-# Opens http://localhost:5174 with the floating Tornus Voice & Radial-Donut HUD
+npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
+# Opens http://localhost:5174 with the Shadow-DOM Voice & Radial-Donut HUD
 ```
 
-### Inspect Context Layers, Automated Playtesting & Tests
+### Mode 3 — Connect to Any Non-Browser App (Python TUI Example)
+```bash
+# Terminal 1:
+python3 examples/python-tui/host.py
+# Terminal 2:
+npm run connect -- examples/python-tui
+```
+
+### Inspect Layers, Run Tests & Benchmarks
 ```bash
 npm run inspect
 npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
-npm test
-npm run typecheck
+npm run inspect -- examples/python-tui
+npm test            # 14 unit tests covering packer, manifest, patcher, tsc gate, Snap, Specialist, HUD, HttpHostAdapter
+npm run typecheck   # 0 TypeScript errors
 npm run bench -- --live
-npm run playtest        # Runs isolated sandbox stress-test across Mode 1 + Mode 2
+npm run playtest
 ```
 
 ---

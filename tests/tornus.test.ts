@@ -275,21 +275,21 @@ test("TornusSession initializes immutable Turn-1 prefix structure cleanly", () =
 });
 
 test("GeoPipeline tangent-plane projection maps +East to +X and +North to -Z accurately", () => {
-  const origin = projectLatLonToMeters(38.9559, -76.9455, 38.9559, -76.9455);
+  const origin = projectLatLonToMeters(37.7955, -122.3937, 37.7955, -122.3937);
   assert.deepEqual(origin, { x: 0, z: 0 });
 
-  const north = projectLatLonToMeters(38.9569, -76.9455, 38.9559, -76.9455);
+  const north = projectLatLonToMeters(37.7965, -122.3937, 37.7955, -122.3937);
   assert.equal(north.x, 0);
   assert.ok(north.z < -100 && north.z > -120, `0.001 deg north should be ~-110.5m Z, got ${north.z}`);
 
-  const east = projectLatLonToMeters(38.9559, -76.9445, 38.9559, -76.9455);
+  const east = projectLatLonToMeters(37.7955, -122.3927, 37.7955, -122.3937);
   assert.equal(east.z, 0);
-  assert.ok(east.x > 80 && east.x < 95, `0.001 deg east at 39N should be ~86.5m X, got ${east.x}`);
+  assert.ok(east.x > 80 && east.x < 96, `0.001 deg east at 37.8N should be ~88.0m X, got ${east.x}`);
 
-  const cands = buildGeocodeCandidates("Baltimore Avenue and Jefferson Street, Hyattsville, Maryland");
-  assert.ok(cands.includes("Jefferson Street, Hyattsville, Maryland"), "Must decompose cross-street intersections");
-  assert.ok(cands.includes("Baltimore Avenue, Hyattsville, Maryland"), "Must include primary avenue fallback");
-  assert.ok(cands.includes("Hyattsville, Maryland"), "Must include city fallback");
+  const cands = buildGeocodeCandidates("Market Street and Embarcadero, San Francisco, California");
+  assert.ok(cands.includes("Embarcadero, San Francisco, California"), "Must decompose cross-street intersections");
+  assert.ok(cands.includes("Market Street, San Francisco, California"), "Must include primary street fallback");
+  assert.ok(cands.includes("San Francisco, California"), "Must include city fallback");
 });
 
 test("Injected HUD script compiles cleanly in both world and wrap modes with universal introspection + post-HMR auto-heal", async () => {
