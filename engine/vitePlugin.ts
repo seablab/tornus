@@ -4,12 +4,15 @@ import { createHostAdapter } from "./adapter";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
 import { buildHudScript } from "./hudInject";
+import { HudThemeStore } from "./hudTheme";
 import { KnowledgePipeline } from "./knowledgePipeline";
 import type { MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
 import { TornusSession } from "./session";
 import { SnapClient } from "./snapClient";
+import { SnapRouter } from "./snapRouter";
+import { SpecialistBrain } from "./specialist";
 
 export interface TornusPluginOptions {
   mode: "world" | "wrap";
@@ -17,6 +20,7 @@ export interface TornusPluginOptions {
   targetDir?: string;
   targetMaxTokens?: number;
   knowledgePaths?: string[];
+  specialistPaths?: string[];
   initialTier?: MalleabilityTier;
 }
 
@@ -66,21 +70,30 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   }
 
   const adapter = createHostAdapter(packed.manifest);
-  const session = new TornusSession(cfg, packed, adapter);
+  const snapClient = new SnapClient(cfg);
+  const snapRouter = new SnapRouter(snapClient);
+  const hudTheme = new HudThemeStore(packed.rootDir, cfg);
+  const specialist =
+    options.specialistPaths && options.specialistPaths.length > 0
+      ? new SpecialistBrain(cfg, options.specialistPaths)
+      : null;
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter, specialist, hudTheme });
   if (options.initialTier) {
     session.setTier(options.initialTier);
   }
-  const snapClient = new SnapClient(cfg);
   const dialogueClient = new SavantClient(cfg);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
 
+  const specTag = specialist
+    ? ` | BrainB=${specialist.getStatus().label} (~${(specialist.getStatus().estTokens / 1_000_000).toFixed(2)}M tok)`
+    : "";
   console.log(
     `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Manifest=${packed.manifest?.name ?? "auto"} | Tier=${session.getTier()} | Adapter=${adapter.kind} | Packed ${packed.totalFiles} files (${(
       packed.totalBytes /
       1024 /
       1024
-    ).toFixed(2)} MB, ~${(packed.estTokens / 1_000_000).toFixed(2)}M tokens) | Prefix=${packed.prefixHash}\n`
+    ).toFixed(2)} MB, ~${(packed.estTokens / 1_000_000).toFixed(2)}M tokens)${specTag} | Prefix=${packed.prefixHash}\n`
   );
 
   return {
@@ -123,6 +136,73 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
             const nextTier: MalleabilityTier = body?.tier === "content" ? "content" : "systems";
             const status = session.setTier(nextTier);
             sendJson(res, 200, { activeTier: nextTier, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Opt-in automatic cache keepalive or manual 1-token warm ping
+        if (pathname === "/api/tornus/keepwarm" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            if (typeof body?.auto === "boolean") {
+              const status = session.setAutoKeepWarm(body.auto);
+              sendJson(res, 200, { autoKeepWarm: body.auto, status });
+              return;
+            }
+            const ping = await session.keepWarmPing();
+            sendJson(res, 200, { ...ping, status: session.getStatus() });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Safe Malleable HUD presentation endpoints (never touches frozen recovery plane)
+        if (pathname === "/api/tornus/hud-theme" && req.method === "GET") {
+          sendJson(res, 200, { theme: hudTheme.get() });
+          return;
+        }
+        if (pathname === "/api/tornus/hud-theme" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const theme = hudTheme.applyPatch(body?.patch ?? body ?? {});
+            sendJson(res, 200, { theme, status: session.getStatus() });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/hud-theme/reset" && req.method === "POST") {
+          const theme = hudTheme.reset();
+          sendJson(res, 200, { theme, status: session.getStatus() });
+          return;
+        }
+
+        // Dual-Savant Brain B Specialist endpoints (up to 8M effective hot context across Brain A + Brain B!)
+        if (pathname === "/api/tornus/specialist/prime" && req.method === "POST") {
+          if (!specialist) {
+            sendJson(res, 404, { error: "No Brain-B Specialist corpus attached. Launch with --specialist <path>." });
+            return;
+          }
+          try {
+            const st = await specialist.prime();
+            sendJson(res, 200, { specialist: st, status: session.getStatus() });
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/specialist/consult" && req.method === "POST") {
+          if (!specialist) {
+            sendJson(res, 404, { error: "No Brain-B Specialist corpus attached. Launch with --specialist <path>." });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const resConsult = await specialist.consult(String(body?.question ?? ""));
+            sendJson(res, 200, { ...resConsult, status: session.getStatus() });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

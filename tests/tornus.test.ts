@@ -6,13 +6,16 @@ import path from "node:path";
 import test from "node:test";
 import * as esbuild from "esbuild";
 import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
-import { loadTornusConfig } from "../engine/config";
+import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
 import { buildHudScript } from "../engine/hudInject";
+import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
+import { heuristicRoute } from "../engine/snapRouter";
+import { SpecialistBrain } from "../engine/specialist";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -467,4 +470,78 @@ test("Runtime-agnostic HttpHostAdapter pulls live state, signals reload, and enf
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("Verified SubQ Savant + Snap rate math, sequential L1/L2 context IDs, and Python TUI non-browser packing", () => {
+  // Verified published SubQ rates: Savant $0.10/M uncached, $0.01/M cached, $0.50/M output; Snap $0.04/M input, $0 output
+  const cold1M = estimateSavantUsd({ promptTokens: 1_000_000, cachedTokens: 0, completionTokens: 0 });
+  const warm1M = estimateSavantUsd({ promptTokens: 1_000_000, cachedTokens: 1_000_000, completionTokens: 2_000 });
+  assert.ok(Math.abs(cold1M - 0.1) < 1e-9);
+  assert.ok(Math.abs(warm1M - 0.011) < 1e-9);
+  assert.ok(Math.abs(estimateSnapUsd(1_000_000) - 0.04) < 1e-9);
+
+  // Sequential IDs ([L1-0001], [L2-001]) present in packed context
+  const worldCtx = packWorldContext(repoRoot, 1_850_000);
+  assert.match(worldCtx.text, /\[L1-0001\]/, "Layer 1 files must carry sequential [L1-####] tags");
+  assert.match(worldCtx.text, /\[L2-001\]/, "Layer 2 files must carry sequential [L2-###] tags");
+
+  // Non-browser Python TUI app packs all 4 files cleanly into Layer 1 / 2B / 2A
+  const pyCtx = packWrappedAppContext(path.join(repoRoot, "examples/python-tui"));
+  assert.equal(pyCtx.manifest?.name, "tornus-python-tui");
+  assert.equal(pyCtx.manifest?.adapter?.type, "http");
+  assert.equal(pyCtx.layers.layer1_capability.files, 2, "host.py + tornus.json must be frozen in Layer 1");
+  assert.equal(pyCtx.layers.layer2b_systems.files, 1, "simulation.py must be in Layer 2B Systems");
+  assert.equal(pyCtx.layers.layer2a_content.files, 1, "renderer.py must be in Layer 2A Content");
+});
+
+test("Safe Malleable HUD Theme sanitizer blocks CSS/script injection and supports Undo + Reset", () => {
+  const sanitized = sanitizeHudTheme({
+    dockPosition: "top",
+    accentColor: "javascript:alert(1)",
+    donutScale: 99,
+    showCostPill: false,
+    customCss: "<style>body{}</style>@import url('http://evil.com'); .pill { border-radius: 4px; }",
+  });
+  assert.equal(sanitized.dockPosition, "top");
+  assert.equal(sanitized.accentColor, DEFAULT_HUD_THEME.accentColor, "Invalid color must fall back safely");
+  assert.equal(sanitized.donutScale, 1.75, "Scale must be clamped to safe ceiling");
+  assert.equal(sanitized.showCostPill, false);
+  assert.doesNotMatch(sanitized.customCss, /@import|<style|url\(/i, "Unsafe CSS directives must be stripped");
+  assert.match(sanitized.customCss, /\.pill \{ border-radius: 4px; \}/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-hud-store-"));
+  try {
+    const store = new HudThemeStore(tmpDir, loadTornusConfig(repoRoot));
+    assert.equal(store.get().dockPosition, "bottom");
+    store.applyPatch({ dockPosition: "top", showCostPill: false });
+    assert.equal(store.get().dockPosition, "top");
+    assert.equal(store.get().showCostPill, false);
+    const undone = store.undo();
+    assert.equal(undone?.dockPosition, "bottom");
+    assert.equal(undone?.showCostPill, true);
+    store.applyPatch({ compact: true });
+    assert.equal(store.reset().compact, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Dual-Savant SpecialistBrain packs external corpus with sequential [S####] tags and Snap heuristic router classifies surfaces", () => {
+  const cfg = loadTornusConfig(repoRoot);
+  const spec = new SpecialistBrain(cfg, [path.join(repoRoot, "examples/python-tui")], { label: "Python TUI Corpus" });
+  const st = spec.getStatus();
+  assert.equal(st.enabled, true);
+  assert.equal(st.label, "Python TUI Corpus");
+  assert.equal(st.totalFiles, 4);
+  assert.ok(st.estTokens > 1500);
+
+  // Failing control: missing specialist path must throw
+  assert.throws(
+    () => new SpecialistBrain(cfg, [path.join(repoRoot, "does-not-exist-corpus")]),
+    /Specialist corpus path not found/i
+  );
+
+  // Snap fallback router sanity checks
+  assert.equal(heuristicRoute({ instruction: "Move the Tornus prompt bar to the top and hide the cost pill", hasSpecialist: false }).surface, "hud_ui");
+  assert.equal(heuristicRoute({ instruction: "Change color to green", hasSpecialist: false }).scope, "quick_tweak");
 });

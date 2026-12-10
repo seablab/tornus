@@ -368,8 +368,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .send-btn:hover:not(:disabled) { filter: brightness(1.12); }
       .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     </style>
+    <style id="hud-theme-override"></style>
 
-    <div class="telemetry-bar interactive">
+    <div id="telemetry-bar" class="telemetry-bar interactive">
       <div id="status-dot" class="brand-dot" title="Cache status"></div>
       <span id="tokens-pill" class="pill">Loading context...</span>
       <span id="cache-pill" class="pill amber">Cold</span>
@@ -386,6 +387,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <div>
         <h3>Stratified Context Architecture</h3>
         <div id="layers-content" class="layer-card"></div>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+          <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
+          <button id="reset-hud-btn" class="btn-sm" title="Reset malleable Tornus HUD theme back to defaults">Reset HUD</button>
+        </div>
       </div>
       <div>
         <h3>Live Append-Only Mutation Tape</h3>
@@ -410,8 +415,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <div class="progress-body">
         <div class="progress-title">
           <span id="progress-phase">Working...</span>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span id="progress-eta" class="pill">~26s</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span id="snap-route-pill" class="pill" style="display:none;color:#c4b5fd;background:rgba(139,92,246,0.2);border:1px solid rgba(167,139,250,0.4);"></span>
+            <span id="progress-eta" class="pill">~30s</span>
             <button id="cancel-btn" class="btn-sm" title="Cancel active request">Cancel</button>
             <button id="close-progress-btn" class="btn-sm" style="display:none;" title="Dismiss message">Close</button>
           </div>
@@ -420,7 +426,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       </div>
     </div>
 
-    <div class="dock interactive">
+    <div id="dock" class="dock interactive">
       <div id="chips" class="chips"></div>
       <div class="input-row">
         <button id="mic-btn" class="mic-btn" title="Hold or click to speak live mutation (Web Speech API)">
@@ -438,6 +444,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   \`;
 
   const $ = (id) => shadow.getElementById(id);
+  const hudThemeStyle = $("hud-theme-override");
+  const telemetryBar = $("telemetry-bar");
+  const dockEl = $("dock");
   const statusDot = $("status-dot");
   const tokensPill = $("tokens-pill");
   const cachePill = $("cache-pill");
@@ -448,6 +457,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
+  const keepWarmBtn = $("keepwarm-btn");
+  const resetHudBtn = $("reset-hud-btn");
   const drawer = $("drawer");
   const layersContent = $("layers-content");
   const historyContent = $("history-content");
@@ -455,6 +466,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const donutFg = $("donut-fg");
   const donutCenter = $("donut-center");
   const progressPhase = $("progress-phase");
+  const snapRoutePill = $("snap-route-pill");
   const progressEta = $("progress-eta");
   const cancelBtn = $("cancel-btn");
   const closeProgressBtn = $("close-progress-btn");
@@ -593,17 +605,60 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   }
 
+  function applyHudTheme(theme) {
+    if (!theme) return;
+    tokensPill.style.display = theme.showTokensPill === false ? "none" : "";
+    cachePill.style.display = theme.showCachePill === false ? "none" : "";
+    costPill.style.display = theme.showCostPill === false ? "none" : "";
+    tierBtn.style.display = theme.showTierButton === false ? "none" : "";
+    chipsEl.style.display = theme.showQuickChips === false ? "none" : "";
+
+    const dockPosCss =
+      theme.dockPosition === "top"
+        ? ".dock { bottom: auto; top: 70px; } .progress-card { bottom: auto; top: 158px; }"
+        : ".dock { top: auto; bottom: 18px; } .progress-card { top: auto; bottom: 132px; }";
+    const barPosCss =
+      theme.barPosition === "top-left"
+        ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; }"
+        : theme.barPosition === "bottom-right"
+          ? ".telemetry-bar { top: auto; bottom: 16px; right: 16px; left: auto; }"
+          : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; }";
+    const scale = Math.min(1.75, Math.max(0.7, Number(theme.donutScale || 1)));
+    const compactCss = theme.compact
+      ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: min(560px, calc(100vw - 32px)); }"
+      : "";
+    const accent = theme.accentColor || "#63b3ed";
+    const bg = theme.panelBg || "rgba(11, 15, 23, 0.82)";
+    const text = theme.textColor || "#f0f4f8";
+
+    hudThemeStyle.textContent = [
+      ":host { color: " + text + "; }",
+      ".telemetry-bar, .drawer, .progress-card, .input-row { background: " + bg + "; }",
+      ".send-btn { background: " + accent + "; }",
+      ".donut-fg { stroke: " + accent + "; }",
+      ".donut-wrap { transform: scale(" + scale + "); transform-origin: center; }",
+      dockPosCss,
+      barPosCss,
+      compactCss,
+      theme.customCss || "",
+    ].join("\\n");
+  }
+
   function renderStatus(st) {
     if (!st) return;
     lastStatusSnapshot = st;
-    const tok = st.lastMeasuredPromptTokens || st.estContextTokens || 0;
-    tokensPill.textContent = (tok / 1_000_000).toFixed(2) + "M tok · " + st.totalFiles + " files";
+    if (st.hudTheme) applyHudTheme(st.hudTheme);
+    const tok = st.combinedContextTokens || st.lastMeasuredPromptTokens || st.estContextTokens || 0;
+    const specBadge = st.specialist ? " (2 brains)" : "";
+    tokensPill.textContent = (tok / 1_000_000).toFixed(2) + "M tok" + specBadge + " · " + st.totalFiles + " files";
     updateCacheBadge(st);
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
     currentTier = st.activeTier === "content" ? "content" : "systems";
     tierBtn.textContent = currentTier === "content" ? "Tier: 2A Only" : "Tier: 2A+2B";
     tierBtn.style.borderColor = currentTier === "content" ? "rgba(246, 173, 85, 0.55)" : "rgba(99, 179, 237, 0.45)";
     tierBtn.style.color = currentTier === "content" ? "#fbd38d" : "#bfe3ff";
+    keepWarmBtn.textContent = st.autoKeepWarm ? "Keep-Warm: Auto" : "Keep-Warm: Off";
+    keepWarmBtn.style.borderColor = st.autoKeepWarm ? "rgba(72, 187, 120, 0.55)" : "";
     saveBtn.disabled = busy || !st.unsavedMutations;
     saveBtn.textContent = st.unsavedMutations ? "Save (" + st.unsavedMutations + ")" : "Save";
     undoBtn.disabled = busy || !st.totalMutations;
@@ -612,14 +667,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const l2b = st.layers?.layer2b_systems;
     const l2a = st.layers?.layer2a_content;
     const ex = st.excludedStats;
+    const spec = st.specialist;
+    const specRow = spec
+      ? \`<div class="layer-row"><span class="muted">Brain B Specialist (\${escapeHtml(spec.label)})</span><span class="mono">\${(((spec.lastMeasuredPromptTokens || spec.estTokens) / 1e6)).toFixed(2)}M tok · \${spec.primed ? spec.lastCachePct.toFixed(1) + "% cache" : "cold"}</span></div>\`
+      : "";
     layersContent.innerHTML = \`
       <div class="layer-row"><span class="muted">Layer 0 (Excluded substrate)</span><span class="mono">0 tok (\${ex?.filesSkipped ?? 0} skipped)</span></div>
       <div class="layer-row"><span class="muted">Layer 1 (Frozen engine/invariants)</span><span class="mono">\${((l1?.estTokens ?? 0)/1e6).toFixed(2)}M tok (\${l1?.files ?? 0} files)</span></div>
       <div class="layer-row"><span class="muted">Layer 2B (Systems · \${currentTier === "systems" ? "UNLOCKED" : "LOCKED"})</span><span class="mono">\${((l2b?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2b?.files ?? 0} files)</span></div>
       <div class="layer-row"><span class="muted">Layer 2A (Content & UI · OPEN)</span><span class="mono">\${((l2a?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2a?.files ?? 0} files)</span></div>
+      \${specRow}
       <div class="layer-row"><span class="muted">Manifest / Adapter</span><span class="mono">\${escapeHtml(st.manifestName || "auto")} · \${escapeHtml(st.adapterKind || "vite")}</span></div>
       <div class="layer-row"><span class="muted">Turn-1 Prefix Hash</span><span class="mono">\${st.prefixHash}</span></div>
-      <div class="layer-row"><span class="muted">Model / Snap</span><span class="mono">\${st.model} + \${st.snapModel}</span></div>
+      <div class="layer-row"><span class="muted">System-2 + System-1</span><span class="mono">\${st.model} + \${st.snapModel} (\${st.snapTotalCalls || 0} routes)</span></div>
+      <div class="layer-row"><span class="muted">Verified SubQ Rates</span><span class="mono">Savant $0.10/$0.01/$0.50 · Snap $0.04/$0 /M</span></div>
       <div class="layer-row"><span class="muted">Avg Warm Mutation</span><span class="mono">\${st.avgWarmMs ? (st.avgWarmMs/1000).toFixed(1) + "s" : "—"} · 0 grep turns</span></div>
       <div class="layer-row"><span class="muted">Layer-1 Safety Rails</span><span class="mono">18ms watchdog · 120 obj · 64 bodies · 8 timers</span></div>
     \`;
@@ -639,6 +700,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               <span>\${h.usage.cachePct.toFixed(2)}% cache</span>
               <span>$\${h.usage.estimatedUsd.toFixed(4)}</span>
               <span>\${h.filesChanged.length} file(s)</span>
+              \${h.snapRoute ? '<span style="color:#c4b5fd;">SNAP ' + h.snapRoute.latencyMs + 'ms: ' + escapeHtml(h.snapRoute.scope) + '</span>' : ''}
+              \${h.specialistConsulted ? '<span style="color:#7dd3fc;">Brain B ' + h.specialistConsulted.cachePct.toFixed(0) + '%</span>' : ''}
               \${h.selfRepaired ? '<span style="color:#fbd38d;">pre-commit repaired</span>' : ''}
               \${h.autoHealed ? '<span style="color:#9ae6b4;">runtime auto-healed</span>' : ''}
             </div>
@@ -670,6 +733,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     saveBtn.disabled = true;
     undoBtn.disabled = true;
     startDonut(progressEstMs, defaultPhase);
+    snapRoutePill.style.display = "none";
 
     let reasoningBuf = "";
     activeAbortController = new AbortController();
@@ -705,7 +769,16 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           } catch {
             continue;
           }
-          if (evt.type === "phase") {
+          if (evt.type === "snap_route" && evt.route) {
+            const rt = evt.route;
+            const showSnap = !lastStatusSnapshot?.hudTheme || lastStatusSnapshot.hudTheme.showSnapRoutePill !== false;
+            if (showSnap) {
+              snapRoutePill.textContent = "SNAP " + rt.latencyMs + "ms · " + rt.scope + " (" + Math.round((rt.scopeConfidence || 0) * 100) + "%)";
+              snapRoutePill.style.display = "";
+            }
+          } else if (evt.type === "hud_theme" && evt.theme) {
+            applyHudTheme(evt.theme);
+          } else if (evt.type === "phase") {
             donutFg.classList.remove("warn");
             progressPhase.textContent = evt.message || evt.phase;
             if (evt.estimatedMs) {
@@ -981,6 +1054,29 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     } else if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+  });
+
+  keepWarmBtn.addEventListener("click", async () => {
+    const nextAuto = !(lastStatusSnapshot && lastStatusSnapshot.autoKeepWarm);
+    try {
+      const r = await fetch("/api/tornus/keepwarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto: nextAuto }),
+      });
+      if (r.ok) renderStatus((await r.json()).status);
+    } catch {}
+  });
+
+  resetHudBtn.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/tornus/hud-theme/reset", { method: "POST" });
+      if (r.ok) {
+        const data = await r.json();
+        if (data.theme) applyHudTheme(data.theme);
+        if (data.status) renderStatus(data.status);
+      }
+    } catch {}
   });
 
   tierBtn.addEventListener("click", async () => {

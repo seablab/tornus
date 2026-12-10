@@ -65,9 +65,30 @@ const TEXT_EXTENSIONS = new Set([
   ".frag",
   ".wgsl",
   ".md",
+  ".txt",
   ".toml",
   ".yaml",
   ".yml",
+  ".py",
+  ".rs",
+  ".go",
+  ".lua",
+  ".gd",
+  ".cs",
+  ".swift",
+  ".kt",
+  ".java",
+  ".c",
+  ".cc",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".rb",
+  ".sh",
+  ".sql",
+  ".xml",
+  ".ini",
+  ".cfg",
 ]);
 
 const ALWAYS_SKIP_DIRS = new Set([
@@ -189,6 +210,16 @@ function buildFileEntry(
   };
 }
 
+function extractCompactExports(content: string): string {
+  const names: string[] = [];
+  const re = /\bexport\s+(?:async\s+)?(?:function|class|const|interface|type)\s+([A-Za-z0-9_]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null && names.length < 8) {
+    names.push(m[1]);
+  }
+  return names.length > 0 ? ` exports=[${names.join(",")}]` : "";
+}
+
 function formatManifestAndBlocks(
   mode: "world" | "wrap",
   malleablePrefix: string,
@@ -199,32 +230,39 @@ function formatManifestAndBlocks(
 
   // CRITICAL PREFIX-CACHE INVARIANT:
   // Layer 1 (frozen engine & capability surface) MUST come first with ZERO Layer-2 counts or filenames above it!
-  // That way, adding/editing Layer-2 app files and restarting Tornus keeps 99%+ of Turn 1 byte-identical from byte 0,
-  // preserving SubQ Savant's partial-prefix KV cache across restarts.
+  // Sequential IDs ([L1-0001]..[L1-N] and [L2-001]..[L2-M]) follow Andrew's subq-benchmarks Seq: 1..N finding
+  // that sequential indexing sharpens Savant's sparse attention and reduces reasoning overhead across 1M+ tokens
+  // while keeping Layer 1 100% byte-identical from byte 0 whenever Layer 2 grows!
+  const l1Tag = (idx: number) => `L1-${String(idx + 1).padStart(4, "0")}`;
+  const l2Tag = (idx: number) => `L2-${String(idx + 1).padStart(3, "0")}`;
+
   const l1Header = [
     `# TORNUS FROZEN TURN-1 CONTEXT SNAPSHOT (${mode.toUpperCase()} MODE)`,
     `# Architecture: Stratified Context (Layer 0 opaque substrate excluded; Layer 1 frozen capability surface; Layer 2 malleable application surface)`,
     `# Editable target prefix: ${malleablePrefix}`,
     ``,
     `## FILE INDEX (LAYER 1 — FROZEN ENGINE & CAPABILITY SURFACE: ${l1.length} files)`,
-    ...l1.map((i) => `- ${i.meta.relPath} [${i.meta.group}]`),
+    ...l1.map((i, idx) => {
+      const exp = i.meta.group === "tornus-runtime-sdk" ? extractCompactExports(i.content) : "";
+      return `- [${l1Tag(idx)}] ${i.meta.relPath} [${i.meta.group}]${exp}`;
+    }),
     ``,
   ].join("\n");
 
   const l1Blocks = l1.map(
-    (item) =>
-      `=== FILE: ${item.meta.relPath} [layer=${item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
+    (item, idx) =>
+      `=== FILE [${l1Tag(idx)}]: ${item.meta.relPath} [layer=${item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE [${l1Tag(idx)}]: ${item.meta.relPath} ===`
   );
 
   const l2Header = [
     `## FILE INDEX (LAYER 2 — MALLEABLE APPLICATION SURFACE: ${l2.length} files)`,
-    ...l2.map((i) => `- ${i.meta.relPath} [${i.meta.sublayer ?? "layer2a_content"}] (${i.meta.bytes} bytes)`),
+    ...l2.map((i, idx) => `- [${l2Tag(idx)}] ${i.meta.relPath} [${i.meta.sublayer ?? "layer2a_content"}] (${i.meta.bytes} bytes)${extractCompactExports(i.content)}`),
     ``,
   ].join("\n");
 
   const l2Blocks = l2.map(
-    (item) =>
-      `=== FILE: ${item.meta.relPath} [layer=${item.meta.sublayer ?? item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE: ${item.meta.relPath} ===`
+    (item, idx) =>
+      `=== FILE [${l2Tag(idx)}]: ${item.meta.relPath} [layer=${item.meta.sublayer ?? item.meta.layer} group=${item.meta.group}] ===\n${item.content}\n=== END FILE [${l2Tag(idx)}]: ${item.meta.relPath} ===`
   );
 
   return [l1Header, ...l1Blocks, l2Header, ...l2Blocks].join("\n\n");

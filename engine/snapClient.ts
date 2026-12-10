@@ -1,13 +1,29 @@
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import type { TornusConfig } from "./config";
+import { estimateSnapUsd, type TornusConfig } from "./config";
 
 export interface SnapChoiceResponse {
   choice: string;
   probabilities: Record<string, number>;
   confidence: number;
   latencyMs: number;
+  inputTokens?: number;
+  estimatedUsd?: number;
+  model: string;
+  fallback: boolean;
+}
+
+export interface SnapQuestionSpec {
+  instructions: string;
+  criteria: Record<string, string>;
+}
+
+export interface SnapMultiChoiceResponse {
+  answers: Record<string, { choice: string; confidence: number; probabilities: Record<string, number> }>;
+  latencyMs: number;
+  inputTokens: number;
+  estimatedUsd: number;
   model: string;
   fallback: boolean;
 }
@@ -85,11 +101,15 @@ export class SnapClient {
         probabilities[k] = Number(Number(v).toFixed(4));
       }
       const confidence = Number((probabilities[ans.choice] ?? 1).toFixed(4));
+      const inputTokens = Number(reply?.usage?.prompt_tokens ?? Math.ceil(state.length / 4)) || 0;
+      const estimatedUsd = Number(estimateSnapUsd(inputTokens).toFixed(6));
       return {
         choice: ans.choice,
         probabilities,
         confidence,
         latencyMs,
+        inputTokens,
+        estimatedUsd,
         model: String(reply?.model ?? this.cfg.snapModel),
         fallback: false,
       };
@@ -98,7 +118,80 @@ export class SnapClient {
     }
   }
 
-  private postJson(endpointPath: string, body: unknown, timeoutMs: number): Promise<any> {
+  /**
+   * Run multiple calibrated classification questions in ONE ~150ms SubQ Snap (/v1/systemone) call.
+   * Powers Tornus's System-1 Router in front of Savant's 4M-token System-2 architect.
+   */
+  async classifyMulti(params: {
+    state: string;
+    questions: Record<string, SnapQuestionSpec>;
+    runName?: string;
+    timeoutMs?: number;
+  }): Promise<SnapMultiChoiceResponse> {
+    const fallbackAnswers = (): SnapMultiChoiceResponse => {
+      const answers: SnapMultiChoiceResponse["answers"] = {};
+      for (const [qKey, spec] of Object.entries(params.questions)) {
+        const keys = Object.keys(spec.criteria);
+        const first = keys[0] ?? "default";
+        const probs: Record<string, number> = {};
+        for (const k of keys) probs[k] = k === first ? 0.6 : Number((0.4 / Math.max(1, keys.length - 1)).toFixed(3));
+        answers[qKey] = { choice: first, confidence: 0.6, probabilities: probs };
+      }
+      return { answers, latencyMs: 1, inputTokens: 0, estimatedUsd: 0, model: "local-fallback", fallback: true };
+    };
+
+    if (!this.cfg.apiKey) return fallbackAnswers();
+
+    const formattedQuestions: Record<string, unknown> = {};
+    for (const [qKey, spec] of Object.entries(params.questions)) {
+      formattedQuestions[qKey] = {
+        type: "choice",
+        instructions: spec.instructions,
+        criteria: spec.criteria,
+      };
+    }
+
+    const body = {
+      model: this.cfg.snapModel,
+      state: params.state,
+      questions: formattedQuestions,
+    };
+
+    const t0 = performance.now();
+    try {
+      const reply = await this.postJson("/v1/systemone", body, params.timeoutMs ?? 12_000, params.runName ?? "tornus_snap_router");
+      const latencyMs = Math.round(performance.now() - t0);
+      const rawAnswers = (reply?.answers ?? {}) as Record<string, { choice?: string; probabilities?: Record<string, number> }>;
+      const answers: SnapMultiChoiceResponse["answers"] = {};
+
+      for (const [qKey, spec] of Object.entries(params.questions)) {
+        const ans = rawAnswers[qKey];
+        const validKeys = Object.keys(spec.criteria);
+        const chosen = ans && typeof ans.choice === "string" && validKeys.includes(ans.choice) ? ans.choice : validKeys[0] ?? "default";
+        const probabilities: Record<string, number> = {};
+        for (const [k, v] of Object.entries(ans?.probabilities ?? {})) {
+          probabilities[k] = Number(Number(v).toFixed(4));
+        }
+        const confidence = Number((probabilities[chosen] ?? 0.7).toFixed(4));
+        answers[qKey] = { choice: chosen, confidence, probabilities };
+      }
+
+      const inputTokens = Number(reply?.usage?.prompt_tokens ?? Math.ceil(params.state.length / 4)) || 0;
+      const estimatedUsd = Number(estimateSnapUsd(inputTokens).toFixed(6));
+      return {
+        answers,
+        latencyMs,
+        inputTokens,
+        estimatedUsd,
+        model: String(reply?.model ?? this.cfg.snapModel),
+        fallback: false,
+      };
+    } catch {
+      return fallbackAnswers();
+    }
+  }
+
+  private postJson(endpointPath: string, body: unknown, timeoutMs: number, runName = "tornus_snap_npc"): Promise<any> {
     return new Promise((resolve, reject) => {
       const targetUrl = new URL(`${this.cfg.baseUrl}${endpointPath}`);
       const isHttps = targetUrl.protocol === "https:";
@@ -112,7 +205,7 @@ export class SnapClient {
         "Content-Length": Buffer.byteLength(bodyStr),
       };
       if (this.cfg.runHeader) {
-        headers[this.cfg.runHeader] = "tornus_snap_npc";
+        headers[this.cfg.runHeader] = runName;
       }
 
       const req = transport.request(

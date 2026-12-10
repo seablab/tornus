@@ -71,7 +71,19 @@ export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
   };
 }
 
-/** Rate-derived marginal API estimate for SubQ Savant ($0.10/1M uncached, $0.01/1M cached, $0.50/1M output). */
+/**
+ * Verified published SubQ API rates (confirmed Dec 2026 against subq.ai):
+ * - SubQ Savant (subq-savant-1.4): $0.10/1M uncached input, $0.01/1M cached input, $0.50/1M output (completion_tokens includes reasoning_tokens)
+ * - SubQ Snap   (subq-snap-1.3):   $0.04/1M text input, $0.00 output
+ */
+export const SUBQ_RATES_USD_PER_M = {
+  savantUncachedInput: 0.1,
+  savantCachedInput: 0.01,
+  savantOutput: 0.5,
+  snapTextInput: 0.04,
+  snapOutput: 0.0,
+} as const;
+
 export function estimateSavantUsd(usage: {
   promptTokens: number;
   cachedTokens: number;
@@ -79,8 +91,12 @@ export function estimateSavantUsd(usage: {
 }): number {
   const uncached = Math.max(0, usage.promptTokens - usage.cachedTokens);
   return (
-    (uncached / 1_000_000) * 0.1 +
-    (usage.cachedTokens / 1_000_000) * 0.01 +
-    (usage.completionTokens / 1_000_000) * 0.5
+    (uncached / 1_000_000) * SUBQ_RATES_USD_PER_M.savantUncachedInput +
+    (usage.cachedTokens / 1_000_000) * SUBQ_RATES_USD_PER_M.savantCachedInput +
+    (usage.completionTokens / 1_000_000) * SUBQ_RATES_USD_PER_M.savantOutput
   );
+}
+
+export function estimateSnapUsd(inputTokens: number): number {
+  return (Math.max(0, inputTokens) / 1_000_000) * SUBQ_RATES_USD_PER_M.snapTextInput;
 }

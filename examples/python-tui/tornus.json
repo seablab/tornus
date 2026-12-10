@@ -1,0 +1,31 @@
+{
+  "name": "tornus-python-tui",
+  "description": "Non-browser Python 3 live-reloading terminal simulation proving Tornus HttpHostAdapter + Layer 2A/2B outside the browser",
+  "mode": "generic",
+  "defaultTier": "systems",
+  "layers": {
+    "layer0_exclude": [
+      "__pycache__/**",
+      "*.pyc"
+    ],
+    "layer1_frozen": [
+      "host.py",
+      "tornus.json"
+    ],
+    "layer2b_systems": [
+      "simulation.py"
+    ],
+    "layer2a_content": [
+      "renderer.py"
+    ]
+  },
+  "verify": {
+    "command": "python3 -m py_compile simulation.py renderer.py",
+    "timeoutMs": 10000
+  },
+  "adapter": {
+    "type": "http",
+    "stateUrl": "http://127.0.0.1:8765/state",
+    "reloadUrl": "http://127.0.0.1:8765/reload"
+  }
+}

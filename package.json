@@ -11,6 +11,7 @@
     "dev": "vite",
     "world": "tsx cli/tornus.ts world",
     "wrap": "tsx cli/tornus.ts wrap",
+    "connect": "tsx cli/tornus.ts connect",
     "inspect": "tsx cli/tornus.ts inspect",
     "bench": "tsx cli/tornus.ts bench",
     "playtest": "tsx cli/playtest.ts",

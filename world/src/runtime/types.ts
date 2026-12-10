@@ -172,6 +172,14 @@ export interface TornusAiBridge {
     situation: string;
     recentDialogue?: string[];
   }): Promise<NpcSpeakResult>;
+  /** Query an attached Brain-B Dual-Savant Specialist corpus (up to 4M external tokens) with cited answers. */
+  consultSpecialist(question: string): Promise<{
+    answer: string;
+    label: string;
+    elapsedMs: number;
+    cachePct: number;
+    available: boolean;
+  }>;
 }
 
 export interface TornusRuntime {

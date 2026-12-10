@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHostAdapter, type HostAdapter } from "./adapter";
 import type { TornusConfig } from "./config";
+import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
 import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
@@ -16,6 +17,8 @@ import {
   type ChatMessage,
   type SavantUsage,
 } from "./savantClient";
+import type { SnapRouteDecision, SnapRouter } from "./snapRouter";
+import type { SpecialistBrain, SpecialistStatus } from "./specialist";
 
 export interface MutationTurnRecord {
   id: number;
@@ -31,6 +34,9 @@ export interface MutationTurnRecord {
   elapsedMs: number;
   selfRepaired: boolean;
   autoHealed?: boolean;
+  hudThemeChanged?: boolean;
+  snapRoute?: SnapRouteDecision;
+  specialistConsulted?: { label: string; elapsedMs: number; cachePct: number; usd: number };
   attempts: number;
   backups: FileBackup[];
   messageCountAdded: number;
@@ -55,7 +61,13 @@ export interface SessionStatus {
   lastCachePct: number;
   lastCacheTouchAt: number | null;
   cacheTtlMs: number;
+  autoKeepWarm: boolean;
   lastPrimeMs: number | null;
+  combinedContextTokens: number;
+  specialist: SpecialistStatus | null;
+  snapTotalCalls: number;
+  lastSnapRoute: SnapRouteDecision | null;
+  hudTheme: TornusHudTheme | null;
   totalMutations: number;
   unsavedMutations: number;
   lastCheckpointSha: string | null;
@@ -68,6 +80,8 @@ export interface SessionStatus {
 
 export type StreamEvent =
   | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number }
+  | { type: "snap_route"; route: SnapRouteDecision }
+  | { type: "hud_theme"; theme: TornusHudTheme }
   | { type: "reasoning"; text: string; elapsedMs: number }
   | { type: "content"; chars: number; elapsedMs: number }
   | { type: "retry"; attempt: number; reason: string; waitMs: number }
@@ -96,7 +110,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   <<<DELETE world/src/modules/<existing>.ts>>>",
       "   - For multi-part edits or rewrites to any module under ~400 lines, prefer ONE clean `<<<CREATE world/src/modules/<name>.ts>>>` full overwrite rather than chaining `<<<REPLACE>>>` blocks (eliminates missing `<<<WITH>>>` or anchor errors).",
       "2. STRICT MODULE ARCHITECTURE:",
-      "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects!",
+      "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly rather than creating a separate monkey-patch module, or subscribe to `scope.onEvent('module_swapped', ...)` if cross-module re-binding is needed.",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
@@ -121,7 +135,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
       "   - Keep code clean, strictly typed TypeScript that passes full `tsc --noEmit` semantic verification on the first try (every file is checked by both esbuild AND TypeScript before touching disk!).",
       "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
-      "   - Keep internal reasoning brief and direct — start emitting clean code promptly without over-deliberating. Use concise data arrays and helper functions instead of repetitive boilerplate.",
+      "   - Keep internal reasoning brief and direct — NEVER draft or rehearse full code blocks inside internal thinking; confirm exact APIs from Turn 1, outline your plan concisely, and start emitting clean code promptly. Use concise data arrays and helper functions instead of repetitive boilerplate.",
       "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and animate/fracture/disable existing scene objects directly rather than rewriting every other module file.",
     ].join("\n");
   }
@@ -145,13 +159,23 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "   (Also supports <<<DELETE path/to/file.ts>>>.)",
     "2. For files under ~180 lines when making multi-part changes, prefer ONE clean <<<CREATE path/to/file.ts>>> overwrite rather than chaining multiple <<<REPLACE>>> blocks on the same file — this eliminates anchor mismatches and guarantees 1st-try hot-reload.",
     "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), and keep new UI clear of Tornus's top-right bar (`top < 64px`) and bottom-center dock (`bottom < 130px`).",
-    "4. Keep internal reasoning brief and direct. Every modified file is checked by both esbuild AND TypeScript (when tsconfig.json exists) before touching disk.",
+    "4. Keep internal reasoning brief and direct. Every modified file is verified before commit via the project's configured verifier (esbuild + TypeScript when tsconfig.json exists, or tornus.json verify.command such as python3 -m py_compile).",
   ].join("\n");
+}
+
+export interface TornusSessionDeps {
+  adapter?: HostAdapter;
+  snapRouter?: SnapRouter;
+  specialist?: SpecialistBrain | null;
+  hudTheme?: HudThemeStore | null;
 }
 
 export class TornusSession {
   private readonly client: SavantClient;
   private readonly adapter: HostAdapter;
+  private readonly snapRouter?: SnapRouter;
+  private readonly specialist?: SpecialistBrain | null;
+  private readonly hudTheme?: HudThemeStore | null;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
   private readonly history: MutationTurnRecord[] = [];
@@ -160,10 +184,15 @@ export class TornusSession {
   private primed = false;
   private busy = false;
   private readonly cacheTtlMs = 300_000; // ~5-minute empirical SubQ KV prefix cache warmth window
+  private autoKeepWarm = false;
+  private keepWarmTimer: ReturnType<typeof setInterval> | null = null;
+  private lastUserActivityAt = Date.now();
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
   private lastCacheTouchAt: number | null = null;
   private lastPrimeMs: number | null = null;
+  private snapTotalCalls = 0;
+  private lastSnapRoute: SnapRouteDecision | null = null;
   private totalUsd = 0;
   private warmSamplesMs: number[] = [];
   private nextTurnId = 1;
@@ -173,10 +202,16 @@ export class TornusSession {
   constructor(
     private readonly cfg: TornusConfig,
     private readonly packed: PackedContext,
-    adapter?: HostAdapter
+    adapterOrDeps?: HostAdapter | TornusSessionDeps
   ) {
     this.client = new SavantClient(cfg);
-    this.adapter = adapter ?? createHostAdapter(packed.manifest);
+    const isAdapter =
+      adapterOrDeps && typeof (adapterOrDeps as HostAdapter).snapshot === "function" && typeof (adapterOrDeps as HostAdapter).reload === "function";
+    const deps: TornusSessionDeps = isAdapter ? { adapter: adapterOrDeps as HostAdapter } : ((adapterOrDeps as TornusSessionDeps) ?? {});
+    this.adapter = deps.adapter ?? createHostAdapter(packed.manifest);
+    this.snapRouter = deps.snapRouter;
+    this.specialist = deps.specialist ?? null;
+    this.hudTheme = deps.hudTheme ?? null;
     this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
       { role: "system", content: buildSystemPrompt(packed) },
@@ -188,6 +223,80 @@ export class TornusSession {
       },
     ];
     this.receiptsPath = path.join(packed.rootDir, ".tornus-sessions", "receipts.jsonl");
+  }
+
+  /**
+   * Ephemeral read-only warm ping: refreshes SubQ's ~5-minute KV prefix cache TTL without appending
+   * any noise to the conversation tape. Costs ~$0.0167 at 1.67M tokens instead of ~$0.17 cold re-prefill.
+   */
+  async keepWarmPing(signal?: AbortSignal): Promise<{ pinged: boolean; cachePct: number; elapsedMs: number; usd: number }> {
+    if (!this.primed || this.busy) {
+      return { pinged: false, cachePct: this.lastCachePct, elapsedMs: 0, usd: 0 };
+    }
+    this.busy = true;
+    const startedAt = Date.now();
+    try {
+      const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
+      const res = await this.client.chatStream(pingMsgs, {
+        runName: `tornus_keepwarm_${this.packed.mode}`,
+        maxTokens: 128,
+        timeoutMs: 60_000,
+        maxRetries: 1,
+        signal,
+      });
+      this.lastMeasuredPromptTokens = res.usage.promptTokens;
+      this.lastCachePct = res.usage.cachePct;
+      this.lastCacheTouchAt = startedAt;
+      this.totalUsd += res.usage.estimatedUsd;
+      this.logReceipt({
+        kind: "keepwarm",
+        timestamp: new Date().toISOString(),
+        mode: this.packed.mode,
+        prefixHash: this.packed.prefixHash,
+        usage: res.usage,
+        ttftMs: res.ttftMs,
+        elapsedMs: res.elapsedMs,
+      });
+      return { pinged: true, cachePct: res.usage.cachePct, elapsedMs: res.elapsedMs, usd: res.usage.estimatedUsd };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Enable/disable automatic 3.5-minute cache keepalive (auto-pauses after 25 min user inactivity so it never burns tokens unattended). */
+  setAutoKeepWarm(enabled: boolean): SessionStatus {
+    this.autoKeepWarm = Boolean(enabled);
+    this.lastUserActivityAt = Date.now();
+    if (this.keepWarmTimer) {
+      clearInterval(this.keepWarmTimer);
+      this.keepWarmTimer = null;
+    }
+    if (this.autoKeepWarm) {
+      this.keepWarmTimer = setInterval(() => {
+        if (!this.autoKeepWarm || !this.primed || this.busy) return;
+        const idleUserMs = Date.now() - this.lastUserActivityAt;
+        if (idleUserMs > 25 * 60_000) {
+          this.setAutoKeepWarm(false);
+          return;
+        }
+        const sinceTouchMs = this.lastCacheTouchAt ? Date.now() - this.lastCacheTouchAt : Infinity;
+        if (sinceTouchMs >= 210_000) {
+          void this.keepWarmPing().catch(() => {});
+          if (this.specialist && this.specialist.getStatus().primed) {
+            void this.specialist.keepWarmPing().catch(() => {});
+          }
+        }
+      }, 30_000);
+      this.keepWarmTimer.unref?.();
+    }
+    return this.getStatus();
+  }
+
+  destroy(): void {
+    if (this.keepWarmTimer) {
+      clearInterval(this.keepWarmTimer);
+      this.keepWarmTimer = null;
+    }
   }
 
   /** Switch live malleability tier (Layer 2A Content vs Layer 2A+2B Full Systems) WITHOUT busting Turn-1 KV cache! */
@@ -270,6 +379,10 @@ export class TornusSession {
       this.warmSamplesMs.length > 0
         ? Math.round(this.warmSamplesMs.reduce((a, b) => a + b, 0) / this.warmSamplesMs.length)
         : 0;
+    const specStatus = this.specialist ? this.specialist.getStatus() : null;
+    const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
+    const brainBTok = specStatus ? specStatus.lastMeasuredPromptTokens || specStatus.estTokens : 0;
+    const totalWithSpecUsd = this.totalUsd + (specStatus?.totalUsd ?? 0);
     return {
       mode: this.packed.mode,
       rootDir: this.packed.rootDir,
@@ -289,11 +402,17 @@ export class TornusSession {
       lastCachePct: this.lastCachePct,
       lastCacheTouchAt: this.lastCacheTouchAt,
       cacheTtlMs: this.cacheTtlMs,
+      autoKeepWarm: this.autoKeepWarm,
       lastPrimeMs: this.lastPrimeMs,
+      combinedContextTokens: brainATok + brainBTok,
+      specialist: specStatus,
+      snapTotalCalls: this.snapTotalCalls,
+      lastSnapRoute: this.lastSnapRoute,
+      hudTheme: this.hudTheme ? this.hudTheme.get() : null,
       totalMutations: this.history.length,
       unsavedMutations: Math.max(0, this.history.length - this.savedMutationCount),
       lastCheckpointSha: this.lastCheckpointSha,
-      totalUsd: Number(this.totalUsd.toFixed(5)),
+      totalUsd: Number(totalWithSpecUsd.toFixed(5)),
       avgWarmMs,
       layers: this.packed.layers,
       excludedStats: this.packed.excludedStats,
@@ -425,20 +544,125 @@ export class TornusSession {
     }
 
     this.busy = true;
+    this.lastUserActivityAt = Date.now();
     const msgCountBefore = this.messages.length;
-    const est = this.getEstimatedMutationRangeMs(cleanInstruction);
-    const estMs = est.midMs;
-    const mutStartedAt = Date.now();
     const turnId = this.nextTurnId++;
 
     try {
+      // 1. SubQ Snap System-1 Router (~150ms, ~$0.00002): classify scope, surface (2A/2B/HUD), and Specialist need!
+      let snapRoute: SnapRouteDecision | undefined;
+      if (this.snapRouter && !opts?.isAutoHeal) {
+        snapRoute = await this.snapRouter.route({
+          instruction: cleanInstruction,
+          mode: this.packed.mode,
+          activeTier: this.activeTier,
+          hasSpecialist: Boolean(this.specialist),
+          specialistLabel: this.specialist?.getStatus().label,
+          existingModules: this.packed.files
+            .filter((f) => f.layer === "layer2_malleable")
+            .map((f) => f.relPath),
+        });
+        this.snapTotalCalls++;
+        this.lastSnapRoute = snapRoute;
+        this.totalUsd += snapRoute.estimatedUsd;
+        onEvent?.({ type: "snap_route", route: snapRoute });
+      }
+
+      // 2. Safe Malleable HUD Fast-Path: if Snap detected a request targeting Tornus's own HUD presentation
+      //    (never touching the frozen recovery plane!), reshape HUD theme cleanly in ~3-8s!
+      if (snapRoute && snapRoute.surface === "hud_ui" && snapRoute.surfaceConfidence >= 0.72 && this.hudTheme) {
+        onEvent?.({
+          type: "phase",
+          phase: "hud_shaping",
+          message: "Snap routed to Safe Malleable HUD layer — reshaping Tornus UI...",
+          estimatedMs: 5_000,
+          estimatedMinMs: 2_500,
+          estimatedMaxMs: 10_000,
+        });
+        const hudRes = await this.hudTheme.shapeWithNaturalLanguage(cleanInstruction, signal);
+        this.totalUsd += hudRes.usage.estimatedUsd;
+        onEvent?.({ type: "hud_theme", theme: hudRes.theme });
+
+        const record: MutationTurnRecord = {
+          id: turnId,
+          timestamp: new Date().toISOString(),
+          instruction: cleanInstruction,
+          summary: hudRes.summary,
+          spokenReply: hudRes.spokenReply,
+          filesChanged: ["tornus:hud-theme"],
+          diffs: [{ path: "tornus:hud-theme", op: "theme", preview: `dock=${hudRes.theme.dockPosition}, accent=${hudRes.theme.accentColor}` }],
+          usage: hudRes.usage,
+          ttftMs: hudRes.elapsedMs,
+          firstContentMs: hudRes.elapsedMs,
+          elapsedMs: hudRes.elapsedMs,
+          selfRepaired: false,
+          hudThemeChanged: true,
+          snapRoute,
+          attempts: 1,
+          backups: [],
+          messageCountAdded: 0,
+        };
+        this.history.push(record);
+        const { backups: _b, ...publicRecord } = record;
+        this.logReceipt({ kind: "hud_mutation", mode: this.packed.mode, ...publicRecord });
+        onEvent?.({ type: "done", record: publicRecord, status: this.getStatus() });
+        return record;
+      }
+
+      const est = this.getEstimatedMutationRangeMs(cleanInstruction);
+      if (snapRoute?.scope === "quick_tweak") {
+        est.minMs = Math.max(5_000, Math.round(est.minMs * 0.45));
+        est.midMs = Math.max(8_000, Math.round(est.midMs * 0.5));
+        est.maxMs = Math.max(15_000, Math.round(est.maxMs * 0.55));
+      } else if (snapRoute?.scope === "multi_system") {
+        est.minMs = Math.round(est.minMs * 1.15);
+        est.midMs = Math.round(est.midMs * 1.25);
+        est.maxMs = Math.round(est.maxMs * 1.35);
+      }
+      const estMs = est.midMs;
+      const mutStartedAt = Date.now();
+
+      // 3. Optional Dual-Savant Brain-B Specialist Consultation when Snap flags deep external corpus need
+      let specialistBriefBlock = "";
+      let specialistConsulted: MutationTurnRecord["specialistConsulted"];
+      if (snapRoute?.consultSpecialist && this.specialist) {
+        const specLabel = this.specialist.getStatus().label;
+        onEvent?.({
+          type: "phase",
+          phase: "specialist",
+          message: `Consulting Brain B Specialist (${specLabel})...`,
+          estimatedMs: est.midMs,
+          estimatedMinMs: est.minMs,
+          estimatedMaxMs: est.maxMs,
+        });
+        const specRes = await this.specialist.consult(cleanInstruction, signal);
+        specialistConsulted = {
+          label: specRes.label,
+          elapsedMs: specRes.elapsedMs,
+          cachePct: specRes.usage.cachePct,
+          usd: specRes.usage.estimatedUsd,
+        };
+        specialistBriefBlock = `\n\nBRAIN-B SPECIALIST BRIEF (${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
+      }
+
       const resolvedState = liveState ?? (await this.adapter.snapshot()) ?? undefined;
       const tierRule =
         this.activeTier === "content"
           ? "ACTIVE MALLEABILITY TIER: content (Layer 2A only — Layer 2B systems/mechanics files and Layer 1 frozen files are locked; create/edit ONLY Layer 2A content/UI files)."
           : "ACTIVE MALLEABILITY TIER: systems (Layer 2A Content + Layer 2B Systems unlocked; Layer 1 remains frozen).";
+      const latencyGovernorHint = snapRoute
+        ? snapRoute.scope === "quick_tweak"
+          ? "\nLATENCY GOVERNOR (Snap System-1 · quick_tweak): Small surgical edit. Keep internal reasoning under ~150 words—do NOT rehearse code in thinking; make the minimal clean edit and emit immediately."
+          : snapRoute.scope === "single_feature"
+            ? "\nLATENCY GOVERNOR (Snap System-1 · single_feature): Single self-contained feature. Keep internal reasoning brief (~200–400 words max): confirm exact Turn-1 APIs, do NOT draft code line-by-line inside thinking, and stream clean high-craft code immediately."
+            : "\nLATENCY GOVERNOR (Snap System-1 · multi_system): Multi-system architecture. Outline coordinates, module boundaries, and APIs concisely (~350–650 words max)—do NOT rehearse full code blocks inside thinking; start streaming clean strictly-typed code promptly."
+        : "";
+      const tierGuardHint =
+        this.activeTier === "content" && snapRoute?.surface === "systems_2b" && (snapRoute.surfaceConfidence ?? 0) >= 0.75
+          ? "\nNOTE: Layer 2B systems files are currently locked—satisfy the user additively inside Layer 2A without modifying locked Layer 2B files."
+          : "";
       const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Prefer full <<<CREATE>>> overwrites for multi-part edits, use scope.onUpdate() inside mount() for per-frame logic, and keep internal reasoning brief.`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Prefer full <<<CREATE>>> overwrites for multi-part edits, use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -604,6 +828,8 @@ export class TornusSession {
         elapsedMs: totalElapsedMs,
         selfRepaired,
         ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
+        ...(snapRoute ? { snapRoute } : {}),
+        ...(specialistConsulted ? { specialistConsulted } : {}),
         attempts: totalAttempts,
         backups: applied.backups,
         messageCountAdded: this.messages.length - msgCountBefore,
@@ -637,6 +863,17 @@ export class TornusSession {
     const last = this.history.pop();
     if (!last) {
       throw new Error("No mutations to undo.");
+    }
+    if (last.hudThemeChanged && this.hudTheme) {
+      this.hudTheme.undo();
+      if (this.history.length < this.savedMutationCount) {
+        this.savedMutationCount = this.history.length;
+      }
+      return {
+        undoneId: last.id,
+        revertedFiles: ["tornus:hud-theme"],
+        status: this.getStatus(),
+      };
     }
     const revertedFiles = revertBackups(this.packed.rootDir, last.backups);
     if (revertedFiles.length > 0) {

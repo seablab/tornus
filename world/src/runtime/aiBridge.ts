@@ -94,5 +94,35 @@ export function createAiBridge(): TornusAiBridge {
       }
       return (await resp.json()) as NpcSpeakResult;
     },
+
+    async consultSpecialist(question: string) {
+      const resp = await fetch("/api/tornus/specialist/consult", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+      if (!resp.ok) {
+        return {
+          answer: "No Brain-B Specialist corpus is currently attached (launch Tornus with --specialist <dir>).",
+          label: "none",
+          elapsedMs: 0,
+          cachePct: 0,
+          available: false,
+        };
+      }
+      const data = (await resp.json()) as {
+        answer?: string;
+        label?: string;
+        elapsedMs?: number;
+        usage?: { cachePct?: number };
+      };
+      return {
+        answer: String(data.answer ?? ""),
+        label: String(data.label ?? "specialist"),
+        elapsedMs: Number(data.elapsedMs ?? 0),
+        cachePct: Number(data.usage?.cachePct ?? 0),
+        available: true,
+      };
+    },
   };
 }

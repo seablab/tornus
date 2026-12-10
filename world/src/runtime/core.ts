@@ -513,7 +513,7 @@ export class TornusCore implements TornusRuntime {
       await mod.mount(this, scope);
       if (isHotSwap) {
         this.audio.playMaterialize();
-        this.emitEvent("module_swapped", `Hot-swapped module "${id}" live.`);
+        this.emitEvent("module_swapped", `Hot-swapped module "${id}" live.`, undefined, { moduleId: id });
       }
     } catch (err) {
       this.recordError(id, err);

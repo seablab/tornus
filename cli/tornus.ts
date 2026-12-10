@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { createHostAdapter } from "../engine/adapter";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
 import type { MalleabilityTier } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
+import { SnapRouter } from "../engine/snapRouter";
+import { SpecialistBrain } from "../engine/specialist";
 import { tornusVitePlugin } from "../engine/vitePlugin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,14 +26,22 @@ function parseFlag(args: string[], flag: string): string | undefined {
   return undefined;
 }
 
-function parseKnowledgeFlags(args: string[]): string[] {
-  const raw = parseFlag(args, "--knowledge");
+function parsePathListFlag(args: string[], flag: string): string[] {
+  const raw = parseFlag(args, flag);
   if (!raw) return [];
   return raw
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
     .map((p) => path.resolve(process.cwd(), p));
+}
+
+function parseKnowledgeFlags(args: string[]): string[] {
+  return parsePathListFlag(args, "--knowledge");
+}
+
+function parseSpecialistFlags(args: string[]): string[] {
+  return parsePathListFlag(args, "--specialist");
 }
 
 function parseTierFlag(args: string[]): MalleabilityTier | undefined {
@@ -43,12 +55,16 @@ function printHelp(): void {
 Tornus — Live Runtime-Malleable Software on SubQ Savant (4M Context) + SubQ Snap
 
 Usage:
-  tornus world [--port 5173] [--max-tokens 1850000] [--tier content|systems]
+  tornus world [--port 5173] [--max-tokens 1850000] [--tier content|systems] [--specialist <dir1,dir2>]
       Launch Mode 1: The Live 3D Malleable World (Three.js + Cannon-es + Tone.js + Snap SDK frozen in Turn 1).
+      Use --specialist to attach Brain B (a second independent 4M-capable cached Savant stream -> up to 8M hot context).
 
-  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--tier content|systems] [--port 5174] [--max-tokens 3400000]
+  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--tier content|systems] [--port 5174] [--max-tokens 3400000]
       Launch Mode 2: Wrap ANY existing Vite/web codebase so you can talk live features directly into it.
       Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
+
+  tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--once "<prompt>"]
+      Launch Mode 3: Connect Tornus to ANY non-browser runtime (Python, TUI, Godot, desktop, local service) speaking tornus.json + HttpHostAdapter!
 
   tornus inspect [target-app-dir] [--knowledge <dir1,dir2>] [--max-tokens 1850000]
       Print the Stratified Context & tornus.json Manifest breakdown (Layer 0, Layer 1 Frozen, Layer 2B Systems, Layer 2A Content).
@@ -64,6 +80,7 @@ async function runWorld(args: string[]): Promise<void> {
     ? Number(parseFlag(args, "--max-tokens"))
     : undefined;
   const initialTier = parseTierFlag(args);
+  const specialistPaths = parseSpecialistFlags(args);
 
   const server = await createServer({
     configFile: false,
@@ -78,6 +95,7 @@ async function runWorld(args: string[]): Promise<void> {
         mode: "world",
         repoRoot,
         targetMaxTokens: maxTokens,
+        specialistPaths,
         initialTier,
       }),
     ],
@@ -88,7 +106,7 @@ async function runWorld(args: string[]): Promise<void> {
 
 async function runWrap(args: string[]): Promise<void> {
   const flagValues = new Set(
-    ["--port", "--max-tokens", "--knowledge", "--tier"]
+    ["--port", "--max-tokens", "--knowledge", "--specialist", "--tier"]
       .map((f) => parseFlag(args, f))
       .filter((v): v is string => Boolean(v))
   );
@@ -108,6 +126,7 @@ async function runWrap(args: string[]): Promise<void> {
     ? Number(parseFlag(args, "--max-tokens"))
     : 3_400_000;
   const knowledgePaths = parseKnowledgeFlags(args);
+  const specialistPaths = parseSpecialistFlags(args);
   const initialTier = parseTierFlag(args);
 
   const server = await createServer({
@@ -125,12 +144,123 @@ async function runWrap(args: string[]): Promise<void> {
         targetDir,
         targetMaxTokens: maxTokens,
         knowledgePaths,
+        specialistPaths,
         initialTier,
       }),
     ],
   });
   await server.listen();
   server.printUrls();
+}
+
+/**
+ * Mode 3: Runtime-Agnostic Connect CLI for non-browser apps (Python, TUI, Godot, desktop, local services).
+ * Speaks tornus.json + HttpHostAdapter (GET snapshot + verify.command + POST reload) with Snap System-1 routing!
+ */
+async function runConnect(args: string[]): Promise<void> {
+  const flagValues = new Set(
+    ["--max-tokens", "--knowledge", "--specialist", "--tier", "--once"]
+      .map((f) => parseFlag(args, f))
+      .filter((v): v is string => Boolean(v))
+  );
+  const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
+  const rawTarget = positional[0];
+  if (!rawTarget) {
+    console.error("Error: `tornus connect <target-app-dir>` requires a directory path.");
+    process.exit(1);
+  }
+  const targetDir = path.resolve(process.cwd(), rawTarget);
+  const cfg = loadTornusConfig(repoRoot);
+  const maxTokens = parseFlag(args, "--max-tokens") ? Number(parseFlag(args, "--max-tokens")) : 3_400_000;
+  const knowledgePaths = parseKnowledgeFlags(args);
+  const specialistPaths = parseSpecialistFlags(args);
+  const initialTier = parseTierFlag(args);
+  const onceInstruction = parseFlag(args, "--once");
+
+  const packed = packWrappedAppContext(targetDir, maxTokens, knowledgePaths);
+  const adapter = createHostAdapter(packed.manifest);
+  const snapRouter = new SnapRouter(new SnapClient(cfg));
+  const specialist = specialistPaths.length > 0 ? new SpecialistBrain(cfg, specialistPaths) : null;
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter, specialist });
+  if (initialTier) session.setTier(initialTier);
+
+  console.log(
+    `\n[Tornus CONNECT] App=${packed.manifest?.name ?? path.basename(targetDir)} | Adapter=${adapter.kind} | Tier=${session.getTier()} | Packed ${packed.totalFiles} files (~${packed.estTokens.toLocaleString()} tok)`
+  );
+  if (packed.manifest?.verify?.command) {
+    console.log(`[Tornus CONNECT] Verifier: ${packed.manifest.verify.command}`);
+  }
+
+  const liveSnap = await adapter.snapshot();
+  console.log(
+    liveSnap
+      ? `[Tornus CONNECT] Live runtime connected: ${JSON.stringify(liveSnap).slice(0, 140)}...`
+      : `[Tornus CONNECT] Host runtime not reachable yet (will poll snapshot before each edit).`
+  );
+
+  await session.prime((evt) => {
+    if (evt.type === "phase") console.log(`  [prime] ${evt.message}`);
+  });
+  const st0 = session.getStatus();
+  console.log(
+    `[Tornus CONNECT] Primed (${st0.lastMeasuredPromptTokens.toLocaleString()} tok, $${st0.totalUsd}).`
+  );
+
+  const runTurn = async (text: string) => {
+    const rec = await session.mutate(text, undefined, (evt) => {
+      if (evt.type === "snap_route") {
+        console.log(
+          `  [SNAP ${evt.route.latencyMs}ms] scope=${evt.route.scope} (${Math.round(evt.route.scopeConfidence * 100)}%) · surface=${evt.route.surface}`
+        );
+      } else if (evt.type === "repair") {
+        console.log(`  [pre-commit self-repair] ${evt.error.slice(0, 180)}`);
+      }
+    });
+    console.log(
+      `[Tornus CONNECT] Applied #${rec.id} in ${(rec.elapsedMs / 1000).toFixed(1)}s | cache=${rec.usage.cachePct}% | $${rec.usage.estimatedUsd} | files=${rec.filesChanged.join(", ")}`
+    );
+    console.log(`  -> ${rec.spokenReply}`);
+  };
+
+  if (onceInstruction) {
+    await runTurn(onceInstruction);
+    session.destroy();
+    return;
+  }
+
+  console.log("Commands: type any plain-English change, or /tier content | /tier systems | /state | /undo | /save | /quit\n");
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: "tornus> " });
+  rl.prompt();
+  for await (const rawLine of rl) {
+    const line = rawLine.trim();
+    if (!line) {
+      rl.prompt();
+      continue;
+    }
+    try {
+      if (line === "/quit" || line === "/exit") break;
+      if (line === "/state") {
+        console.log(JSON.stringify(await adapter.snapshot(), null, 2));
+      } else if (line === "/tier content" || line === "/tier systems") {
+        const t = line.endsWith("content") ? "content" : "systems";
+        session.setTier(t);
+        console.log(`Active Malleability Tier -> ${t}`);
+      } else if (line === "/undo") {
+        const u = session.undo();
+        console.log(`Reverted turn #${u.undoneId}: ${u.revertedFiles.join(", ")}`);
+      } else if (line === "/save") {
+        const c = session.checkpoint();
+        console.log(`Saved checkpoint ${c.sha}: ${c.message}`);
+      } else {
+        await runTurn(line);
+      }
+    } catch (err) {
+      console.error("  [error]", err instanceof Error ? err.message : String(err));
+    }
+    rl.prompt();
+  }
+  rl.close();
+  session.destroy();
 }
 
 function runInspect(args: string[]): void {
@@ -301,6 +431,8 @@ async function main(): Promise<void> {
     await runWorld(args);
   } else if (cmd === "wrap") {
     await runWrap(args);
+  } else if (cmd === "connect") {
+    await runConnect(args);
   } else if (cmd === "inspect") {
     runInspect(args);
   } else if (cmd === "bench") {
