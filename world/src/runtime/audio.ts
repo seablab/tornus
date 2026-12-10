@@ -1,11 +1,33 @@
 import * as Tone from "tone";
-import type { TornusAudio } from "./types";
+import type { SpeakOptions, TornusAudio } from "./types";
 
 export function createTornusAudio(): TornusAudio {
   let unlocked = false;
   let muted = false;
+  let speaking = false;
+  let activeEndCallbacks = new Set<() => void>();
   let synth: Tone.PolySynth | null = null;
   let impactSynth: Tone.MembraneSynth | null = null;
+
+  function flushPendingSpeech(): void {
+    speaking = false;
+    const cbs = Array.from(activeEndCallbacks);
+    activeEndCallbacks.clear();
+    for (const cb of cbs) {
+      try {
+        cb();
+      } catch {
+        // Ignore callback errors during cancellation
+      }
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+  }
 
   async function ensureAudio(): Promise<boolean> {
     if (muted) return false;
@@ -70,22 +92,78 @@ export function createTornusAudio(): TornusAudio {
         notes.forEach((n, i) => synth!.triggerAttackRelease(n, "8n", now + i * 0.07));
       });
     },
-    speak(text: string, opts?: { pitch?: number; rate?: number }) {
-      if (muted || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-      try {
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.pitch = opts?.pitch ?? 1.0;
-        utter.rate = opts?.rate ?? 1.02;
-        utter.volume = 0.75;
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // Ignore TTS unavailability in headless browsers
+    speak(text: string, opts?: SpeakOptions): Promise<void> {
+      const clean = String(text ?? "").trim();
+      if (!clean || muted || typeof window === "undefined" || !("speechSynthesis" in window)) {
+        try {
+          opts?.onStart?.();
+          opts?.onEnd?.();
+        } catch {
+          // Ignore
+        }
+        return Promise.resolve();
       }
+      if (opts?.interrupt) {
+        flushPendingSpeech();
+      }
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
+          activeEndCallbacks.delete(finish);
+          speaking = activeEndCallbacks.size > 0;
+          try {
+            opts?.onEnd?.();
+          } catch {
+            // Ignore
+          }
+          resolve();
+        };
+
+        try {
+          const utter = new SpeechSynthesisUtterance(clean);
+          utter.pitch = opts?.pitch ?? 1.0;
+          utter.rate = opts?.rate ?? 1.02;
+          utter.volume = 0.75;
+          activeEndCallbacks.add(finish);
+          utter.onstart = () => {
+            speaking = true;
+            try {
+              opts?.onStart?.();
+            } catch {
+              // Ignore
+            }
+          };
+          utter.onend = finish;
+          utter.onerror = finish;
+          const words = clean.split(/\s+/).filter(Boolean).length;
+          const maxMs = Math.max(4500, Math.round((words / Math.max(0.5, utter.rate)) * 850 + 3500));
+          safetyTimer = setTimeout(finish, maxMs);
+          window.speechSynthesis.speak(utter);
+        } catch {
+          finish();
+        }
+      });
+    },
+    isSpeaking() {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        return speaking || window.speechSynthesis.speaking;
+      }
+      return speaking;
+    },
+    cancelSpeech() {
+      flushPendingSpeech();
     },
     setMuted(m: boolean) {
       muted = m;
-      if (m && typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
+      if (m) {
+        flushPendingSpeech();
       }
     },
     isMuted() {

@@ -318,7 +318,7 @@ test("System prompts rely on universal runtime introspection without domain-spec
   assert.match(wrapSys, /LIVE RUNTIME STATE/, "Wrap prompt must instruct reading LIVE RUNTIME STATE");
   assert.doesNotMatch(worldSys, /planetary Earth|starfield|Saturn|Neptune/i, "World prompt must not hardcode solar-system crutches");
   assert.doesNotMatch(worldSys, /2,000,000m/, "World prompt must not box Savant inside an artificial 2,000,000m camera ceiling");
-  assert.match(worldSys, /full overwrite/, "World prompt must guide Savant toward clean full CREATE overwrites on multi-part edits");
+  assert.match(worldSys, /surgical `<<<REPLACE/, "World prompt must guide Savant toward surgical REPLACE on large existing files (>180 lines)");
 
   // Verify adaptive scope-aware ETA range returns a wider, larger range for big new systems than tiny tweaks
   const tinyEst = worldSession.getEstimatedMutationRangeMs("change the sun color to orange");
@@ -544,4 +544,37 @@ test("Dual-Savant SpecialistBrain packs external corpus with sequential [S####] 
   // Snap fallback router sanity checks
   assert.equal(heuristicRoute({ instruction: "Move the Tornus prompt bar to the top and hide the cost pill", hasSpecialist: false }).surface, "hud_ui");
   assert.equal(heuristicRoute({ instruction: "Change color to green", hasSpecialist: false }).scope, "quick_tweak");
+});
+
+test("Layer-1 audio lifecycle hooks, preemptible Keep-Warm, and large-file surgical REPLACE guidance", async () => {
+  const { createTornusAudio } = await import("../world/src/runtime/audio");
+  const audio = createTornusAudio();
+  let started = false;
+  let ended = false;
+  await audio.speak("Testing speech lifecycle hooks", {
+    onStart: () => {
+      started = true;
+    },
+    onEnd: () => {
+      ended = true;
+    },
+  });
+  assert.equal(started, true, "speak() must fire onStart cleanly even in headless environments");
+  assert.equal(ended, true, "speak() must resolve Promise and fire onEnd cleanly");
+  assert.equal(audio.isSpeaking(), false);
+  audio.cancelSpeech();
+
+  // Confirm preemptible Keep-Warm never leaves session.busy stuck and system prompt covers generalizable rules
+  const cfg = loadTornusConfig(repoRoot);
+  const packed = packWorldContext(repoRoot, 1_850_000);
+  const session = new TornusSession(cfg, packed);
+  const ping = await session.keepWarmPing();
+  assert.equal(ping.pinged, false);
+  assert.equal(session.getStatus().busy, false);
+
+  const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessionSrc, /preemptKeepWarm/, "Session must preempt background keep-warm before user mutations");
+  assert.match(sessionSrc, /surgical `<<<REPLACE/, "World prompt must guide surgical REPLACE on large existing files");
+  assert.match(sessionSrc, /localToWorld/, "World prompt must instruct target-object world-transform alignment");
+  assert.match(sessionSrc, /onStart, onEnd/, "World prompt must expose Layer-1 audio.speak lifecycle hooks");
 });

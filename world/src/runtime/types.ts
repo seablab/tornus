@@ -142,13 +142,29 @@ export interface ModuleScope {
   onEvent(eventType: string, handler: (event: WorldEvent) => void): void;
 }
 
+export interface SpeakOptions {
+  pitch?: number;
+  rate?: number;
+  /** Cancel any currently playing speech immediately before starting this utterance. */
+  interrupt?: boolean;
+  /** Fired when actual browser speech playback begins. */
+  onStart?: () => void;
+  /** Fired once when playback finishes, errors, or is cancelled. */
+  onEnd?: () => void;
+}
+
 export interface TornusAudio {
   unlock(): Promise<void>;
   playMaterialize(): void;
   playBeep(freq?: number, duration?: number): void;
   playImpact(strength?: number): void;
   playChime(notes?: string[]): void;
-  speak(text: string, opts?: { pitch?: number; rate?: number }): void;
+  /** Speak aloud via Web Speech API with real onStart/onEnd lifecycle callbacks and completion Promise. */
+  speak(text: string, opts?: SpeakOptions): Promise<void>;
+  /** True while browser speech synthesis is actively speaking. */
+  isSpeaking(): boolean;
+  /** Immediately cancel any queued or active speech playback. */
+  cancelSpeech(): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
 }

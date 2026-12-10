@@ -108,7 +108,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   <replacement lines>",
       "   <<<END>>>",
       "   <<<DELETE world/src/modules/<existing>.ts>>>",
-      "   - For multi-part edits or rewrites to any module under ~400 lines, prefer ONE clean `<<<CREATE world/src/modules/<name>.ts>>>` full overwrite rather than chaining `<<<REPLACE>>>` blocks (eliminates missing `<<<WITH>>>` or anchor errors).",
+      "   - For new files or small files under ~180 lines, emit one clean `<<<CREATE world/src/modules/<name>.ts>>>` block. For targeted changes (< 35% modified) to an existing file over ~180 lines, prefer surgical `<<<REPLACE world/src/modules/<existing>.ts>>>...<<<WITH>>>...<<<END>>>` blocks with exact verbatim anchors instead of re-emitting the entire file (saves 40–80s of output streaming).",
       "2. STRICT MODULE ARCHITECTURE:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly rather than creating a separate monkey-patch module, or subscribe to `scope.onEvent('module_swapped', ...)` if cross-module re-binding is needed.",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
@@ -131,8 +131,8 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "     * Extrude real buildings using `extrudeFootprint(b.footprint, b.heightMeters, 0)` + `createFacadeTexture(...)` inside ONE parent `THREE.Group` (keeps buildings upright, ground-flush, textured, and inside Layer-1 quotas!). Render named roads as raised asphalt strips, place floating signs (`createFloatingLabel`) on top landmarks, and display `place.attribution`.",
       "   - Always use `scope.setInterval(...)` / `scope.setTimeout(...)` (auto-cleared on hot-swap) and track a `let disposed = false` flag inside `scope.onCleanup(() => { disposed = true; })` so async callbacks exit cleanly on hot-swap.",
       "5. VISUAL CRAFT & SPATIAL GROUNDING:",
-      "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`.",
-      "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
+      "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`. When attaching, seating, docking, or aligning one entity to another live scene object, compute target position and orientation from the target object's world transform (`localToWorld`, `getWorldQuaternion`, `THREE.Box3`) rather than approximating orientation from approach direction.",
+      "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`. For voice-synced subtitles or speech queues, use `await runtime.audio.speak(line, { pitch, rate, interrupt, onStart, onEnd })` + `runtime.audio.isSpeaking()` so UI always mirrors actual speech playback instead of guessing clip durations.",
       "   - Keep code clean, strictly typed TypeScript that passes full `tsc --noEmit` semantic verification on the first try (every file is checked by both esbuild AND TypeScript before touching disk!).",
       "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
       "   - Keep internal reasoning brief and direct — NEVER draft or rehearse full code blocks inside internal thinking; confirm exact APIs from Turn 1, outline your plan concisely, and start emitting clean code promptly. Use concise data arrays and helper functions instead of repetitive boilerplate.",
@@ -157,7 +157,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "   <replacement lines>",
     "   <<<END>>>",
     "   (Also supports <<<DELETE path/to/file.ts>>>.)",
-    "2. For files under ~180 lines when making multi-part changes, prefer ONE clean <<<CREATE path/to/file.ts>>> overwrite rather than chaining multiple <<<REPLACE>>> blocks on the same file — this eliminates anchor mismatches and guarantees 1st-try hot-reload.",
+    "2. For new files or small files under ~180 lines, prefer ONE clean <<<CREATE path/to/file.ts>>> block. For targeted edits (< 35% modified) to larger files over ~180 lines, use surgical <<<REPLACE path/to/file.ts>>>...<<<WITH>>>...<<<END>>> blocks with exact verbatim anchors to avoid re-streaming unchanged code.",
     "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), and keep new UI clear of Tornus's top-right bar (`top < 64px`) and bottom-center dock (`bottom < 130px`).",
     "4. Keep internal reasoning brief and direct. Every modified file is verified before commit via the project's configured verifier (esbuild + TypeScript when tsconfig.json exists, or tornus.json verify.command such as python3 -m py_compile).",
   ].join("\n");
@@ -186,6 +186,8 @@ export class TornusSession {
   private readonly cacheTtlMs = 300_000; // ~5-minute empirical SubQ KV prefix cache warmth window
   private autoKeepWarm = false;
   private keepWarmTimer: ReturnType<typeof setInterval> | null = null;
+  private keepWarmAbort: AbortController | null = null;
+  private keepWarmInFlight: Promise<unknown> | null = null;
   private lastUserActivityAt = Date.now();
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
@@ -225,42 +227,74 @@ export class TornusSession {
     this.receiptsPath = path.join(packed.rootDir, ".tornus-sessions", "receipts.jsonl");
   }
 
+  /** Immediately cancel any background keep-warm ping so live user prompts are NEVER blocked. */
+  private async preemptKeepWarm(): Promise<void> {
+    if (this.keepWarmAbort) {
+      this.keepWarmAbort.abort();
+    }
+    if (this.keepWarmInFlight) {
+      try {
+        await this.keepWarmInFlight;
+      } catch {
+        // Expected abort
+      }
+    }
+  }
+
   /**
    * Ephemeral read-only warm ping: refreshes SubQ's ~5-minute KV prefix cache TTL without appending
-   * any noise to the conversation tape. Costs ~$0.0167 at 1.67M tokens instead of ~$0.17 cold re-prefill.
+   * any noise to the conversation tape. Runs on its own AbortController so any real user prompt
+   * preempts it immediately instead of hitting an "already in flight" error.
    */
   async keepWarmPing(signal?: AbortSignal): Promise<{ pinged: boolean; cachePct: number; elapsedMs: number; usd: number }> {
-    if (!this.primed || this.busy) {
+    if (!this.primed || this.busy || this.keepWarmInFlight) {
       return { pinged: false, cachePct: this.lastCachePct, elapsedMs: 0, usd: 0 };
     }
-    this.busy = true;
-    const startedAt = Date.now();
-    try {
-      const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
-      const res = await this.client.chatStream(pingMsgs, {
-        runName: `tornus_keepwarm_${this.packed.mode}`,
-        maxTokens: 128,
-        timeoutMs: 60_000,
-        maxRetries: 1,
-        signal,
-      });
-      this.lastMeasuredPromptTokens = res.usage.promptTokens;
-      this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = startedAt;
-      this.totalUsd += res.usage.estimatedUsd;
-      this.logReceipt({
-        kind: "keepwarm",
-        timestamp: new Date().toISOString(),
-        mode: this.packed.mode,
-        prefixHash: this.packed.prefixHash,
-        usage: res.usage,
-        ttftMs: res.ttftMs,
-        elapsedMs: res.elapsedMs,
-      });
-      return { pinged: true, cachePct: res.usage.cachePct, elapsedMs: res.elapsedMs, usd: res.usage.estimatedUsd };
-    } finally {
-      this.busy = false;
-    }
+    const ctrl = new AbortController();
+    const onExternalAbort = () => ctrl.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+    this.keepWarmAbort = ctrl;
+
+    const run = (async () => {
+      try {
+        const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
+        const res = await this.client.chatStream(pingMsgs, {
+          runName: `tornus_keepwarm_${this.packed.mode}`,
+          maxTokens: 128,
+          timeoutMs: 60_000,
+          maxRetries: 1,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) {
+          return { pinged: false, cachePct: this.lastCachePct, elapsedMs: res.elapsedMs, usd: 0 };
+        }
+        this.lastMeasuredPromptTokens = res.usage.promptTokens;
+        this.lastCachePct = res.usage.cachePct;
+        this.lastCacheTouchAt = Date.now();
+        this.totalUsd += res.usage.estimatedUsd;
+        this.logReceipt({
+          kind: "keepwarm",
+          timestamp: new Date().toISOString(),
+          mode: this.packed.mode,
+          prefixHash: this.packed.prefixHash,
+          usage: res.usage,
+          ttftMs: res.ttftMs,
+          elapsedMs: res.elapsedMs,
+        });
+        return { pinged: true, cachePct: res.usage.cachePct, elapsedMs: res.elapsedMs, usd: res.usage.estimatedUsd };
+      } catch {
+        return { pinged: false, cachePct: this.lastCachePct, elapsedMs: 0, usd: 0 };
+      } finally {
+        signal?.removeEventListener("abort", onExternalAbort);
+        if (this.keepWarmAbort === ctrl) {
+          this.keepWarmAbort = null;
+          this.keepWarmInFlight = null;
+        }
+      }
+    })();
+
+    this.keepWarmInFlight = run;
+    return run;
   }
 
   /** Enable/disable automatic 3.5-minute cache keepalive (auto-pauses after 25 min user inactivity so it never burns tokens unattended). */
@@ -297,6 +331,7 @@ export class TornusSession {
       clearInterval(this.keepWarmTimer);
       this.keepWarmTimer = null;
     }
+    this.keepWarmAbort?.abort();
   }
 
   /** Switch live malleability tier (Layer 2A Content vs Layer 2A+2B Full Systems) WITHOUT busting Turn-1 KV cache! */
@@ -439,11 +474,11 @@ export class TornusSession {
   ): Promise<SessionStatus> {
     if (this.primed && !forceRewarm) return this.getStatus();
     if (this.busy) throw new Error("Session is currently busy.");
+    await this.preemptKeepWarm();
     this.busy = true;
     const msgCountBefore = this.messages.length;
     try {
       const est = this.getEstimatedMutationRangeMs();
-      const primeStartedAt = Date.now();
       onEvent?.({
         type: "phase",
         phase: "priming",
@@ -499,7 +534,7 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = primeStartedAt;
+      this.lastCacheTouchAt = Date.now();
       this.lastPrimeMs = res.elapsedMs;
       this.totalUsd += res.usage.estimatedUsd;
 
@@ -543,6 +578,7 @@ export class TornusSession {
       throw new Error("A live mutation is already in flight. Please wait for it to finish.");
     }
 
+    await this.preemptKeepWarm();
     this.busy = true;
     this.lastUserActivityAt = Date.now();
     const msgCountBefore = this.messages.length;
@@ -620,7 +656,6 @@ export class TornusSession {
         est.maxMs = Math.round(est.maxMs * 1.35);
       }
       const estMs = est.midMs;
-      const mutStartedAt = Date.now();
 
       // 3. Optional Dual-Savant Brain-B Specialist Consultation when Snap flags deep external corpus need
       let specialistBriefBlock = "";
@@ -662,7 +697,7 @@ export class TornusSession {
           ? "\nNOTE: Layer 2B systems files are currently locked—satisfy the user additively inside Layer 2A without modifying locked Layer 2B files."
           : "";
       const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Prefer full <<<CREATE>>> overwrites for multi-part edits, use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -713,7 +748,7 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = mutStartedAt;
+      this.lastCacheTouchAt = Date.now();
       this.totalUsd += res.usage.estimatedUsd;
 
       let totalElapsedMs = res.elapsedMs;
@@ -860,6 +895,7 @@ export class TornusSession {
     if (this.busy) {
       throw new Error("Cannot undo while a mutation is in flight.");
     }
+    this.keepWarmAbort?.abort();
     const last = this.history.pop();
     if (!last) {
       throw new Error("No mutations to undo.");
@@ -905,6 +941,7 @@ export class TornusSession {
     if (this.busy) {
       throw new Error("Cannot checkpoint while a mutation is in flight.");
     }
+    this.keepWarmAbort?.abort();
     const unsaved = this.history.slice(this.savedMutationCount);
     if (unsaved.length === 0) {
       throw new Error("No unsaved live mutations to checkpoint.");
