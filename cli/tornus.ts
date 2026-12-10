@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { createHostAdapter } from "../engine/adapter";
+import { KvCacheFabric, type FabricBankSpec } from "../engine/cacheFabric";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
 import type { MalleabilityTier } from "../engine/manifest";
@@ -12,7 +13,6 @@ import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
 import { SnapRouter } from "../engine/snapRouter";
-import { SpecialistBrain } from "../engine/specialist";
 import { tornusVitePlugin } from "../engine/vitePlugin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,8 +40,21 @@ function parseKnowledgeFlags(args: string[]): string[] {
   return parsePathListFlag(args, "--knowledge");
 }
 
-function parseSpecialistFlags(args: string[]): string[] {
-  return parsePathListFlag(args, "--specialist");
+function parseAllFlags(args: string[], flag: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === flag && i + 1 < args.length) {
+      out.push(args[i + 1]);
+      i++;
+    } else if (args[i].startsWith(`${flag}=`)) {
+      out.push(args[i].slice(flag.length + 1));
+    }
+  }
+  return out;
+}
+
+function parseSpecialistBanks(args: string[]): FabricBankSpec[] {
+  return KvCacheFabric.parseSpecs(parseAllFlags(args, "--specialist"), process.cwd());
 }
 
 function parseTierFlag(args: string[]): MalleabilityTier | undefined {
@@ -80,7 +93,7 @@ async function runWorld(args: string[]): Promise<void> {
     ? Number(parseFlag(args, "--max-tokens"))
     : undefined;
   const initialTier = parseTierFlag(args);
-  const specialistPaths = parseSpecialistFlags(args);
+  const specialistBanks = parseSpecialistBanks(args);
 
   const server = await createServer({
     configFile: false,
@@ -95,7 +108,7 @@ async function runWorld(args: string[]): Promise<void> {
         mode: "world",
         repoRoot,
         targetMaxTokens: maxTokens,
-        specialistPaths,
+        specialistBanks,
         initialTier,
       }),
     ],
@@ -105,11 +118,12 @@ async function runWorld(args: string[]): Promise<void> {
 }
 
 async function runWrap(args: string[]): Promise<void> {
-  const flagValues = new Set(
-    ["--port", "--max-tokens", "--knowledge", "--specialist", "--tier"]
+  const flagValues = new Set([
+    ...["--port", "--max-tokens", "--knowledge", "--tier"]
       .map((f) => parseFlag(args, f))
-      .filter((v): v is string => Boolean(v))
-  );
+      .filter((v): v is string => Boolean(v)),
+    ...parseAllFlags(args, "--specialist"),
+  ]);
   const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
   const rawTarget = positional[0];
   if (!rawTarget) {
@@ -126,7 +140,7 @@ async function runWrap(args: string[]): Promise<void> {
     ? Number(parseFlag(args, "--max-tokens"))
     : 3_400_000;
   const knowledgePaths = parseKnowledgeFlags(args);
-  const specialistPaths = parseSpecialistFlags(args);
+  const specialistBanks = parseSpecialistBanks(args);
   const initialTier = parseTierFlag(args);
 
   const server = await createServer({
@@ -144,7 +158,7 @@ async function runWrap(args: string[]): Promise<void> {
         targetDir,
         targetMaxTokens: maxTokens,
         knowledgePaths,
-        specialistPaths,
+        specialistBanks,
         initialTier,
       }),
     ],
@@ -158,11 +172,12 @@ async function runWrap(args: string[]): Promise<void> {
  * Speaks tornus.json + HttpHostAdapter (GET snapshot + verify.command + POST reload) with Snap System-1 routing!
  */
 async function runConnect(args: string[]): Promise<void> {
-  const flagValues = new Set(
-    ["--max-tokens", "--knowledge", "--specialist", "--tier", "--once"]
+  const flagValues = new Set([
+    ...["--max-tokens", "--knowledge", "--tier", "--once"]
       .map((f) => parseFlag(args, f))
-      .filter((v): v is string => Boolean(v))
-  );
+      .filter((v): v is string => Boolean(v)),
+    ...parseAllFlags(args, "--specialist"),
+  ]);
   const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
   const rawTarget = positional[0];
   if (!rawTarget) {
@@ -173,15 +188,15 @@ async function runConnect(args: string[]): Promise<void> {
   const cfg = loadTornusConfig(repoRoot);
   const maxTokens = parseFlag(args, "--max-tokens") ? Number(parseFlag(args, "--max-tokens")) : 3_400_000;
   const knowledgePaths = parseKnowledgeFlags(args);
-  const specialistPaths = parseSpecialistFlags(args);
+  const specialistBanks = parseSpecialistBanks(args);
   const initialTier = parseTierFlag(args);
   const onceInstruction = parseFlag(args, "--once");
 
   const packed = packWrappedAppContext(targetDir, maxTokens, knowledgePaths);
   const adapter = createHostAdapter(packed.manifest);
   const snapRouter = new SnapRouter(new SnapClient(cfg));
-  const specialist = specialistPaths.length > 0 ? new SpecialistBrain(cfg, specialistPaths) : null;
-  const session = new TornusSession(cfg, packed, { adapter, snapRouter, specialist });
+  const cacheFabric = specialistBanks.length > 0 ? new KvCacheFabric(cfg, specialistBanks) : null;
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric });
   if (initialTier) session.setTier(initialTier);
 
   console.log(

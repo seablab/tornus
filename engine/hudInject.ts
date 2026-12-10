@@ -256,6 +256,47 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         overflow-y: auto;
       }
 
+      /* Smart Clarify Card (shown when Snap flags an underspecified prompt) */
+      .clarify-card {
+        position: fixed;
+        bottom: 112px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(720px, calc(100vw - 32px));
+        background: rgba(11, 15, 23, 0.94);
+        backdrop-filter: blur(18px);
+        border: 1px solid rgba(167, 139, 250, 0.5);
+        border-radius: 16px;
+        padding: 13px 16px;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .clarify-card.open { display: flex; }
+      .clarify-opts {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 8px;
+      }
+      .clarify-opt {
+        text-align: left;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(167, 139, 250, 0.35);
+        border-radius: 11px;
+        padding: 9px 11px;
+        color: #f0f4f8;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        transition: all 0.15s ease;
+      }
+      .clarify-opt:hover {
+        background: rgba(139, 92, 246, 0.22);
+        border-color: rgba(196, 181, 253, 0.75);
+      }
+
       /* Runtime error toast */
       .err-toast {
         position: fixed;
@@ -389,6 +430,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div id="layers-content" class="layer-card"></div>
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
           <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
+          <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
+          <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Warm all attached KV Cache Fabric Specialist banks">Prime Fabric</button>
           <button id="reset-hud-btn" class="btn-sm" title="Reset malleable Tornus HUD theme back to defaults">Reset HUD</button>
         </div>
       </div>
@@ -402,6 +445,14 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <span id="err-text"></span>
       <button id="fix-err-btn" class="btn-sm">Auto-Fix</button>
       <button id="dismiss-err-btn" class="btn-sm">Dismiss</button>
+    </div>
+
+    <div id="clarify-card" class="clarify-card interactive">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span id="clarify-question" style="font-size:13px;font-weight:600;color:#e9d8fd;"></span>
+        <button id="clarify-skip-btn" class="btn-sm">Skip — run as-is</button>
+      </div>
+      <div id="clarify-opts" class="clarify-opts"></div>
     </div>
 
     <div id="progress-card" class="progress-card interactive">
@@ -458,7 +509,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
   const keepWarmBtn = $("keepwarm-btn");
+  const clarifyToggleBtn = $("clarify-toggle-btn");
+  const primeFabricBtn = $("prime-fabric-btn");
   const resetHudBtn = $("reset-hud-btn");
+  const clarifyCard = $("clarify-card");
+  const clarifyQuestion = $("clarify-question");
+  const clarifyOpts = $("clarify-opts");
+  const clarifySkipBtn = $("clarify-skip-btn");
   const drawer = $("drawer");
   const layersContent = $("layers-content");
   const historyContent = $("history-content");
@@ -488,6 +545,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let lastRuntimeErr = null;
   let activeAbortController = null;
   let currentTier = "systems";
+  let smartClarifyEnabled = false;
+  let pendingRawInstruction = "";
   let lastStatusSnapshot = null;
 
   function fmtDurShort(ms) {
@@ -649,8 +708,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     lastStatusSnapshot = st;
     if (st.hudTheme) applyHudTheme(st.hudTheme);
     const tok = st.combinedContextTokens || st.lastMeasuredPromptTokens || st.estContextTokens || 0;
-    const specBadge = st.specialist ? " (2 brains)" : "";
+    const totalBrains = st.fabric?.totalBrains || (st.specialist ? 2 : 1);
+    const specBadge = totalBrains > 1 ? " (" + totalBrains + " brains)" : "";
     tokensPill.textContent = (tok / 1_000_000).toFixed(2) + "M tok" + specBadge + " · " + st.totalFiles + " files";
+    primeFabricBtn.style.display = st.fabric && st.fabric.specialistBanksCount > 0 ? "" : "none";
     updateCacheBadge(st);
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
     currentTier = st.activeTier === "content" ? "content" : "systems";
@@ -667,16 +728,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const l2b = st.layers?.layer2b_systems;
     const l2a = st.layers?.layer2a_content;
     const ex = st.excludedStats;
+    const fab = st.fabric;
     const spec = st.specialist;
-    const specRow = spec
-      ? \`<div class="layer-row"><span class="muted">Brain B Specialist (\${escapeHtml(spec.label)})</span><span class="mono">\${(((spec.lastMeasuredPromptTokens || spec.estTokens) / 1e6)).toFixed(2)}M tok · \${spec.primed ? spec.lastCachePct.toFixed(1) + "% cache" : "cold"}</span></div>\`
-      : "";
+    const fabricRows =
+      fab && fab.banks && fab.banks.length > 0
+        ? \`<div class="layer-row"><span class="muted">KV Cache Fabric (\${fab.totalBrains} brains · TPM \${fab.tpmUtilizationPct}%)</span><span class="mono">\${(fab.combinedContextPoolTokens / 1e6).toFixed(2)}M pool</span></div>\` +
+          fab.banks
+            .map((b) => \`<div class="layer-row"><span class="muted">↳ \${escapeHtml(b.id)}: \${escapeHtml(b.label)}</span><span class="mono">\${(((b.status.lastMeasuredPromptTokens || b.status.estTokens) / 1e6)).toFixed(2)}M · \${b.status.primed ? b.status.lastCachePct.toFixed(1) + "%" : "cold"}</span></div>\`)
+            .join("")
+        : spec
+          ? \`<div class="layer-row"><span class="muted">Brain B Specialist (\${escapeHtml(spec.label)})</span><span class="mono">\${(((spec.lastMeasuredPromptTokens || spec.estTokens) / 1e6)).toFixed(2)}M tok · \${spec.primed ? spec.lastCachePct.toFixed(1) + "% cache" : "cold"}</span></div>\`
+          : "";
     layersContent.innerHTML = \`
       <div class="layer-row"><span class="muted">Layer 0 (Excluded substrate)</span><span class="mono">0 tok (\${ex?.filesSkipped ?? 0} skipped)</span></div>
       <div class="layer-row"><span class="muted">Layer 1 (Frozen engine/invariants)</span><span class="mono">\${((l1?.estTokens ?? 0)/1e6).toFixed(2)}M tok (\${l1?.files ?? 0} files)</span></div>
       <div class="layer-row"><span class="muted">Layer 2B (Systems · \${currentTier === "systems" ? "UNLOCKED" : "LOCKED"})</span><span class="mono">\${((l2b?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2b?.files ?? 0} files)</span></div>
       <div class="layer-row"><span class="muted">Layer 2A (Content & UI · OPEN)</span><span class="mono">\${((l2a?.estTokens ?? 0)/1e3).toFixed(1)}K tok (\${l2a?.files ?? 0} files)</span></div>
-      \${specRow}
+      \${fabricRows}
       <div class="layer-row"><span class="muted">Manifest / Adapter</span><span class="mono">\${escapeHtml(st.manifestName || "auto")} · \${escapeHtml(st.adapterKind || "vite")}</span></div>
       <div class="layer-row"><span class="muted">Turn-1 Prefix Hash</span><span class="mono">\${st.prefixHash}</span></div>
       <div class="layer-row"><span class="muted">System-2 + System-1</span><span class="mono">\${st.model} + \${st.snapModel} (\${st.snapTotalCalls || 0} routes)</span></div>
@@ -1008,6 +1076,50 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const clean = (text || "").trim();
     if (!clean || busy) return;
     const isAutoHeal = Boolean(opts && opts.isAutoHeal);
+    const skipClarify = Boolean(opts && opts.skipClarify);
+    clarifyCard.classList.remove("open");
+
+    if (!isAutoHeal && !skipClarify && smartClarifyEnabled) {
+      try {
+        sendBtn.disabled = true;
+        const cr = await fetch("/api/tornus/clarify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ instruction: clean }),
+        });
+        if (cr.ok) {
+          const plan = await cr.json();
+          if (plan && plan.needed && Array.isArray(plan.options) && plan.options.length >= 2) {
+            pendingRawInstruction = clean;
+            clarifyQuestion.textContent = plan.question || "Pick the direction you want:";
+            clarifyOpts.innerHTML = "";
+            for (const opt of plan.options) {
+              const btn = document.createElement("button");
+              btn.className = "clarify-opt";
+              btn.innerHTML =
+                '<div style="font-weight:600;font-size:12px;color:#fff;">' +
+                escapeHtml(opt.label) +
+                '</div><div style="font-size:11px;color:rgba(226,232,240,0.75);">' +
+                escapeHtml(opt.description || "") +
+                "</div>";
+              btn.addEventListener("click", () => {
+                clarifyCard.classList.remove("open");
+                void submitInstruction(opt.refinedInstruction || clean, { skipClarify: true });
+              });
+              clarifyOpts.appendChild(btn);
+            }
+            clarifyCard.classList.add("open");
+            sendBtn.disabled = false;
+            return;
+          }
+        }
+      } catch {
+        // Proceed straight to mutation if clarify endpoint fails
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
     if (!isAutoHeal) promptInput.value = "";
     const liveState = collectLiveSnapshot();
     await streamSsePost(
@@ -1066,6 +1178,37 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       });
       if (r.ok) renderStatus((await r.json()).status);
     } catch {}
+  });
+
+  clarifyToggleBtn.addEventListener("click", () => {
+    smartClarifyEnabled = !smartClarifyEnabled;
+    clarifyToggleBtn.textContent = smartClarifyEnabled ? "Smart Clarify: On" : "Smart Clarify: Off";
+    clarifyToggleBtn.style.borderColor = smartClarifyEnabled ? "rgba(167, 139, 250, 0.7)" : "";
+  });
+
+  clarifySkipBtn.addEventListener("click", () => {
+    clarifyCard.classList.remove("open");
+    if (pendingRawInstruction) {
+      const raw = pendingRawInstruction;
+      pendingRawInstruction = "";
+      void submitInstruction(raw, { skipClarify: true });
+    }
+  });
+
+  primeFabricBtn.addEventListener("click", async () => {
+    if (busy) return;
+    primeFabricBtn.disabled = true;
+    primeFabricBtn.textContent = "Priming Fabric...";
+    try {
+      const r = await fetch("/api/tornus/fabric/prime", { method: "POST" });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.status) renderStatus(d.status);
+      }
+    } catch {} finally {
+      primeFabricBtn.disabled = false;
+      primeFabricBtn.textContent = "Prime Fabric";
+    }
   });
 
   resetHudBtn.addEventListener("click", async () => {

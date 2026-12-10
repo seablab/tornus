@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createHostAdapter, type HostAdapter } from "./adapter";
+import { KvCacheFabric, type CacheFabricStatus } from "./cacheFabric";
 import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
 import type { MalleabilityTier } from "./manifest";
@@ -36,7 +37,7 @@ export interface MutationTurnRecord {
   autoHealed?: boolean;
   hudThemeChanged?: boolean;
   snapRoute?: SnapRouteDecision;
-  specialistConsulted?: { label: string; elapsedMs: number; cachePct: number; usd: number };
+  specialistConsulted?: { bankId?: string; label: string; elapsedMs: number; cachePct: number; usd: number };
   attempts: number;
   backups: FileBackup[];
   messageCountAdded: number;
@@ -65,6 +66,7 @@ export interface SessionStatus {
   lastPrimeMs: number | null;
   combinedContextTokens: number;
   specialist: SpecialistStatus | null;
+  fabric: CacheFabricStatus | null;
   snapTotalCalls: number;
   lastSnapRoute: SnapRouteDecision | null;
   hudTheme: TornusHudTheme | null;
@@ -108,14 +110,14 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   <replacement lines>",
       "   <<<END>>>",
       "   <<<DELETE world/src/modules/<existing>.ts>>>",
-      "   - For new files or small files under ~180 lines, emit one clean `<<<CREATE world/src/modules/<name>.ts>>>` block. For targeted changes (< 35% modified) to an existing file over ~180 lines, prefer surgical `<<<REPLACE world/src/modules/<existing>.ts>>>...<<<WITH>>>...<<<END>>>` blocks with exact verbatim anchors instead of re-emitting the entire file (saves 40–80s of output streaming).",
-      "2. STRICT MODULE ARCHITECTURE:",
-      "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly rather than creating a separate monkey-patch module, or subscribe to `scope.onEvent('module_swapped', ...)` if cross-module re-binding is needed.",
+      "   - For new files or small files under ~180 lines, emit one clean `<<<CREATE world/src/modules/<name>.ts>>>` block. For targeted changes (< 35% modified) to an existing file over ~180 lines, prefer surgical `<<<REPLACE world/src/modules/<existing>.ts>>>...<<<WITH>>>...<<<END>>>` blocks with exact verbatim anchors instead of re-emitting the entire file (saves 40–80s of output streaming). When adding a substantial new subsystem on top of a large existing module (> 450 lines), you may also expose clean hooks via `runtime.shared.set(...)` and add a crisp companion module (`world/src/modules/<subFeature>.ts`) instead of rewriting 800+ unchanged lines!",
+      "2. STRICT MODULE ARCHITECTURE & MANAGED LAYER-1 PRIMITIVES:",
+      "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly (or compose via `runtime.shared` + `scope.onEvent('module_swapped', ...)`).",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
-      "   - ALWAYS register every created Three.js mesh/group/light via `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), every Cannon-es body via `scope.addBody(body, mesh)` (max 64/module), periodic timers via `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module, auto-cleared on hot-swap!), every click handler via `scope.onClickObject(...)` or `scope.onCanvasClick(...)` (automatically fires from center crosshair when FPS Pointer-Lock `F` is active, or use `runtime.getAimRay()`), every UI button/slider/toggle via `scope.addControl(...)`, and every world event listener via `scope.onEvent(...)`.",
-      "   - For vehicles, aircraft, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m ground walk clamp so your module can drive `runtime.camera` freely; `core.ts` uses `logarithmicDepthBuffer: true`, and modules may update `runtime.camera.far` / `fov` + `updateProjectionMatrix()` as needed for large-scale scenes, restoring defaults in `scope.onCleanup`) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically when exiting above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`—`warpTo` should auto-board the user if on foot and orient upright (`Matrix4.lookAt`) so navigation/waypoint modules compose cleanly with vehicles.",
+      "   - ALWAYS use Layer-1 managed `scope` primitives (auto-cleaned on HMR swap/Undo, Shadow-DOM prompt-safe, zero leaks!): `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), `scope.addBody(body, mesh)` (max 64/module), `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module), `scope.addControl(...)` (top-left tray), `scope.addOverlay(el)` (for custom HUDs, minimaps, selection boxes, modals — NEVER raw `document.body.appendChild`!), `scope.isKeyDown(code)` / `scope.onKeyDown(fn)` / `scope.onKeyUp(fn)` (NEVER raw `window.addEventListener('keydown')` — Layer 1 automatically blocks key leaks while typing in Tornus's Shadow-DOM prompt bar!), `scope.onPointerDown/Move/Up(fn)`, `scope.onWheel(fn)`, `scope.onContextMenu(fn)` (auto-prevents browser right-click menu!), `scope.onClickObject(...)` / `scope.onCanvasClick(...)`, and `scope.onEvent(...)`.",
+      "   - Spatial picking & camera overrides: use `runtime.screenToWorldRay(clientX, clientY)`, `runtime.raycastGround(clientX, clientY, planeY?)`, and `runtime.getEntityBounds(obj)` instead of hand-rolling NDC/Raycaster boilerplate. For custom camera modes (vehicles, flight, RTS top-down/isometric, racing chase-cam, third-person RPG), call `runtime.setCameraOverride(scope.id, { disablePointerLockKey: true })` (releases ±75m ground walk clamp, suppresses default drag-look, and prevents `KeyF` from hijacking custom controls; `core.ts` uses `logarithmicDepthBuffer: true`, and modules may update `runtime.camera.far` / `fov` + `updateProjectionMatrix()`, restoring defaults in `scope.onCleanup`) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`.",
       "   - Atmospheric & lighting handoff: `environment.ts` automatically fades `starter_sky_dome`, fog, and the starter meadow smoothly into deep black (`#02040a`) as camera distance passes `75m–340m` (exposing `runtime.shared.get('spaceBlend')`), and `lighting.ts` automatically cross-fades courtyard directional/hemisphere lights down at altitude whenever a distant light source (`> 500m`) is present—so high-altitude/large-scale modules should leave `environment.ts` untouched and use `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) for long-range primary light sources.",
       "   - Live Runtime Introspection (`LIVE RUNTIME STATE`): every request includes live browser telemetry—`world` (`camera`, `lights`, `topObjects`, `sharedKeys`, `warnings`, `errors`), `dom` (`controls`, `fixedOverlays`, `layoutWarnings`), and `runtimeErrors`. Inspect it before writing code: fix any reported `runtimeErrors`, `layoutWarnings` (HUD overlaps or offscreen overflow), or duplicate-object `warnings`, reuse existing `sharedKeys` bridges cleanly, and compute moving targets dynamically via `getWorldPosition()` rather than stale startup snapshots.",
       "   - HUD safe zones: Tornus's top-right status bar occupies `top: 16px; right: 16px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place custom right-side overlays at `top >= 68px; right: 16px` with `max-height: calc(100vh - 200px)` so nothing overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
@@ -167,6 +169,7 @@ export interface TornusSessionDeps {
   adapter?: HostAdapter;
   snapRouter?: SnapRouter;
   specialist?: SpecialistBrain | null;
+  cacheFabric?: KvCacheFabric | null;
   hudTheme?: HudThemeStore | null;
 }
 
@@ -175,6 +178,7 @@ export class TornusSession {
   private readonly adapter: HostAdapter;
   private readonly snapRouter?: SnapRouter;
   private readonly specialist?: SpecialistBrain | null;
+  private readonly cacheFabric?: KvCacheFabric | null;
   private readonly hudTheme?: HudThemeStore | null;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
@@ -212,7 +216,10 @@ export class TornusSession {
     const deps: TornusSessionDeps = isAdapter ? { adapter: adapterOrDeps as HostAdapter } : ((adapterOrDeps as TornusSessionDeps) ?? {});
     this.adapter = deps.adapter ?? createHostAdapter(packed.manifest);
     this.snapRouter = deps.snapRouter;
-    this.specialist = deps.specialist ?? null;
+    this.cacheFabric =
+      deps.cacheFabric ??
+      (deps.specialist ? new KvCacheFabric(cfg, [{ id: "bank_1", brain: deps.specialist }]) : null);
+    this.specialist = deps.specialist ?? this.cacheFabric?.getPrimaryBrain() ?? null;
     this.hudTheme = deps.hudTheme ?? null;
     this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
@@ -271,6 +278,7 @@ export class TornusSession {
         this.lastMeasuredPromptTokens = res.usage.promptTokens;
         this.lastCachePct = res.usage.cachePct;
         this.lastCacheTouchAt = Date.now();
+        this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
         this.totalUsd += res.usage.estimatedUsd;
         this.logReceipt({
           kind: "keepwarm",
@@ -316,9 +324,8 @@ export class TornusSession {
         const sinceTouchMs = this.lastCacheTouchAt ? Date.now() - this.lastCacheTouchAt : Infinity;
         if (sinceTouchMs >= 210_000) {
           void this.keepWarmPing().catch(() => {});
-          if (this.specialist && this.specialist.getStatus().primed) {
-            void this.specialist.keepWarmPing().catch(() => {});
-          }
+        } else if (this.cacheFabric && this.cacheFabric.hasBanks()) {
+          void this.cacheFabric.keepWarmStalestBank().catch(() => {});
         }
       }, 30_000);
       this.keepWarmTimer.unref?.();
@@ -416,8 +423,9 @@ export class TornusSession {
         : 0;
     const specStatus = this.specialist ? this.specialist.getStatus() : null;
     const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
-    const brainBTok = specStatus ? specStatus.lastMeasuredPromptTokens || specStatus.estTokens : 0;
-    const totalWithSpecUsd = this.totalUsd + (specStatus?.totalUsd ?? 0);
+    const fabricStatus = this.cacheFabric ? this.cacheFabric.getStatus(brainATok) : null;
+    const combinedContextTokens = fabricStatus ? fabricStatus.combinedContextPoolTokens : brainATok;
+    const totalWithSpecUsd = this.totalUsd + (this.cacheFabric ? this.cacheFabric.getTotalUsd() : 0);
     return {
       mode: this.packed.mode,
       rootDir: this.packed.rootDir,
@@ -439,8 +447,9 @@ export class TornusSession {
       cacheTtlMs: this.cacheTtlMs,
       autoKeepWarm: this.autoKeepWarm,
       lastPrimeMs: this.lastPrimeMs,
-      combinedContextTokens: brainATok + brainBTok,
+      combinedContextTokens,
       specialist: specStatus,
+      fabric: fabricStatus,
       snapTotalCalls: this.snapTotalCalls,
       lastSnapRoute: this.lastSnapRoute,
       hudTheme: this.hudTheme ? this.hudTheme.get() : null,
@@ -535,6 +544,7 @@ export class TornusSession {
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
       this.lastCacheTouchAt = Date.now();
+      this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
       this.lastPrimeMs = res.elapsedMs;
       this.totalUsd += res.usage.estimatedUsd;
 
@@ -588,12 +598,14 @@ export class TornusSession {
       // 1. SubQ Snap System-1 Router (~150ms, ~$0.00002): classify scope, surface (2A/2B/HUD), and Specialist need!
       let snapRoute: SnapRouteDecision | undefined;
       if (this.snapRouter && !opts?.isAutoHeal) {
+        const fabricBanks = this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
         snapRoute = await this.snapRouter.route({
           instruction: cleanInstruction,
           mode: this.packed.mode,
           activeTier: this.activeTier,
-          hasSpecialist: Boolean(this.specialist),
+          hasSpecialist: Boolean(this.cacheFabric?.hasBanks()),
           specialistLabel: this.specialist?.getStatus().label,
+          specialistBanks: fabricBanks,
           existingModules: this.packed.files
             .filter((f) => f.layer === "layer2_malleable")
             .map((f) => f.relPath),
@@ -657,27 +669,29 @@ export class TornusSession {
       }
       const estMs = est.midMs;
 
-      // 3. Optional Dual-Savant Brain-B Specialist Consultation when Snap flags deep external corpus need
+      // 3. Optional KV Cache Fabric Specialist Bank Consultation when Snap routes to a specialist bank
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
-      if (snapRoute?.consultSpecialist && this.specialist) {
-        const specLabel = this.specialist.getStatus().label;
+      if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.hasBanks()) {
+        const targetBankId = snapRoute.targetSpecialistBankId ?? undefined;
+        const targetDesc = this.cacheFabric.getBankDescriptors().find((b) => b.id === targetBankId) ?? this.cacheFabric.getBankDescriptors()[0];
         onEvent?.({
           type: "phase",
           phase: "specialist",
-          message: `Consulting Brain B Specialist (${specLabel})...`,
+          message: `Consulting KV Cache Fabric bank "${targetDesc?.label ?? "Specialist"}"...`,
           estimatedMs: est.midMs,
           estimatedMinMs: est.minMs,
           estimatedMaxMs: est.maxMs,
         });
-        const specRes = await this.specialist.consult(cleanInstruction, signal);
+        const specRes = await this.cacheFabric.consult(cleanInstruction, targetBankId, signal);
         specialistConsulted = {
+          bankId: specRes.bankId,
           label: specRes.label,
           elapsedMs: specRes.elapsedMs,
           cachePct: specRes.usage.cachePct,
           usd: specRes.usage.estimatedUsd,
         };
-        specialistBriefBlock = `\n\nBRAIN-B SPECIALIST BRIEF (${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
+        specialistBriefBlock = `\n\nKV CACHE FABRIC SPECIALIST BRIEF (${specRes.bankId}: ${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
       }
 
       const resolvedState = liveState ?? (await this.adapter.snapshot()) ?? undefined;
@@ -749,6 +763,7 @@ export class TornusSession {
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
       this.lastCacheTouchAt = Date.now();
+      this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
       this.totalUsd += res.usage.estimatedUsd;
 
       let totalElapsedMs = res.elapsedMs;

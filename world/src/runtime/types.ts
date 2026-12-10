@@ -138,6 +138,24 @@ export interface ModuleScope {
   onCanvasClick(handler: (ray: THREE.Ray, hit: THREE.Intersection | null) => void): void;
   /** Register a live UI control (button, slider, or toggle) in the top-left World Controls tray. */
   addControl(spec: ControlSpec): void;
+  /** Mount a custom DOM overlay (HUD, minimap, selection marquee, modal, inspector) inside the managed overlay root — auto-removed on HMR swap/Undo! */
+  addOverlay<T extends HTMLElement>(el: T): T;
+  /** Poll whether a keyboard key (KeyboardEvent.code, e.g. 'KeyW', 'Space', 'ShiftLeft') is currently held (automatically false while typing in Tornus HUD or any input). */
+  isKeyDown(code: string): boolean;
+  /** Subscribe to keydown events (automatically ignores typing inside inputs/Shadow-DOM HUD; auto-removed on HMR swap/Undo). */
+  onKeyDown(handler: (e: KeyboardEvent) => void): void;
+  /** Subscribe to keyup events (auto-removed on HMR swap/Undo). */
+  onKeyUp(handler: (e: KeyboardEvent) => void): void;
+  /** Subscribe to canvas pointerdown events (auto-removed on HMR swap/Undo). */
+  onPointerDown(handler: (e: PointerEvent) => void): void;
+  /** Subscribe to window pointermove events (auto-removed on HMR swap/Undo). */
+  onPointerMove(handler: (e: PointerEvent) => void): void;
+  /** Subscribe to window pointerup events (auto-removed on HMR swap/Undo). */
+  onPointerUp(handler: (e: PointerEvent) => void): void;
+  /** Subscribe to canvas mouse-wheel events (auto-removed on HMR swap/Undo). */
+  onWheel(handler: (e: WheelEvent) => void): void;
+  /** Subscribe to canvas right-click (contextmenu) events — automatically suppresses the browser context menu and auto-removes on HMR swap/Undo! */
+  onContextMenu(handler: (e: MouseEvent) => void): void;
   /** Subscribe to world events (e.g. 'pillar_collapsed', 'npc_spoke', 'explosion'). */
   onEvent(eventType: string, handler: (event: WorldEvent) => void): void;
 }
@@ -218,11 +236,24 @@ export interface TornusRuntime {
   togglePointerLock(): void;
   /** Ray extending straight out from the center crosshair / camera look direction. */
   getAimRay(): THREE.Ray;
+  /** True when the user is currently typing inside any text input, textarea, or Tornus's Shadow-DOM prompt bar. */
+  isInputFocused(): boolean;
+  /** Project screen client coordinates (clientX, clientY) through the active camera into a world-space THREE.Ray. */
+  screenToWorldRay(clientX: number, clientY: number): THREE.Ray;
+  /** Intersect screen client coordinates with the horizontal plane y = planeY (default 0) and snap Y to terrain height when planeY is omitted. */
+  raycastGround(clientX: number, clientY: number, planeY?: number): THREE.Vector3 | null;
+  /** Compute accurate world-space bounding box center, size, min, and max for any Object3D (ideal for seating, docking, stacking, or collision sizing). */
+  getEntityBounds(obj: THREE.Object3D): {
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+    min: THREE.Vector3;
+    max: THREE.Vector3;
+  };
   /**
-   * Hand camera/movement control to a vehicle/spaceship/flight module (disables ground snapping & ±75m walk clamp).
-   * Automatically released when the owning module unmounts or hot-swaps!
+   * Hand camera/movement control to a vehicle, RTS, racing, or third-person module (disables ground snapping, ±75m walk clamp, and default drag-look).
+   * Pass `{ disablePointerLockKey: true }` if your module uses the `F` key or custom cursor interactions. Automatically released on unmount/hot-swap!
    */
-  setCameraOverride(moduleId: string | null): void;
+  setCameraOverride(moduleId: string | null, opts?: { disablePointerLockKey?: boolean }): void;
   /** Teleport the walking player position cleanly (e.g., exiting a spaceship back at a landing pad or waypoint). */
   setPlayerPosition(x: number, y: number, z: number, yaw?: number, pitch?: number): void;
   /** Broadcast a named world event to all active modules & NPCs. */

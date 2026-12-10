@@ -6,10 +6,12 @@ import path from "node:path";
 import test from "node:test";
 import * as esbuild from "esbuild";
 import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
+import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
 import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
+import { parseClarificationJson } from "../engine/intentClarifier";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
@@ -577,4 +579,71 @@ test("Layer-1 audio lifecycle hooks, preemptible Keep-Warm, and large-file surgi
   assert.match(sessionSrc, /surgical `<<<REPLACE/, "World prompt must guide surgical REPLACE on large existing files");
   assert.match(sessionSrc, /localToWorld/, "World prompt must instruct target-object world-transform alignment");
   assert.match(sessionSrc, /onStart, onEnd/, "World prompt must expose Layer-1 audio.speak lifecycle hooks");
+});
+
+test("KvCacheFabric manages multi-bank Context Pool, rolling 60s TPM budget, and scaling-law telemetry", () => {
+  const specs = KvCacheFabric.parseSpecs(
+    ["python-tui=examples/python-tui", "demo-kanban=examples/demo-app"],
+    repoRoot
+  );
+  assert.equal(specs.length, 2);
+  assert.equal(specs[0].id, "python_tui");
+  assert.equal(specs[1].id, "demo_kanban");
+
+  const cfg = loadTornusConfig(repoRoot);
+  const fabric = new KvCacheFabric(cfg, specs, { tpmLimitPerMin: 4_500_000 });
+  const st0 = fabric.getStatus(1_694_000);
+  assert.equal(st0.totalBrains, 3, "Brain A + 2 Specialist banks = 3 brains");
+  assert.equal(st0.specialistBanksCount, 2);
+  assert.ok(st0.combinedContextPoolTokens > 1_694_000);
+  assert.ok(st0.sustainablePoolTokensAlpha1 > 10_000_000 && st0.sustainablePoolTokensAlpha1 < 15_000_000);
+  assert.equal(st0.sustainablePoolTokensAlpha01, st0.sustainablePoolTokensAlpha1 * 10);
+
+  // Rolling TPM guard check (failing control when exceeding 85% budget)
+  fabric.recordTokenUsage(3_500_000);
+  assert.equal(fabric.canFitInTpmBudget(1_000_000, 0.85), false, "Failing control: must guard TPM when >85% utilized");
+  assert.equal(fabric.canFitInTpmBudget(200_000, 0.85), true);
+
+  // Session exposes fabric status & combined pool tokens
+  const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));
+  const session = new TornusSession(cfg, packed, { cacheFabric: fabric });
+  const sst = session.getStatus();
+  assert.ok(sst.fabric && sst.fabric.totalBrains === 3);
+  assert.equal(sst.combinedContextTokens, sst.fabric.combinedContextPoolTokens);
+});
+
+test("IntentClarifier JSON parser and Snap ambiguity detector handle clear vs underspecified prompts", () => {
+  const valid = parseClarificationJson(
+    '```json\n{"question":"Which racing feel do you want?","options":[{"id":"opt_1","label":"Arcade Drift","description":"Tight drifting + nitro","refinedInstruction":"Build an arcade drift circuit with nitro boost"},{"id":"opt_2","label":"Off-Road Rally","description":"Jumps and dirt physics","refinedInstruction":"Build an off-road rally course with jumps"}]}\n```',
+    "make a racing game"
+  );
+  assert.equal(valid.needed, true);
+  assert.equal(valid.options.length, 2);
+  assert.equal(valid.options[0].label, "Arcade Drift");
+
+  // Failing control: malformed / empty JSON safely returns needed=false
+  assert.equal(parseClarificationJson("not json at all", "test").needed, false);
+  assert.equal(parseClarificationJson('{"question":"Only one","options":[{"label":"A"}]}', "test").needed, false);
+
+  // Heuristic ambiguity detection
+  assert.equal(heuristicRoute({ instruction: "make this an rpg", hasSpecialist: false }).clarity, "ambiguous");
+  assert.equal(heuristicRoute({ instruction: "Change the orb color to emerald green", hasSpecialist: false }).clarity, "clear");
+});
+
+test("Layer-1 universal input, overlay, raycast, and bounds primitives are wired in core.ts and exposed to Savant", () => {
+  const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
+  assert.match(coreSrc, /composedPath/, "core.ts must guard Shadow-DOM prompt inputs via composedPath()");
+  assert.match(coreSrc, /screenToWorldRay/, "core.ts must expose runtime.screenToWorldRay()");
+  assert.match(coreSrc, /raycastGround/, "core.ts must expose runtime.raycastGround()");
+  assert.match(coreSrc, /getEntityBounds/, "core.ts must expose runtime.getEntityBounds()");
+  assert.match(coreSrc, /addOverlay:/, "core.ts must expose scope.addOverlay()");
+  assert.match(coreSrc, /onContextMenu:/, "core.ts must expose scope.onContextMenu()");
+
+  const cfg = loadTornusConfig(repoRoot);
+  const worldSession = new TornusSession(cfg, packWorldContext(repoRoot, 1_850_000));
+  const worldSys = (worldSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+  assert.match(worldSys, /scope\.isKeyDown/, "World system prompt must instruct Savant to use managed scope.isKeyDown()");
+  assert.match(worldSys, /scope\.addOverlay/, "World system prompt must instruct Savant to use managed scope.addOverlay()");
+  assert.match(worldSys, /runtime\.raycastGround/, "World system prompt must instruct Savant to use runtime.raycastGround()");
+  assert.match(worldSys, /disablePointerLockKey/, "World system prompt must expose disablePointerLockKey camera override option");
 });

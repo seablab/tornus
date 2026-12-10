@@ -25,6 +25,14 @@ interface MountedModuleRecord {
   objectClicks: Array<{ obj: THREE.Object3D; handler: (hit: THREE.Intersection) => void }>;
   canvasClicks: Array<(ray: THREE.Ray, hit: THREE.Intersection | null) => void>;
   controlEls: HTMLElement[];
+  overlayEls: HTMLElement[];
+  keyDownHandlers: Array<(e: KeyboardEvent) => void>;
+  keyUpHandlers: Array<(e: KeyboardEvent) => void>;
+  pointerDownHandlers: Array<(e: PointerEvent) => void>;
+  pointerMoveHandlers: Array<(e: PointerEvent) => void>;
+  pointerUpHandlers: Array<(e: PointerEvent) => void>;
+  wheelHandlers: Array<(e: WheelEvent) => void>;
+  contextMenuHandlers: Array<(e: MouseEvent) => void>;
   eventHandlers: Array<{ type: string; handler: (e: WorldEvent) => void }>;
   slowFrameStrikes: number;
   errorStrikes: number;
@@ -61,6 +69,8 @@ export interface RuntimeDiagnostics {
     visible: boolean;
     childCount: number;
     position: { x: number; y: number; z: number };
+    size?: { x: number; y: number; z: number };
+    rotationY?: number;
   }>;
   warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
@@ -95,6 +105,7 @@ export class TornusCore implements TornusRuntime {
 
   private readonly canvas: HTMLCanvasElement;
   private readonly controlsTray: HTMLElement | null;
+  private readonly overlayRoot: HTMLElement | null;
   private readonly crosshairEl: HTMLElement | null;
   private readonly modules = new Map<string, MountedModuleRecord>();
   private readonly recentEvents: WorldEvent[] = [];
@@ -106,6 +117,7 @@ export class TornusCore implements TornusRuntime {
   private yaw = 0;
   private pitch = -0.08;
   private cameraOverrideOwner: string | null = null;
+  private disablePointerLockKey = false;
   private readonly keys = new Set<string>();
   private dragging = false;
   private dragMoved = false;
@@ -122,6 +134,7 @@ export class TornusCore implements TornusRuntime {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.controlsTray = document.getElementById("world-controls-tray");
+    this.overlayRoot = document.getElementById("world-overlay-root");
     this.crosshairEl = document.getElementById("fps-crosshair");
 
     this.scene = new THREE.Scene();
@@ -196,8 +209,63 @@ export class TornusCore implements TornusRuntime {
     return new THREE.Ray(this.camera.position.clone(), dir);
   }
 
-  setCameraOverride(moduleId: string | null): void {
+  isInputFocused(): boolean {
+    if (typeof document === "undefined") return false;
+    let active: Element | null = document.activeElement;
+    while (active && (active as HTMLElement).shadowRoot?.activeElement) {
+      active = (active as HTMLElement).shadowRoot!.activeElement;
+    }
+    if (!(active instanceof HTMLElement)) return false;
+    const tag = active.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
+  }
+
+  screenToWorldRay(clientX: number, clientY: number): THREE.Ray {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / w) * 2 - 1,
+      -((clientY - rect.top) / h) * 2 + 1
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.raycaster.ray.clone();
+  }
+
+  raycastGround(clientX: number, clientY: number, planeY?: number): THREE.Vector3 | null {
+    const ray = this.screenToWorldRay(clientX, clientY);
+    const targetY = planeY ?? 0;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -targetY);
+    const hit = new THREE.Vector3();
+    if (!ray.intersectPlane(plane, hit)) return null;
+    if (planeY === undefined) {
+      hit.y = this.getTerrainHeight(hit.x, hit.z);
+    }
+    return hit;
+  }
+
+  getEntityBounds(obj: THREE.Object3D): {
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+    min: THREE.Vector3;
+    max: THREE.Vector3;
+  } {
+    obj.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(obj);
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    if (box.isEmpty()) {
+      obj.getWorldPosition(center);
+      return { center, size, min: center.clone(), max: center.clone() };
+    }
+    box.getCenter(center);
+    box.getSize(size);
+    return { center, size, min: box.min.clone(), max: box.max.clone() };
+  }
+
+  setCameraOverride(moduleId: string | null, opts?: { disablePointerLockKey?: boolean }): void {
     this.cameraOverrideOwner = moduleId;
+    this.disablePointerLockKey = Boolean(moduleId && opts?.disablePointerLockKey);
     if (!moduleId) {
       this.camera.rotation.order = "YXZ";
       this.syncCamera();
@@ -332,8 +400,24 @@ export class TornusCore implements TornusRuntime {
     });
 
     const topObjects: RuntimeDiagnostics["topObjects"] = [];
+    const tmpBox = new THREE.Box3();
+    const tmpSize = new THREE.Vector3();
     for (const child of this.scene.children) {
       if (topObjects.length >= 32) break;
+      let sizeInfo: { x: number; y: number; z: number } | undefined;
+      if (!(child as THREE.Light).isLight) {
+        tmpBox.setFromObject(child);
+        if (!tmpBox.isEmpty()) {
+          tmpBox.getSize(tmpSize);
+          if (Number.isFinite(tmpSize.x) && tmpSize.x < 10_000) {
+            sizeInfo = {
+              x: Number(tmpSize.x.toFixed(2)),
+              y: Number(tmpSize.y.toFixed(2)),
+              z: Number(tmpSize.z.toFixed(2)),
+            };
+          }
+        }
+      }
       topObjects.push({
         name: child.name || `(${child.type})`,
         type: child.type,
@@ -344,6 +428,8 @@ export class TornusCore implements TornusRuntime {
           y: Number(child.position.y.toFixed(1)),
           z: Number(child.position.z.toFixed(1)),
         },
+        ...(sizeInfo ? { size: sizeInfo } : {}),
+        rotationY: Number(child.rotation.y.toFixed(2)),
       });
     }
 
@@ -416,6 +502,14 @@ export class TornusCore implements TornusRuntime {
       objectClicks: [],
       canvasClicks: [],
       controlEls: [],
+      overlayEls: [],
+      keyDownHandlers: [],
+      keyUpHandlers: [],
+      pointerDownHandlers: [],
+      pointerMoveHandlers: [],
+      pointerUpHandlers: [],
+      wheelHandlers: [],
+      contextMenuHandlers: [],
       eventHandlers: [],
       slowFrameStrikes: 0,
       errorStrikes: 0,
@@ -503,6 +597,37 @@ export class TornusCore implements TornusRuntime {
         this.controlsTray.appendChild(el);
         record.controlEls.push(el);
       },
+      addOverlay: <T extends HTMLElement>(el: T): T => {
+        const host = this.overlayRoot ?? document.body;
+        host.appendChild(el);
+        record.overlayEls.push(el);
+        return el;
+      },
+      isKeyDown: (code: string): boolean => {
+        if (this.isInputFocused()) return false;
+        return this.keys.has(code);
+      },
+      onKeyDown: (handler: (e: KeyboardEvent) => void) => {
+        record.keyDownHandlers.push(handler);
+      },
+      onKeyUp: (handler: (e: KeyboardEvent) => void) => {
+        record.keyUpHandlers.push(handler);
+      },
+      onPointerDown: (handler: (e: PointerEvent) => void) => {
+        record.pointerDownHandlers.push(handler);
+      },
+      onPointerMove: (handler: (e: PointerEvent) => void) => {
+        record.pointerMoveHandlers.push(handler);
+      },
+      onPointerUp: (handler: (e: PointerEvent) => void) => {
+        record.pointerUpHandlers.push(handler);
+      },
+      onWheel: (handler: (e: WheelEvent) => void) => {
+        record.wheelHandlers.push(handler);
+      },
+      onContextMenu: (handler: (e: MouseEvent) => void) => {
+        record.contextMenuHandlers.push(handler);
+      },
       onEvent: (eventType: string, handler: (event: WorldEvent) => void) => {
         record.eventHandlers.push({ type: eventType, handler });
       },
@@ -552,6 +677,9 @@ export class TornusCore implements TornusRuntime {
       disposeObject3D(obj);
     }
     for (const el of rec.controlEls) {
+      el.remove();
+    }
+    for (const el of rec.overlayEls) {
       el.remove();
     }
   }
@@ -604,10 +732,22 @@ export class TornusCore implements TornusRuntime {
     return wrap;
   }
 
-  private isTypingInUi(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  private isTypingInUi(eOrTarget: Event | EventTarget | null): boolean {
+    if (this.isInputFocused()) return true;
+    if (eOrTarget && typeof (eOrTarget as Event).composedPath === "function") {
+      for (const node of (eOrTarget as Event).composedPath()) {
+        if (node instanceof HTMLElement) {
+          const tag = node.tagName;
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    if (!(eOrTarget instanceof HTMLElement)) return false;
+    const tag = eOrTarget.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || eOrTarget.isContentEditable;
   }
 
   private bindInputs(): void {
@@ -618,15 +758,36 @@ export class TornusCore implements TornusRuntime {
     });
 
     window.addEventListener("keydown", (e) => {
-      if (this.isTypingInUi(e.target)) return;
-      if (e.code === "KeyF" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (this.isTypingInUi(e)) return;
+      if (e.code === "KeyF" && !this.disablePointerLockKey && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
         this.togglePointerLock();
         return;
       }
       this.keys.add(e.code);
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.keyDownHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
+      if (this.isTypingInUi(e)) return;
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.keyUpHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
     });
     window.addEventListener("blur", () => this.keys.clear());
 
@@ -638,6 +799,16 @@ export class TornusCore implements TornusRuntime {
 
     this.canvas.addEventListener("pointerdown", (e) => {
       void this.audio.unlock();
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.pointerDownHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
       if (e.button !== 0) return;
       if (this.isPointerLocked()) {
         // In native FPS mode, clicking fires directly along the center crosshair!
@@ -650,6 +821,35 @@ export class TornusCore implements TornusRuntime {
       this.lastPointerY = e.clientY;
     });
 
+    this.canvas.addEventListener("wheel", (e) => {
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.wheelHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    }, { passive: false });
+
+    this.canvas.addEventListener("contextmenu", (e) => {
+      let handled = false;
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.contextMenuHandlers) {
+          handled = true;
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+      if (handled) e.preventDefault();
+    });
+
     window.addEventListener("mousemove", (e) => {
       if (!this.isPointerLocked() || this.cameraOverrideOwner) return;
       this.yaw -= e.movementX * 0.0026;
@@ -658,18 +858,39 @@ export class TornusCore implements TornusRuntime {
     });
 
     window.addEventListener("pointermove", (e) => {
-      if (!this.dragging || this.isPointerLocked() || this.cameraOverrideOwner) return;
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.pointerMoveHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+      if (!this.dragging || this.isPointerLocked()) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       if (Math.abs(dx) + Math.abs(dy) > 3) this.dragMoved = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
+      if (this.cameraOverrideOwner) return;
       this.yaw -= dx * 0.0042;
       this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -1.25, 1.25);
       this.syncCamera();
     });
 
     window.addEventListener("pointerup", (e) => {
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.pointerUpHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
       if (!this.dragging) return;
       const wasClick = !this.dragMoved && e.target === this.canvas;
       this.dragging = false;

@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
 import { createHostAdapter } from "./adapter";
+import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
 import { buildHudScript } from "./hudInject";
 import { HudThemeStore } from "./hudTheme";
+import { IntentClarifier } from "./intentClarifier";
 import { KnowledgePipeline } from "./knowledgePipeline";
 import type { MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
@@ -12,7 +14,6 @@ import { SavantClient } from "./savantClient";
 import { TornusSession } from "./session";
 import { SnapClient } from "./snapClient";
 import { SnapRouter } from "./snapRouter";
-import { SpecialistBrain } from "./specialist";
 
 export interface TornusPluginOptions {
   mode: "world" | "wrap";
@@ -21,6 +22,7 @@ export interface TornusPluginOptions {
   targetMaxTokens?: number;
   knowledgePaths?: string[];
   specialistPaths?: string[];
+  specialistBanks?: FabricBankSpec[];
   initialTier?: MalleabilityTier;
 }
 
@@ -72,12 +74,16 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   const adapter = createHostAdapter(packed.manifest);
   const snapClient = new SnapClient(cfg);
   const snapRouter = new SnapRouter(snapClient);
+  const intentClarifier = new IntentClarifier(cfg);
   const hudTheme = new HudThemeStore(packed.rootDir, cfg);
-  const specialist =
-    options.specialistPaths && options.specialistPaths.length > 0
-      ? new SpecialistBrain(cfg, options.specialistPaths)
-      : null;
-  const session = new TornusSession(cfg, packed, { adapter, snapRouter, specialist, hudTheme });
+  const bankSpecs: FabricBankSpec[] =
+    options.specialistBanks && options.specialistBanks.length > 0
+      ? options.specialistBanks
+      : options.specialistPaths && options.specialistPaths.length > 0
+        ? [{ id: "bank_1", label: "Specialist Corpus", paths: options.specialistPaths }]
+        : [];
+  const cacheFabric = bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs) : null;
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric, hudTheme });
   if (options.initialTier) {
     session.setTier(options.initialTier);
   }
@@ -85,8 +91,9 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
 
-  const specTag = specialist
-    ? ` | BrainB=${specialist.getStatus().label} (~${(specialist.getStatus().estTokens / 1_000_000).toFixed(2)}M tok)`
+  const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
+  const specTag = fabricSt
+    ? ` | KV Cache Fabric=${fabricSt.totalBrains} brains (~${(fabricSt.combinedContextPoolTokens / 1_000_000).toFixed(2)}M Context Pool)`
     : "";
   console.log(
     `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Manifest=${packed.manifest?.name ?? "auto"} | Tier=${session.getTier()} | Adapter=${adapter.kind} | Packed ${packed.totalFiles} files (${(
@@ -180,28 +187,75 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
           return;
         }
 
-        // Dual-Savant Brain B Specialist endpoints (up to 8M effective hot context across Brain A + Brain B!)
-        if (pathname === "/api/tornus/specialist/prime" && req.method === "POST") {
-          if (!specialist) {
-            sendJson(res, 404, { error: "No Brain-B Specialist corpus attached. Launch with --specialist <path>." });
+        // Generalizable Snap Intent Clarification Gate (detects underspecified prompts & returns 3 clickable options!)
+        if (pathname === "/api/tornus/clarify" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const instruction = String(body?.instruction ?? "").trim();
+            if (!instruction) {
+              sendJson(res, 200, { needed: false, question: "", options: [] });
+              return;
+            }
+            const fabricBanks = cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+            const snapRoute = await snapRouter.route({
+              instruction,
+              mode: packed.mode,
+              activeTier: session.getTier(),
+              hasSpecialist: Boolean(cacheFabric?.hasBanks()),
+              specialistBanks: fabricBanks,
+              existingModules: packed.files.filter((f) => f.layer === "layer2_malleable").map((f) => f.relPath),
+            });
+            const shouldClarify =
+              Boolean(body?.force) ||
+              (snapRoute.surface !== "hud_ui" &&
+                snapRoute.clarity === "ambiguous" &&
+                snapRoute.clarityConfidence >= 0.72);
+            if (!shouldClarify) {
+              sendJson(res, 200, { needed: false, question: "", options: [], snapRoute });
+              return;
+            }
+            const plan = await intentClarifier.clarify({
+              instruction,
+              mode: packed.mode,
+              existingModules: packed.files.filter((f) => f.layer === "layer2_malleable").map((f) => f.relPath),
+            });
+            sendJson(res, 200, { ...plan, snapRoute });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // KV Cache Fabric / Multi-Brain Context Pool endpoints (backward-compatible with /api/tornus/specialist/*)
+        if (pathname === "/api/tornus/fabric/status" && req.method === "GET") {
+          const st = session.getStatus();
+          sendJson(res, 200, { fabric: st.fabric, combinedContextTokens: st.combinedContextTokens });
+          return;
+        }
+        if ((pathname === "/api/tornus/specialist/prime" || pathname === "/api/tornus/fabric/prime") && req.method === "POST") {
+          if (!cacheFabric || !cacheFabric.hasBanks()) {
+            sendJson(res, 404, { error: "No KV Cache Fabric Specialist banks attached. Launch with --specialist <label=path>." });
             return;
           }
           try {
-            const st = await specialist.prime();
-            sendJson(res, 200, { specialist: st, status: session.getStatus() });
+            const banks = await cacheFabric.primeAll();
+            sendJson(res, 200, { specialist: banks[0] ?? null, banks, status: session.getStatus() });
           } catch (err) {
             sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
           }
           return;
         }
-        if (pathname === "/api/tornus/specialist/consult" && req.method === "POST") {
-          if (!specialist) {
-            sendJson(res, 404, { error: "No Brain-B Specialist corpus attached. Launch with --specialist <path>." });
+        if ((pathname === "/api/tornus/specialist/consult" || pathname === "/api/tornus/fabric/consult") && req.method === "POST") {
+          if (!cacheFabric || !cacheFabric.hasBanks()) {
+            sendJson(res, 404, { error: "No KV Cache Fabric Specialist banks attached. Launch with --specialist <label=path>." });
             return;
           }
           try {
             const body = await readJsonBody(req);
-            const resConsult = await specialist.consult(String(body?.question ?? ""));
+            const resConsult = await cacheFabric.consult(
+              String(body?.question ?? ""),
+              typeof body?.bankId === "string" && body.bankId ? body.bankId : undefined
+            );
             sendJson(res, 200, { ...resConsult, status: session.getStatus() });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

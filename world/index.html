@@ -92,6 +92,12 @@
         overflow-y: auto;
         padding-right: 4px;
       }
+      #world-overlay-root {
+        position: fixed;
+        inset: 0;
+        z-index: 18;
+        pointer-events: none;
+      }
       .tornus-world-control {
         background: rgba(13, 17, 23, 0.78);
         backdrop-filter: blur(12px);
@@ -138,6 +144,7 @@
         <strong>TORNUS</strong> · WASD move · Drag or <strong>F</strong> for FPS look · Shift sprint · Click to interact
       </div>
       <div id="fps-crosshair"></div>
+      <div id="world-overlay-root"></div>
       <div id="world-controls-tray"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
