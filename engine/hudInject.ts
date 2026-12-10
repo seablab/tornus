@@ -988,7 +988,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     } catch (err) {
       const isAbort = err && err.name === "AbortError";
-      const errLabel = isAbort ? "Cancelled" : path.includes("/prime") ? "Prime error" : "Mutation error";
+      const isPrime = typeof url === "string" && url.includes("/prime");
+      const errLabel = isAbort ? "Cancelled" : isPrime ? "Prime error" : "Mutation error";
       const errDetail = isAbort
         ? "Request cancelled by user."
         : err instanceof Error && err.message === "Failed to fetch"
@@ -1287,9 +1288,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     );
   });
 
+  let badgeTick = 0;
+  let syncedExpiryTouchAt = 0;
   window.setInterval(() => {
     if (!busy && lastStatusSnapshot && lastStatusSnapshot.primed) {
-      updateCacheBadge(lastStatusSnapshot);
+      badgeTick++;
+      const ttlMs = lastStatusSnapshot.cacheTtlMs || 300000;
+      const touchAt = lastStatusSnapshot.lastCacheTouchAt || 0;
+      const nearExpiry = touchAt > 0 && (ttlMs - Math.max(0, Date.now() - touchAt)) <= 25000;
+      if (
+        (lastStatusSnapshot.autoKeepWarm && badgeTick % 3 === 0) ||
+        (nearExpiry && syncedExpiryTouchAt !== touchAt)
+      ) {
+        syncedExpiryTouchAt = touchAt;
+        void refreshStatus();
+      } else {
+        updateCacheBadge(lastStatusSnapshot);
+      }
     }
   }, 10000);
 

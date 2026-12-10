@@ -304,6 +304,7 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
             const status = await session.prime((evt) => emit(evt), ac.signal, Boolean(body?.force));
             emit({ type: "done", record: null, status });
           } catch (err) {
+            console.error("[Tornus prime error]", err instanceof Error ? err.message : String(err));
             if (!ac.signal.aborted) {
               emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
             }
@@ -330,6 +331,7 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
               { isAutoHeal: Boolean(body.isAutoHeal) }
             );
           } catch (err) {
+            console.error("[Tornus mutate error]", err instanceof Error ? err.message : String(err));
             if (!ac.signal.aborted) {
               emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
             }

@@ -313,6 +313,8 @@ test("Injected HUD script compiles cleanly in both world and wrap modes with uni
     assert.match(src, /armPostHmrWatch/, `HUD (${mode}) must include post-HMR runtime self-heal watcher`);
     assert.match(src, /unhandledrejection/, `HUD (${mode}) must capture unhandled promise rejections`);
     assert.match(src, /isAutoHeal/, `HUD (${mode}) must tag automatic post-HMR self-heals`);
+    assert.match(src, /url\.includes\("\/prime"\)/, `HUD (${mode}) error handler must inspect url, not undeclared path`);
+    assert.doesNotMatch(src, /\bpath\.includes\(/, `HUD (${mode}) must never reference undeclared path variable`);
   }
 });
 
@@ -658,7 +660,7 @@ test("Layer-1 universal input, overlay, raycast, and bounds primitives are wired
   assert.match(worldSys, /disablePointerLockKey/, "World system prompt must expose disablePointerLockKey camera override option");
 });
 
-test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CREATE candidates", () => {
+test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CREATE candidates", async () => {
   const originalPlan = {
     summary: "Create large driving module",
     spokenReply: "Built the driving world.",
@@ -744,6 +746,99 @@ test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CR
       }),
     /Surgical repair REPLACE anchor not found/
   );
+
+  // Mixed CREATE + existing-file REPLACE recovery: broken Attempt-1 REPLACE on disk must be superseded,
+  // while valid sibling REPLACE ops on the same file and the large in-memory CREATE stay intact.
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-surgical-disk-"));
+  try {
+    const modDir = path.join(tmpRoot, "world/src/modules");
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(modDir, "damExterior.ts"),
+      [
+        "const title = 'Dam';",
+        "const renderHud = () => {",
+        "  return `<div>${title}</div>`;",
+        "};",
+        "",
+      ].join("\n"),
+      "utf-8"
+    );
+
+    const mixedAttempt1 = {
+      summary: "Create stage 2 and update HUD",
+      spokenReply: "Added infiltration.",
+      operations: [
+        {
+          op: "create" as const,
+          path: "world/src/modules/damInfiltration.ts",
+          content: "export const id = 'damInfiltration';\n",
+        },
+        {
+          op: "replace" as const,
+          path: "world/src/modules/damExterior.ts",
+          search: "const title = 'Dam';",
+          replace: "const title = 'Dam Stage 2';",
+        },
+        {
+          op: "replace" as const,
+          path: "world/src/modules/damExterior.ts",
+          // Wrong single quote instead of backtick (simulates Attempt 1 anchor miss)
+          search: "  return '<div>${title}</div>';",
+          replace: "  return `<div>Stage 2: ${title}</div>`;",
+        },
+      ],
+    };
+
+    const repairedMixed = mergeSurgicalRepairPlan(
+      mixedAttempt1,
+      {
+        summary: "Fix renderHud backtick anchor",
+        spokenReply: "Fixed HUD.",
+        operations: [
+          {
+            op: "replace",
+            path: "world/src/modules/damExterior.ts",
+            search: "  return `<div>${title}</div>`;",
+            replace: "  return `<div>Stage 2: ${title}</div>`;",
+          },
+        ],
+      },
+      tmpRoot
+    );
+
+    assert.equal(repairedMixed.operations.length, 3, "Broken disk REPLACE dropped; valid CREATE + sibling REPLACE + fixed REPLACE kept");
+    assert.equal(repairedMixed.operations[0].op, "create");
+    assert.equal(
+      repairedMixed.operations.filter((o) => o.path === "world/src/modules/damExterior.ts").length,
+      2
+    );
+    assert.ok(
+      repairedMixed.operations.every(
+        (o) => o.op !== "replace" || !o.search.includes("'<div>")
+      ),
+      "Broken Attempt-1 REPLACE must not replay ahead of repaired REPLACE"
+    );
+
+    await assert.rejects(
+      () =>
+        applyMutationPlan(tmpRoot, "world/src/modules/", {
+          summary: "Miss anchor",
+          spokenReply: "",
+          operations: [
+            {
+              op: "replace",
+              path: "world/src/modules/damExterior.ts",
+              search: "const renderHud = () => {\n  return '<div>${title}</div>';\n};",
+              replace: "const renderHud = () => {\n  return `<div>ok</div>`;\n};",
+            },
+          ],
+        }),
+      /Actual lines on disk in world\/src\/modules\/damExterior\.ts/
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ranking, and both world/wrap prompts", () => {

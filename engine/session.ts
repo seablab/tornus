@@ -1126,8 +1126,8 @@ export class TornusSession {
             this.messages.push({
               role: "user",
               content: canSurgicalPatchInMemory
-                ? `Your previous patch parsed cleanly and is STILL HELD IN MEMORY (${stagedDesc}) — NOTHING was written to disk because pre-commit verification caught:\n${errMsg}\n\nDO NOT re-emit the entire file! Emit ONLY tiny surgical <<<REPLACE path>>>...<<<WITH>>>...<<<END>>> block(s) fixing the exact failing line(s) verbatim from your previous response; Tornus will splice your fix directly into your in-memory candidate before committing. Keep internal reasoning under 60 words and emit ONLY SUMMARY:, SPOKEN:, and <<<REPLACE ...>>>...<<<END>>> blocks.`
-                : `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
+                ? `Your previous patch parsed cleanly and is STILL HELD IN MEMORY (${stagedDesc}) — NOTHING was written to disk because pre-commit verification caught:\n${errMsg}\n\nDO NOT re-emit any staged <<<CREATE>>> file! Emit ONLY tiny surgical <<<REPLACE path>>>...<<<WITH>>>...<<<END>>> block(s) fixing the exact failing line(s) (matching your in-memory candidate OR the exact disk lines shown above); Tornus will splice your fix directly into your staged plan before committing. Keep internal reasoning under 60 words and emit ONLY SUMMARY:, SPOKEN:, and <<<REPLACE ...>>>...<<<END>>> blocks.`
+                : `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly (matching any disk lines shown above verbatim) AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
             });
 
             const repairStartedAt = Date.now();
@@ -1185,7 +1185,7 @@ export class TornusSession {
             const parsedRepair = parseMutationPlan(repairRes.content);
             const finalPlan =
               canSurgicalPatchInMemory && parsedFirstPlan
-                ? mergeSurgicalRepairPlan(parsedFirstPlan, parsedRepair)
+                ? mergeSurgicalRepairPlan(parsedFirstPlan, parsedRepair, this.packed.rootDir)
                 : parsedRepair;
             applied = await applyPlanAndVerifyWithAdapter(finalPlan);
           }
@@ -1287,6 +1287,13 @@ export class TornusSession {
         this.messages.length = Math.min(this.messages.length, msgCountBefore);
       }
       const msg = err instanceof Error ? err.message : String(err);
+      this.logReceipt({
+        kind: "mutation_error",
+        mode: this.packed.mode,
+        timestamp: new Date().toISOString(),
+        instruction: cleanInstruction,
+        error: msg.slice(0, 600),
+      });
       onEvent?.({ type: "error", message: msg });
       throw err;
     } finally {

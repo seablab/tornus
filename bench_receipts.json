@@ -400,6 +400,66 @@
         "stages": ["Linear Visual Foundation", "Issue Cards and Keyboard Flow", "Motion and Micro-Polish"],
         "elapsedMs": 4109,
         "estimatedUsd": 0.00031
+      },
+      "goldenEyeDamLive3StageExecution": {
+        "branch": "session/2026-12-10-goldeneye-dam-3stage",
+        "prompt": "Recreate a playable version of the Dam level from GoldenEye faithfully",
+        "planTitle": "GoldenEye Dam Playable Replica",
+        "snapLatencyMs": 196,
+        "snapScope": "multi_system",
+        "snapScopeConfidence": 0.9851,
+        "autoSpecElapsedMs": 13001,
+        "autoSpecUsd": 0.00044,
+        "stagesExecuted": 3,
+        "firstTryPasses": "3/3",
+        "selfRepairs": 0,
+        "totalGeneratedLines": 1251,
+        "totalStageElapsedMs": 478856,
+        "totalStageUsd": 0.06551,
+        "stages": [
+          {
+            "stage": 1,
+            "title": "Dam Environment Foundation",
+            "file": "world/src/modules/damLevel.ts",
+            "lines": 353,
+            "elapsedMs": 190769,
+            "promptTokens": 1706246,
+            "cachedTokens": 1704192,
+            "cachePct": 99.88,
+            "reasoningTokens": 6135,
+            "completionTokens": 10966,
+            "estimatedUsd": 0.02273,
+            "selfRepaired": false
+          },
+          {
+            "stage": 2,
+            "title": "First-Person Action",
+            "file": "world/src/modules/damAgent.ts",
+            "lines": 422,
+            "elapsedMs": 111802,
+            "promptTokens": 1711514,
+            "cachedTokens": 1706240,
+            "cachePct": 99.692,
+            "reasoningTokens": 1685,
+            "completionTokens": 6864,
+            "estimatedUsd": 0.02102,
+            "selfRepaired": false
+          },
+          {
+            "stage": 3,
+            "title": "Mission Progression",
+            "file": "world/src/modules/damMission.ts",
+            "lines": 476,
+            "elapsedMs": 176285,
+            "promptTokens": 1717140,
+            "cachedTokens": 1717120,
+            "cachePct": 99.999,
+            "reasoningTokens": 3533,
+            "completionTokens": 9181,
+            "estimatedUsd": 0.02176,
+            "selfRepaired": false
+          }
+        ]
       }
     }
   }

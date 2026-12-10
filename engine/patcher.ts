@@ -158,7 +158,8 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
  */
 export function mergeSurgicalRepairPlan(
   originalPlan: ParsedMutationPlan,
-  repairPlan: ParsedMutationPlan
+  repairPlan: ParsedMutationPlan,
+  rootDir?: string
 ): ParsedMutationPlan {
   const ops: PatchOp[] = originalPlan.operations.map((o) => ({ ...o }));
 
@@ -183,14 +184,62 @@ export function mergeSurgicalRepairPlan(
         const normContent = target.content.replace(/\r\n/g, "\n");
         const idx = normContent.indexOf(normSearch);
         if (idx === -1) {
+          const hint = formatClosestAnchorHint(normContent, normSearch, rop.path);
           throw new Error(
-            `Surgical repair REPLACE anchor not found in in-memory candidate for "${rop.path}".`
+            `Surgical repair REPLACE anchor not found in in-memory candidate for "${rop.path}".${hint}`
           );
         }
         const normReplace = rop.replace.replace(/\r\n/g, "\n");
         target.content =
           normContent.slice(0, idx) + normReplace + normContent.slice(idx + normSearch.length);
       } else {
+        // Reconcile against any prior staged `replace` ops targeting the same disk file so a broken
+        // or superseded Attempt-1 `replace` never replays ahead of the repaired `replace`!
+        const priorReplaceIndices: number[] = [];
+        for (let i = 0; i < ops.length; i++) {
+          if (ops[i].op === "replace" && ops[i].path === rop.path) {
+            priorReplaceIndices.push(i);
+          }
+        }
+        if (priorReplaceIndices.length > 0 && rootDir) {
+          const normRel = path.posix.normalize(rop.path.replace(/\\/g, "/"));
+          const abs = path.resolve(rootDir, normRel);
+          if (
+            (abs.startsWith(path.resolve(rootDir) + path.sep) || abs === path.resolve(rootDir)) &&
+            fs.existsSync(abs)
+          ) {
+            const diskText = fs.readFileSync(abs, "utf-8");
+            let simulated = diskText;
+            const dropIndices = new Set<number>();
+            const validPrior: Array<{ idx: number; op: { op: "replace"; path: string; search: string; replace: string } }> = [];
+            for (const idx of priorReplaceIndices) {
+              const prevOp = ops[idx] as { op: "replace"; path: string; search: string; replace: string };
+              try {
+                simulated = applyReplaceText(simulated, prevOp.search, prevOp.replace, rop.path);
+                validPrior.push({ idx, op: prevOp });
+              } catch {
+                dropIndices.add(idx);
+              }
+            }
+            if (!doesReplaceMatchText(simulated, rop, rop.path) && doesReplaceMatchText(diskText, rop, rop.path)) {
+              for (const { idx, op: prevOp } of validPrior) {
+                try {
+                  const afterSingle = applyReplaceText(diskText, prevOp.search, prevOp.replace, rop.path);
+                  if (!doesReplaceMatchText(afterSingle, rop, rop.path)) {
+                    dropIndices.add(idx);
+                  }
+                } catch {
+                  dropIndices.add(idx);
+                }
+              }
+            }
+            if (dropIndices.size > 0) {
+              for (let i = ops.length - 1; i >= 0; i--) {
+                if (dropIndices.has(i)) ops.splice(i, 1);
+              }
+            }
+          }
+        }
         ops.push({ ...rop });
       }
     }
@@ -272,6 +321,68 @@ function assertSafePath(
   return abs;
 }
 
+function doesReplaceMatchText(
+  original: string,
+  op: { search: string; replace: string },
+  relPath: string
+): boolean {
+  try {
+    applyReplaceText(original, op.search, op.replace, relPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatClosestAnchorHint(original: string, search: string, relPath: string): string {
+  const origLines = original.replace(/\r\n/g, "\n").split("\n");
+  const needleLines = search
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 4)
+    .slice(0, 6);
+  if (needleLines.length === 0 || origLines.length === 0) return "";
+
+  const winSpan = Math.min(20, Math.max(8, needleLines.length + 4));
+  let bestScore = 0;
+  let bestStart = 0;
+
+  for (let i = 0; i < origLines.length; i++) {
+    const lineTrim = origLines[i].trim();
+    if (!lineTrim) continue;
+    const endIdx = Math.min(origLines.length, i + winSpan);
+    let score = 0;
+    for (const needle of needleLines) {
+      for (let k = i; k < endIdx; k++) {
+        const candidate = origLines[k].trim();
+        if (candidate === needle) {
+          score += k === i ? 3 : 2;
+          break;
+        }
+        if (needle.length >= 12 && candidate.includes(needle.slice(0, 12))) {
+          score += 1;
+          break;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = i;
+    }
+  }
+
+  if (bestScore < 2) return "";
+  const start = Math.max(0, bestStart - 1);
+  const end = Math.min(origLines.length, bestStart + Math.min(14, winSpan));
+  const numbered = origLines
+    .slice(start, end)
+    .map((line, idx) => `${start + idx + 1}: ${line}`)
+    .join("\n")
+    .slice(0, 950);
+  return `\nActual lines on disk in ${relPath} (lines ${start + 1}-${end}):\n${numbered}`;
+}
+
 /**
  * Exact search/replace with whitespace-trimmed line-block fallback if Savant slightly shifted indentation.
  */
@@ -301,8 +412,9 @@ function applyReplaceText(original: string, search: string, replacement: string,
     }
   }
 
+  const hint = formatClosestAnchorHint(original, search, relPath);
   throw new Error(
-    `Replace anchor not found in ${relPath}. First 120 chars of search: ${JSON.stringify(search.slice(0, 120))}`
+    `Replace anchor not found in ${relPath}. First 120 chars of search: ${JSON.stringify(search.slice(0, 120))}${hint}`
   );
 }
 
