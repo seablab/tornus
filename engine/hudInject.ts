@@ -431,6 +431,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
           <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
           <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
+          <button id="guardrails-btn" class="btn-sm" title="Auto: Savant protects smooth FPS and Layer-1 watchdog/quotas stay active. Lax: user-opted lab mode prioritizing requested fidelity/scale over frame-rate caps (no cache bust).">Guardrails: Auto</button>
           <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Warm all attached KV Cache Fabric Specialist banks">Prime Fabric</button>
           <button id="reset-hud-btn" class="btn-sm" title="Reset malleable Tornus HUD theme back to defaults">Reset HUD</button>
         </div>
@@ -510,6 +511,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const drawerBtn = $("drawer-btn");
   const keepWarmBtn = $("keepwarm-btn");
   const clarifyToggleBtn = $("clarify-toggle-btn");
+  const guardrailsBtn = $("guardrails-btn");
   const primeFabricBtn = $("prime-fabric-btn");
   const resetHudBtn = $("reset-hud-btn");
   const clarifyCard = $("clarify-card");
@@ -720,6 +722,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     tierBtn.style.color = currentTier === "content" ? "#fbd38d" : "#bfe3ff";
     keepWarmBtn.textContent = st.autoKeepWarm ? "Keep-Warm: Auto" : "Keep-Warm: Off";
     keepWarmBtn.style.borderColor = st.autoKeepWarm ? "rgba(72, 187, 120, 0.55)" : "";
+    const isLax = st.guardrails === "relaxed";
+    guardrailsBtn.textContent = isLax ? "Guardrails: Lax" : "Guardrails: Auto";
+    guardrailsBtn.style.borderColor = isLax ? "rgba(246, 173, 85, 0.7)" : "";
+    guardrailsBtn.style.color = isLax ? "#fbd38d" : "";
+    if (window.__TORNUS_CORE__ && typeof window.__TORNUS_CORE__.setGuardrailsMode === "function") {
+      window.__TORNUS_CORE__.setGuardrailsMode(isLax ? "relaxed" : "auto");
+    }
     saveBtn.disabled = busy || !st.unsavedMutations;
     saveBtn.textContent = st.unsavedMutations ? "Save (" + st.unsavedMutations + ")" : "Save";
     undoBtn.disabled = busy || !st.totalMutations;
@@ -750,7 +759,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <div class="layer-row"><span class="muted">System-2 + System-1</span><span class="mono">\${st.model} + \${st.snapModel} (\${st.snapTotalCalls || 0} routes)</span></div>
       <div class="layer-row"><span class="muted">Verified SubQ Rates</span><span class="mono">Savant $0.10/$0.01/$0.50 · Snap $0.04/$0 /M</span></div>
       <div class="layer-row"><span class="muted">Avg Warm Mutation</span><span class="mono">\${st.avgWarmMs ? (st.avgWarmMs/1000).toFixed(1) + "s" : "—"} · 0 grep turns</span></div>
-      <div class="layer-row"><span class="muted">Layer-1 Safety Rails</span><span class="mono">18ms watchdog · 120 obj · 64 bodies · 8 timers</span></div>
+      <div class="layer-row"><span class="muted">Layer-1 Safety Rails</span><span class="mono">\${isLax ? "LAX mode (watchdog relaxed · 3x soft quotas)" : "AUTO (18ms watchdog · 120 obj · 64 bodies · 8 timers)"}</span></div>
     \`;
 
     if (!st.history || st.history.length === 0) {
@@ -959,6 +968,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
   }
 
+  // Lightweight universal FPS sampler (works in Mode 1 3D worlds AND any Mode 2 wrapped web app)
+  let sampledFps = 60;
+  let fpsFrameCount = 0;
+  let fpsWindowT0 = performance.now();
+  (function sampleFpsLoop(now) {
+    fpsFrameCount++;
+    if (now - fpsWindowT0 >= 1000) {
+      sampledFps = Math.round((fpsFrameCount * 1000) / Math.max(1, now - fpsWindowT0));
+      fpsFrameCount = 0;
+      fpsWindowT0 = now;
+    }
+    requestAnimationFrame(sampleFpsLoop);
+  })(performance.now());
+
   function collectDomSnapshot() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -966,6 +989,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const controls = [];
     const fixedOverlays = [];
     const layoutWarnings = [];
+    let domNodes = 0;
+    let canvasCount = 0;
 
     const topRightSafe = { left: Math.max(0, vw - 460), top: 0, right: vw, bottom: 64 };
     const bottomDockSafe = { left: Math.max(0, vw / 2 - 360), top: Math.max(0, vh - 128), right: Math.min(vw, vw / 2 + 360), bottom: vh };
@@ -975,7 +1000,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       for (let i = 0; i < nodes.length; i++) {
         const el = nodes[i];
         if (el.id === "tornus-hud-host" || el.closest("#tornus-hud-host")) continue;
+        domNodes++;
         const tag = el.tagName;
+        if (tag === "CANVAS") canvasCount++;
         const style = window.getComputedStyle(el);
         if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
         const rect = el.getBoundingClientRect();
@@ -1038,6 +1065,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     return {
       viewport: { width: vw, height: vh },
+      domNodes,
+      canvasCount,
       headings,
       controls,
       fixedOverlays,
@@ -1046,11 +1075,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   }
 
   function collectLiveSnapshot() {
+    const dom = collectDomSnapshot();
     const snap = {
       mode: MODE,
       url: window.location.pathname + window.location.search + window.location.hash,
       title: document.title,
-      dom: collectDomSnapshot(),
+      dom,
       runtimeErrors: runtimeErrorLog.slice(-6),
     };
     if (typeof window.__TORNUS_WORLD_STATE__ === "function") {
@@ -1067,6 +1097,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         // ignore
       }
     }
+    const fps = typeof snap.world?.fps === "number" ? snap.world.fps : sampledFps;
+    const mem = performance && performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : undefined;
+    const worldStatus = snap.world?.renderBudget?.budgetStatus;
+    const budgetStatus =
+      worldStatus ||
+      (fps < 24 || dom.domNodes > 4000 ? "strained" : fps < 40 || dom.domNodes > 2000 ? "heavy" : "healthy");
+    snap.performance = {
+      guardrails: lastStatusSnapshot?.guardrails || "auto",
+      fps,
+      domNodes: dom.domNodes,
+      canvasCount: dom.canvasCount,
+      ...(typeof mem === "number" ? { jsHeapMB: mem } : {}),
+      budgetStatus,
+    };
     return snap;
   }
 
@@ -1184,6 +1228,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     smartClarifyEnabled = !smartClarifyEnabled;
     clarifyToggleBtn.textContent = smartClarifyEnabled ? "Smart Clarify: On" : "Smart Clarify: Off";
     clarifyToggleBtn.style.borderColor = smartClarifyEnabled ? "rgba(167, 139, 250, 0.7)" : "";
+  });
+
+  guardrailsBtn.addEventListener("click", async () => {
+    const nextMode = lastStatusSnapshot && lastStatusSnapshot.guardrails === "relaxed" ? "auto" : "relaxed";
+    try {
+      const r = await fetch("/api/tornus/guardrails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      if (r.ok) renderStatus((await r.json()).status);
+    } catch {}
   });
 
   clarifySkipBtn.addEventListener("click", () => {

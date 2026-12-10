@@ -3,6 +3,7 @@ import * as CANNON from "cannon-es";
 import {
   LAYER1_QUOTAS,
   type ControlSpec,
+  type GuardrailsMode,
   type ModuleScope,
   type PlayerSnapshot,
   type TornusAssetBridge,
@@ -55,6 +56,16 @@ export interface RuntimeDiagnostics {
   fps: number;
   objectCount: number;
   bodyCount: number;
+  renderBudget: {
+    guardrailsMode: GuardrailsMode;
+    reflectorPasses: number;
+    transmissionMeshes: number;
+    heavyPasses: number;
+    shadowCasters: number;
+    drawCalls: number;
+    triangles: number;
+    budgetStatus: "healthy" | "heavy" | "strained";
+  };
   sharedKeys: string[];
   lights: Array<{
     type: string;
@@ -133,6 +144,7 @@ export class TornusCore implements TornusRuntime {
   private fps = 60;
   private fpsFrames = 0;
   private fpsWindowStart = performance.now();
+  private guardrailsMode: GuardrailsMode = "auto";
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -369,12 +381,32 @@ export class TornusCore implements TornusRuntime {
     return this.recentEvents.slice(-limit);
   }
 
+  setGuardrailsMode(mode: GuardrailsMode): void {
+    this.guardrailsMode = mode === "relaxed" ? "relaxed" : "auto";
+    if (this.guardrailsMode === "relaxed") {
+      // Un-suspend any module that was paused solely for slow-frame watchdog strikes
+      for (const rec of this.modules.values()) {
+        if (rec.suspended && rec.errorStrikes < LAYER1_QUOTAS.maxUpdateErrors) {
+          rec.suspended = false;
+          rec.slowFrameStrikes = 0;
+        }
+      }
+    }
+  }
+
+  getGuardrailsMode(): GuardrailsMode {
+    return this.guardrailsMode;
+  }
+
   getMountedModules(): string[] {
     return Array.from(this.modules.keys()).sort();
   }
 
   getDiagnostics(): RuntimeDiagnostics {
     let objectCount = 0;
+    let reflectorPasses = 0;
+    let transmissionMeshes = 0;
+    let shadowCasters = 0;
     const nameCounts = new Map<string, number>();
     const lights: RuntimeDiagnostics["lights"] = [];
     const tmpPos = new THREE.Vector3();
@@ -383,6 +415,30 @@ export class TornusCore implements TornusRuntime {
       objectCount++;
       if (obj !== this.scene && obj.name) {
         nameCounts.set(obj.name, (nameCounts.get(obj.name) ?? 0) + 1);
+      }
+      if (obj.visible) {
+        if (obj.castShadow) shadowCasters++;
+        const maybeSpecial = obj as THREE.Object3D & { isReflector?: boolean; isWater?: boolean };
+        if (
+          maybeSpecial.isReflector ||
+          maybeSpecial.isWater ||
+          obj.constructor?.name === "Reflector" ||
+          obj.constructor?.name === "Water" ||
+          obj.constructor?.name === "Water2"
+        ) {
+          reflectorPasses++;
+        }
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            const phys = m as THREE.MeshPhysicalMaterial;
+            if (typeof phys.transmission === "number" && phys.transmission > 0.01) {
+              transmissionMeshes++;
+              break;
+            }
+          }
+        }
       }
       if ((obj as THREE.Light).isLight && lights.length < 16) {
         const l = obj as THREE.Light & { distance?: number; decay?: number };
@@ -451,6 +507,26 @@ export class TornusCore implements TornusRuntime {
       warnings.push(`Suspended modules: ${suspendedModules.join(", ")}`);
     }
 
+    const heavyPasses = reflectorPasses + (transmissionMeshes > 0 ? 1 : 0);
+    const drawCalls = this.renderer.info?.render?.calls ?? 0;
+    const triangles = this.renderer.info?.render?.triangles ?? 0;
+    const budgetStatus: "healthy" | "heavy" | "strained" =
+      this.fps < 24 || heavyPasses >= 6 || drawCalls > 450
+        ? "strained"
+        : this.fps < 40 || heavyPasses >= 3 || drawCalls > 220
+          ? "heavy"
+          : "healthy";
+
+    if (this.guardrailsMode === "auto") {
+      if (heavyPasses >= 4) {
+        warnings.push(
+          `High GPU pass count: ${heavyPasses} extra full-scene passes (${reflectorPasses} reflectors/water, ${transmissionMeshes} transmission meshes) at ${this.fps} FPS`
+        );
+      } else if (this.fps > 0 && this.fps < 28) {
+        warnings.push(`Low frame rate (${this.fps} FPS, ${drawCalls} draw calls, ${triangles} tris)`);
+      }
+    }
+
     return {
       player: this.getPlayerSnapshot(6),
       pointerLocked: this.isPointerLocked(),
@@ -469,6 +545,16 @@ export class TornusCore implements TornusRuntime {
       fps: this.fps,
       objectCount,
       bodyCount: this.physics.bodies.length,
+      renderBudget: {
+        guardrailsMode: this.guardrailsMode,
+        reflectorPasses,
+        transmissionMeshes,
+        heavyPasses,
+        shadowCasters,
+        drawCalls,
+        triangles,
+        budgetStatus,
+      },
       sharedKeys: Array.from(this.shared.keys()).sort(),
       lights,
       topObjects,
@@ -523,9 +609,13 @@ export class TornusCore implements TornusRuntime {
     const scope: ModuleScope = {
       id,
       addObject: <T extends THREE.Object3D>(obj: T): T => {
-        if (record.objects.length >= LAYER1_QUOTAS.maxObjectsPerModule) {
+        const objCap =
+          this.guardrailsMode === "relaxed"
+            ? LAYER1_QUOTAS.maxObjectsPerModule * 3
+            : LAYER1_QUOTAS.maxObjectsPerModule;
+        if (record.objects.length >= objCap) {
           throw new Error(
-            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxObjectsPerModule} top-level objects per module.`
+            `Layer-1 quota exceeded in "${id}": max ${objCap} top-level objects per module.`
           );
         }
         this.scene.add(obj);
@@ -533,9 +623,13 @@ export class TornusCore implements TornusRuntime {
         return obj;
       },
       addBody: (body: CANNON.Body, mesh?: THREE.Object3D): CANNON.Body => {
-        if (record.bodies.length >= LAYER1_QUOTAS.maxBodiesPerModule) {
+        const bodyCap =
+          this.guardrailsMode === "relaxed"
+            ? LAYER1_QUOTAS.maxBodiesPerModule * 3
+            : LAYER1_QUOTAS.maxBodiesPerModule;
+        if (record.bodies.length >= bodyCap) {
           throw new Error(
-            `Layer-1 quota exceeded in "${id}": max ${LAYER1_QUOTAS.maxBodiesPerModule} physics bodies per module.`
+            `Layer-1 quota exceeded in "${id}": max ${bodyCap} physics bodies per module.`
           );
         }
         this.physics.addBody(body);
@@ -1042,7 +1136,7 @@ export class TornusCore implements TornusRuntime {
               fn(dt, this.elapsed);
             }
             const modMs = performance.now() - tMod;
-            if (modMs > LAYER1_QUOTAS.watchdogFrameMs) {
+            if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
               rec.slowFrameStrikes++;
               if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
                 rec.suspended = true;

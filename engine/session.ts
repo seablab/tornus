@@ -45,12 +45,15 @@ export interface MutationTurnRecord {
   messageCountAdded: number;
 }
 
+export type GuardrailsMode = "auto" | "relaxed";
+
 export interface SessionStatus {
   mode: "world" | "wrap";
   rootDir: string;
   malleablePrefix: string;
   manifestName: string | null;
   activeTier: MalleabilityTier;
+  guardrails: GuardrailsMode;
   adapterKind: HostAdapter["kind"];
   primed: boolean;
   busy: boolean;
@@ -121,7 +124,8 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - ALWAYS use Layer-1 managed `scope` primitives (auto-cleaned on HMR swap/Undo, Shadow-DOM prompt-safe, zero leaks!): `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), `scope.addBody(body, mesh)` (max 64/module), `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module), `scope.addControl(...)` (top-left tray), `scope.addOverlay(el)` (for custom HUDs, minimaps, selection boxes, modals — NEVER raw `document.body.appendChild`!), `scope.isKeyDown(code)` / `scope.onKeyDown(fn)` / `scope.onKeyUp(fn)` (NEVER raw `window.addEventListener('keydown')` — Layer 1 automatically blocks key leaks while typing in Tornus's Shadow-DOM prompt bar!), `scope.onPointerDown/Move/Up(fn)`, `scope.onWheel(fn)`, `scope.onContextMenu(fn)` (auto-prevents browser right-click menu!), `scope.onClickObject(...)` / `scope.onCanvasClick(...)`, and `scope.onEvent(...)`.",
       "   - Spatial picking & camera overrides: use `runtime.screenToWorldRay(clientX, clientY)`, `runtime.raycastGround(clientX, clientY, planeY?)`, and `runtime.getEntityBounds(obj)` instead of hand-rolling NDC/Raycaster boilerplate. For custom camera modes (vehicles, flight, RTS top-down/isometric, racing chase-cam, third-person RPG), call `runtime.setCameraOverride(scope.id, { disablePointerLockKey: true })` (releases ±75m ground walk clamp, suppresses default drag-look, and prevents `KeyF` from hijacking custom controls; `core.ts` uses `logarithmicDepthBuffer: true`, and modules may update `runtime.camera.far` / `fov` + `updateProjectionMatrix()`, restoring defaults in `scope.onCleanup`) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`.",
       "   - Atmospheric & lighting handoff: `environment.ts` automatically fades `starter_sky_dome`, fog, and the starter meadow smoothly into deep black (`#02040a`) as camera distance passes `75m–340m` (exposing `runtime.shared.get('spaceBlend')`), and `lighting.ts` automatically cross-fades courtyard directional/hemisphere lights down at altitude whenever a distant light source (`> 500m`) is present—so high-altitude/large-scale modules should leave `environment.ts` untouched and use `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) for long-range primary light sources.",
-      "   - Live Runtime Introspection (`LIVE RUNTIME STATE`): every request includes live browser telemetry—`world` (`camera`, `lights`, `topObjects`, `sharedKeys`, `warnings`, `errors`), `dom` (`controls`, `fixedOverlays`, `layoutWarnings`), and `runtimeErrors`. Inspect it before writing code: fix any reported `runtimeErrors`, `layoutWarnings` (HUD overlaps or offscreen overflow), or duplicate-object `warnings`, reuse existing `sharedKeys` bridges cleanly, and compute moving targets dynamically via `getWorldPosition()` rather than stale startup snapshots.",
+      "   - Live Runtime Introspection (`LIVE RUNTIME STATE`): every request includes live browser telemetry—`performance` (`fps`, `domNodes`, `canvasCount`, `jsHeapMB`, `budgetStatus`), `world` (`camera`, `lights`, `topObjects`, `renderBudget`, `sharedKeys`, `warnings`, `errors`), `dom` (`controls`, `fixedOverlays`, `layoutWarnings`), and `runtimeErrors`. Inspect it before writing code: fix any reported `runtimeErrors`, `layoutWarnings` (HUD overlaps or offscreen overflow), or duplicate-object `warnings`, reuse existing `sharedKeys` bridges cleanly, and compute moving targets dynamically via `getWorldPosition()` rather than stale startup snapshots. Respect the active `PERFORMANCE GUARDRAILS` mode (`auto`: protect smooth FPS and avoid stacking redundant full-scene `Reflector`/`Water`/`transmission` passes when `budgetStatus` is `heavy`/`strained`; `relaxed`: prioritize the user's requested fidelity/scale over frame-rate caps).",
+      "   - Clean UI placeholders: NEVER display raw internal LLM prompts, system instructions, or scratchpad text inside user-facing UI elements, speech bubbles, tooltips, or loading states — show concise human-facing status text (e.g., `'Thinking...'` or a brief stage action) until the model's real reply arrives.",
       "   - HUD safe zones: Tornus's top-right status bar occupies `top: 16px; right: 16px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place custom right-side overlays at `top >= 68px; right: 16px` with `max-height: calc(100vh - 200px)` so nothing overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
       "   - NEVER create a new WebGLRenderer or new requestAnimationFrame loop — use `runtime.scene`, `runtime.camera`, `runtime.physics`, and `scope.onUpdate((dt, elapsed) => { ... })`.",
       "   - All imports inside `world/src/modules/*.ts` use `import * as THREE from 'three'`, `import * as CANNON from 'cannon-es'`, `import * as Tone from 'tone'`, `import { ... } from 'three/examples/jsm/...'`, `import type { ModuleScope, TornusRuntime, WorldModule } from '../runtime/types'`, and `import { createFacadeTexture, createFloatingLabel, createProceduralTexture, extrudeFootprint, sampleTerrainHeight } from '../runtime/builders'`.",
@@ -167,7 +171,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "   <<<END>>>",
     "   (Also supports <<<DELETE path/to/file.ts>>>.)",
     "2. For new files or small files under ~180 lines, prefer ONE clean <<<CREATE path/to/file.ts>>> block. For targeted edits (< 35% modified) to larger files over ~180 lines, use surgical <<<REPLACE path/to/file.ts>>>...<<<WITH>>>...<<<END>>> blocks with exact verbatim anchors to avoid re-streaming unchanged code.",
-    "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), and keep new UI clear of Tornus's top-right bar (`top < 64px`) and bottom-center dock (`bottom < 130px`).",
+    "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `performance` (`fps`, `domNodes`, `canvasCount`, `jsHeapMB`, `budgetStatus`), `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), respect the active `PERFORMANCE GUARDRAILS` mode (`auto`: keep rendering/DOM responsive; `relaxed`: prioritize requested visual density/scale over FPS caps), and keep new UI clear of Tornus's top-right bar (`top < 64px`) and bottom-center dock (`bottom < 130px`). NEVER display raw internal LLM prompts, system instructions, or scratchpad strings inside user-facing UI placeholders, tooltips, or chat bubbles — show concise human status text (e.g. 'Thinking...') until the real reply arrives.",
     "4. LAYER-1 ASSET BRIDGE: when the user asks for real photography, icons, textures, or 3D assets, NEVER invent external hotlink URLs — call Tornus's same-origin local cache bridge (`POST /api/tornus/assets/resolve` with `{ query, kind: 'image' | 'texture' | 'hdri' | 'model' }` or `GET /api/tornus/assets/search?q=...&kind=...`) which returns CORS-free locally cached `/api/tornus/assets/files/...` URLs.",
     "5. Keep internal reasoning brief and direct. Every modified file is verified before commit via the project's configured verifier (esbuild + TypeScript when tsconfig.json exists, or tornus.json verify.command such as python3 -m py_compile).",
   ].join("\n");
@@ -193,6 +197,7 @@ export class TornusSession {
   private readonly history: MutationTurnRecord[] = [];
   private readonly receiptsPath: string;
   private activeTier: MalleabilityTier;
+  private guardrailsMode: GuardrailsMode = "auto";
   private primed = false;
   private busy = false;
   private readonly cacheTtlMs = 300_000; // ~5-minute empirical SubQ KV prefix cache warmth window
@@ -387,6 +392,16 @@ export class TornusSession {
     return this.activeTier;
   }
 
+  /** Switch performance/experience guardrails (`auto` vs `relaxed`) live WITHOUT busting Turn-1 KV cache! */
+  setGuardrails(mode: GuardrailsMode): SessionStatus {
+    this.guardrailsMode = mode === "relaxed" ? "relaxed" : "auto";
+    return this.getStatus();
+  }
+
+  getGuardrails(): GuardrailsMode {
+    return this.guardrailsMode;
+  }
+
   /** Expose immutable Turn-1 prefix hash & message count for deterministic tests. */
   getPrefixDebug(): { baseMessageCount: number; currentMessageCount: number; turn1Bytes: number } {
     return {
@@ -473,6 +488,7 @@ export class TornusSession {
       malleablePrefix: this.packed.malleablePrefix,
       manifestName: this.packed.manifest?.name ?? null,
       activeTier: this.activeTier,
+      guardrails: this.guardrailsMode,
       adapterKind: this.adapter.kind,
       primed: this.primed,
       busy: this.busy,
@@ -743,6 +759,10 @@ export class TornusSession {
         this.activeTier === "content"
           ? "ACTIVE MALLEABILITY TIER: content (Layer 2A only — Layer 2B systems/mechanics files and Layer 1 frozen files are locked; create/edit ONLY Layer 2A content/UI files)."
           : "ACTIVE MALLEABILITY TIER: systems (Layer 2A Content + Layer 2B Systems unlocked; Layer 1 remains frozen).";
+      const guardrailsRule =
+        this.guardrailsMode === "relaxed"
+          ? "\nPERFORMANCE GUARDRAILS: relaxed (user-opted lab mode — prioritize the user's requested visual fidelity, density, or simulation scale over frame-rate caps; do NOT silently strip requested features to save FPS unless something errors)."
+          : "\nPERFORMANCE GUARDRAILS: auto (inspect live performance/renderBudget telemetry — keep the running app smooth, avoid stacking redundant heavy render passes or excessive DOM bloat, and scale resolutions/particle counts cleanly when fps < 30 or budgetStatus is 'heavy'/'strained').";
       const latencyGovernorHint = snapRoute
         ? snapRoute.scope === "quick_tweak"
           ? "\nLATENCY GOVERNOR (Snap System-1 · quick_tweak): Small surgical edit. Keep internal reasoning under ~150 words—do NOT rehearse code in thinking; make the minimal clean edit and emit immediately."
@@ -755,7 +775,7 @@ export class TornusSession {
           ? "\nNOTE: Layer 2B systems files are currently locked—satisfy the user additively inside Layer 2A without modifying locked Layer 2B files."
           : "";
       const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({

@@ -13,7 +13,7 @@ import { KnowledgePipeline } from "./knowledgePipeline";
 import type { MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
-import { TornusSession } from "./session";
+import { TornusSession, type GuardrailsMode } from "./session";
 import { SnapClient } from "./snapClient";
 import { SnapRouter } from "./snapRouter";
 
@@ -146,6 +146,19 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
             const nextTier: MalleabilityTier = body?.tier === "content" ? "content" : "systems";
             const status = session.setTier(nextTier);
             sendJson(res, 200, { activeTier: nextTier, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Toggle live performance/experience guardrails (auto vs relaxed) without busting KV cache
+        if (pathname === "/api/tornus/guardrails" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const mode: GuardrailsMode = body?.mode === "relaxed" ? "relaxed" : "auto";
+            const status = session.setGuardrails(mode);
+            sendJson(res, 200, { guardrails: mode, status });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

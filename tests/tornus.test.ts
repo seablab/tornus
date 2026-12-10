@@ -841,6 +841,27 @@ test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ra
       "Build a massive multi-system hall of mirrors with custom shaders and reactive soundscape over the entire world"
     );
     assert.ok(eta.maxMs <= 480_000, `ETA maxMs must stay bounded <=8m after a 10m outlier, got ${eta.maxMs}`);
+
+    // 6. Universal performance telemetry, zero-cache-bust Guardrails Auto/Lax toggle, and clean UI placeholder rule
+    const hashBefore = worldSession.getStatus().prefixHash;
+    assert.equal(worldSession.getStatus().guardrails, "auto");
+    const laxStatus = worldSession.setGuardrails("relaxed");
+    assert.equal(laxStatus.guardrails, "relaxed");
+    assert.equal(laxStatus.prefixHash, hashBefore, "Toggling Guardrails Auto/Lax must NEVER bust Turn-1 KV cache");
+    assert.equal(worldSession.setGuardrails("auto").guardrails, "auto");
+
+    assert.match(worldSys, /PERFORMANCE GUARDRAILS/, "World prompt must describe Guardrails mode");
+    assert.match(worldSys, /NEVER display raw internal LLM prompts/, "World prompt must prohibit raw internal prompts in UI placeholders");
+    assert.match(wrapSys, /PERFORMANCE GUARDRAILS/, "Wrap prompt must describe Guardrails mode");
+    assert.match(wrapSys, /NEVER display raw internal LLM prompts/, "Wrap prompt must prohibit raw internal prompts in UI placeholders");
+
+    const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
+    assert.match(coreSrc, /renderBudget:/, "core.ts must report renderBudget telemetry");
+    assert.match(coreSrc, /setGuardrailsMode/, "core.ts must support live Auto/Lax guardrails toggle");
+
+    const hudWrapJs = buildHudScript("wrap");
+    assert.match(hudWrapJs, /\/api\/tornus\/guardrails/, "HUD must expose /api/tornus/guardrails toggle in both world and wrap modes");
+    assert.match(hudWrapJs, /budgetStatus/, "HUD must report universal performance budgetStatus in both world and wrap modes");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

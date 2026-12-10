@@ -216,6 +216,8 @@ export type ControlSpec =
       onChange: (checked: boolean) => void;
     };
 
+export type GuardrailsMode = "auto" | "relaxed";
+
 export const LAYER1_QUOTAS = {
   maxObjectsPerModule: 120,
   maxBodiesPerModule: 64,
