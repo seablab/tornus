@@ -46,7 +46,7 @@ flowchart LR
   end
   Turn1 --> Session
   Session --> Savant["SubQ Savant (subq-savant-1.4, 4M Context)"]
-  Savant --> Gate["Pre-Commit esbuild + Import Verifier"]
+  Savant --> Gate["Pre-Commit esbuild + TypeScript Semantic Verifier"]
   Gate -- "Error -> 1-Turn Warm Repair" --> Session
   Gate -- "Pass -> Atomic Write" --> HMR["Vite State-Preserving HMR (<150ms)"]
   HMR --> Runtime["Live App / 3D World + 18ms Watchdog"]
@@ -67,8 +67,8 @@ Savant's KV prefix cache requires a clean multi-turn message boundary (`[system,
 
 Tornus keeps **Turn 1 byte-for-byte immutable** and appends each spoken mutation + surgical JSON diff as a compact tail turn:
 - Savant caches both Turn 1 **and** prior delta turns on 128-token blocks (`99.91%–99.99%` measured cache hits).
-- Always configures `reasoning_effort: "low"` and `max_tokens: 8192` (avoiding `max_tokens = 2048` reasoning starvation).
-- **Pre-commit `esbuild` compile + import gate (`engine/patcher.ts`):** Every created/modified file is parsed and import-checked in `< 15 ms` before touching disk. If an error is caught, disk stays untouched and Tornus runs an automatic 1-turn warm-cached self-repair.
+- Always configures `reasoning_effort: "low"` and `max_tokens: 32768` (avoiding `max_tokens = 2048` reasoning starvation or truncation on large multi-file patches).
+- **Three-layer pre-commit verifier (`engine/patcher.ts`):** Every staged file passes `esbuild` syntax checking (`<15ms`), relative import verification, AND an in-memory cached TypeScript semantic type-check (`~410ms`, zero disk writes) catching undefined symbols or wrong API calls BEFORE anything touches disk or Vite HMR. Any caught error triggers an automatic 1-turn warm-cached self-repair.
 - **Instant 1-click Undo:** Reverts exact pre-patch backups on disk (triggering HMR removal) and pops the tail turn off the message tape — keeping Turn 1..N-1 hot in cache.
 
 ### 3. Live Multi-Product Synergy: Savant + Snap + Knowledge & Geography Pipelines
@@ -80,8 +80,9 @@ Tornus keeps **Turn 1 byte-for-byte immutable** and appends each spoken mutation
 ### 4. Bounded Malleability: Layer-1 Safety Rails (`world/src/runtime/core.ts`)
 Users reshape Layer 2 freely without being able to crash the substrate:
 - **Path & sandbox isolation:** Browser tab sandbox + strict Layer-2 path prefix enforcement (blocks `.env`, `.git`, `node_modules`, and `engine/`).
-- **Pre-commit `esbuild` compile + import gate:** Broken syntax never touches disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
-- **Per-module resource quotas:** Max `120` top-level objects, `64` physics bodies, and `8` managed timers (`scope.setInterval`, min `50ms`), all auto-disposed on hot-swap or Undo (including automatic `speechSynthesis.cancel()`).
+- **Three-layer pre-commit compile & TypeScript semantic gate:** Broken syntax, unresolved imports, undefined variables (`TS2304`), and mismatched Three.js/Tornus API calls never touch disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
+- **Per-module resource quotas & scoped lifecycle:** Max `120` top-level objects, `64` physics bodies, and `8` managed timers (`scope.setInterval`, min `50ms`), plus closure-safe `scope.onUpdate()` callbacks — all auto-disposed on hot-swap or Undo (including automatic `speechSynthesis.cancel()` and vehicle `setCameraOverride()` release).
+- **Logarithmic-depth planetary scale & seamless EVA:** `2,000,000m` far clip plane, smooth surface-to-space sky/fog/lighting handoff, and automatic zero-G EVA when exiting a spacecraft in orbit.
 - **18ms frame-time watchdog:** Automatically suspends any module whose `update()` exceeds `18ms` for `12` consecutive frames (or throws `5` consecutive runtime errors) and surfaces a 1-click **Auto-Fix** prompt.
 - **Native FPS Pointer-Lock (`F` key):** Seamless toggle between HUD cursor mode and native center-crosshair FPS mouse-look (`runtime.getAimRay()`).
 
@@ -103,6 +104,8 @@ Measured live on December 9, 2026 against the full `1,091`-file (`5.39 MB`) Worl
 | **Live Voice Debug** (silence auto-debate loop in `lincolnDebate.ts`) | `1,689,342` | **`99.773%`** | **`10.6s`** (`9.1s` TTFT) | **`$0.0175`** | 1st-try pass · 0 grep turns |
 | **Live Voice Debug** (diagnose & fix queued `speechSynthesis` post-HMR) | `1,690,280` | **`99.937%`** | **`16.5s`** (`12.8s` TTFT) | **`$0.0178`** | 1st-try pass · 0 grep turns |
 | **Live Mutation** (329-line speech-synced voice chat with mic) | `1,691,649` | **`99.917%`** | `30.7s` (`14.3s` TTFT) | **`$0.0192`** | 1st-try pass · 0 grep turns |
+| **Plain-English Starship** (386-line cockpit ship, FTL drive, beacon, recall) | `1,672,531` | **`99.980%`** | `254.5s` | **`$0.0246`** | 1st-try pass · 0 `tsc` errors · zero API hints |
+| **Plain-English Solar System** (430-line Earth, Sun `PointLight`, 8 planets, rings, warp) | `1,677,214` | **`99.716%`** | `212.3s` | **`$0.0239`** | 1st-try pass · 0 `tsc` errors · zero API hints |
 | **Instant Undo & Git Checkpoint** | — | preserves prefix | `< 0.01s` | `$0.0000` | Disk restored / committed locally |
 
 ### Isolated Automated Playtest Suite (`npm run playtest` -> `playtest_receipts.json`)

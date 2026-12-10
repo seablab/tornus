@@ -234,10 +234,10 @@ export const environmentModule: WorldModule = {
         runtime.scene.background.copy(DAY_BG).lerp(SPACE_BG, spaceBlend);
       }
     }
-    // Fade the flat 180m meadow patch cleanly when viewing Earth from orbit so a planetary sphere can take over
+    // Hide the flat 180m meadow patch cleanly as the camera ascends into low orbit so a planetary Earth sphere takes over seamlessly
     const meadow = runtime.shared.get("meadowTerrain") as THREE.Mesh | undefined;
     if (meadow) {
-      meadow.visible = dist < 480;
+      meadow.visible = dist < 240;
     }
   },
 };

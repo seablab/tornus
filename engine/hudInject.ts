@@ -8,9 +8,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     mode === "world"
       ? [
           "Switch to golden-hour sunset lighting using Three.js Sky shader and plant three swaying pine trees in front of me with soft shadows",
+          "Place a spaceship with a cockpit on the ground near me so I can get in, fly into space, and warp across a full scale solar system with Earth under the courtyard",
           "Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard, fetch Lincoln's real history via fetchKnowledge, wire their behavior through SubQ Snap, and give me a voice-synced chat box to talk to both of them",
           "Make the courtyard pillars destructible with real Cannon-es physics and give me an FPS energy-orb launcher (press F for crosshair) that blasts pillars apart and triggers Lincoln and the comedian to react via SubQ Snap",
-          "Spawn a small wheeled robot ahead that patrols the courtyard, avoids obstacles, and beeps happily when I walk close",
         ]
       : [
           "Add a dark/light theme toggle button in the top header and a real-time search filter bar",
