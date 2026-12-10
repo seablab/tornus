@@ -2,10 +2,18 @@ import type { TornusConfig } from "./config";
 import { SavantClient } from "./savantClient";
 import type { SnapRouteDecision } from "./snapRouter";
 
+export interface SpecStage {
+  title: string;
+  goal: string;
+  brief: string;
+}
+
 export interface ExpandedSpec {
   expanded: boolean;
   title: string;
   brief: string;
+  /** Ordered 1–3 independently runnable, additive stages for progressive live compilation. */
+  stages: SpecStage[];
   elapsedMs: number;
   estimatedUsd: number;
 }
@@ -14,10 +22,11 @@ const TINY_TWEAK_RE =
   /^\s*(fix|hide|show|remove|delete|rename|change|set|make\s+\w+\s+(red|blue|green|yellow|purple|white|black|bigger|smaller|faster|slower|brighter|darker)|move|stop|mute|unmute|pause|resume)\b/i;
 
 /**
- * Pure gate deciding whether a user instruction benefits from automatic Intent-to-Spec expansion.
- * Triggers on concise high-concept feature/experience requests (e.g. "recreate the Dam level from GoldenEye"
- * or "make this feel like Linear") while staying completely out of the way for tiny tweaks, HUD themes,
- * auto-heal turns, or prompts where the user already wrote a detailed specification (>260 chars).
+ * Pure gate deciding whether a user instruction benefits from automatic Intent-to-Spec expansion
+ * and progressive staging. Triggers on concise feature or multi-system requests (e.g., "recreate
+ * the Dam level from GoldenEye", "make this feel like Linear", "turn this into a portfolio terminal")
+ * while staying completely out of the way for tiny tweaks, HUD themes, auto-heal turns, or
+ * prompts where the user already wrote a detailed spec (>420 chars).
  */
 export function shouldExpandIntent(params: {
   instruction: string;
@@ -27,7 +36,7 @@ export function shouldExpandIntent(params: {
 }): boolean {
   if (!params.enabled || params.isAutoHeal) return false;
   const clean = params.instruction.trim();
-  if (clean.length < 10 || clean.length > 260) return false;
+  if (clean.length < 10 || clean.length > 420) return false;
   if (params.snapRoute?.surface === "hud_ui") return false;
   if (params.snapRoute?.scope === "quick_tweak") return false;
   if (!params.snapRoute && clean.length < 70 && TINY_TWEAK_RE.test(clean)) return false;
@@ -51,32 +60,74 @@ export function parseExpandedSpecJson(
         expand?: boolean;
         title?: string;
         brief?: string;
+        stages?: Array<{ title?: string; goal?: string; brief?: string }>;
       };
       if (obj.expand === false) {
-        return { expanded: false, title: "", brief: fallbackInstruction };
+        return { expanded: false, title: "", brief: fallbackInstruction, stages: [] };
       }
-      const brief = typeof obj.brief === "string" ? obj.brief.trim() : "";
+
       const title = typeof obj.title === "string" ? obj.title.trim().slice(0, 80) : "";
+      const rawStages = Array.isArray(obj.stages) ? obj.stages : [];
+      const stages: SpecStage[] = rawStages
+        .slice(0, 3)
+        .map((s, idx) => ({
+          title:
+            typeof s?.title === "string" && s.title.trim()
+              ? s.title.trim().slice(0, 64)
+              : `Stage ${idx + 1}`,
+          goal: typeof s?.goal === "string" ? s.goal.trim().slice(0, 120) : "",
+          brief: typeof s?.brief === "string" ? s.brief.trim().slice(0, 900) : "",
+        }))
+        .filter((s) => s.brief.length >= 25);
+
+      if (stages.length > 0) {
+        const combinedBrief =
+          (typeof obj.brief === "string" && obj.brief.trim().length >= 40
+            ? obj.brief.trim().slice(0, 2000)
+            : stages.map((s, i) => `Stage ${i + 1} (${s.title}): ${s.brief}`).join("\n"));
+        return {
+          expanded: true,
+          title: title || stages[0].title || "Progressive Build Plan",
+          brief: combinedBrief,
+          stages,
+        };
+      }
+
+      // Backward-compatible single-stage brief shape
+      const brief = typeof obj.brief === "string" ? obj.brief.trim() : "";
       if (brief.length >= 60) {
         return {
           expanded: true,
           title: title || "Compiled Implementation Spec",
           brief: brief.slice(0, 2000),
+          stages: [
+            {
+              title: title || "Core Implementation",
+              goal: "Deliver the complete feature cleanly in one focused pass.",
+              brief: brief.slice(0, 900),
+            },
+          ],
         };
       }
     } catch {
-      // Fall through to plain-text salvage below
+      // Fall through cleanly
     }
   }
-  return { expanded: false, title: "", brief: fallbackInstruction };
+  return { expanded: false, title: "", brief: fallbackInstruction, stages: [] };
 }
 
 /**
- * Generalizable Harness Intent-to-Spec Compiler (Stage 2 of the Tornus cognitive harness).
- * Works across ANY wrapped application (3D worlds, React/Vite apps, dashboards, creative tools, TUIs):
- * expands a concise high-concept human wish ("recreate the Dam level from GoldenEye" or "turn this into
- * a Linear-style Kanban board") into a crisp, faithful, concrete plain-English implementation brief
- * (~3-6s, ~$0.0005, stateless — zero impact on the 1.7M-token KV prefix cache!).
+ * Generalizable Harness Intent-to-Spec & Progressive Staged Planner (Stage 2 of the Tornus cognitive harness).
+ * Works identically across ANY software wrapped by Tornus (3D worlds, React/Vite web apps, dashboards,
+ * creative tools, Python TUIs):
+ * - Single-feature requests -> 1 focused stage (~60-90 words).
+ * - Ambitious multi-system requests ("recreate GoldenEye Dam", "make this feel like Linear", "turn this
+ *   into a live trading terminal") -> 2 or 3 ordered, independently runnable, additive stages:
+ *     Stage 1: Foundation & Structure (immediately visible/usable live after hot-swap!)
+ *     Stage 2: Core Interaction & Mechanics (stacks cleanly on Stage 1)
+ *     Stage 3: Intelligence, Progression & Signature Polish (stacks cleanly on Stages 1+2)
+ * Because each stage stays tightly scoped (~50-90 words, 3-5 deliverables), Brain A stays fast (~60-120s/stage),
+ * streams playable live updates progressively, and naturally refreshes the 5-minute 99.8% KV cache clock!
  */
 export class IntentExpander {
   private readonly client: SavantClient;
@@ -89,38 +140,48 @@ export class IntentExpander {
     instruction: string;
     mode: "world" | "wrap";
     manifestName?: string | null;
+    scope?: SnapRouteDecision["scope"];
     existingModules?: string[];
     capabilitiesSummary?: string;
     signal?: AbortSignal;
   }): Promise<ExpandedSpec> {
     const clean = params.instruction.trim();
     if (!clean) {
-      return { expanded: false, title: "", brief: clean, elapsedMs: 0, estimatedUsd: 0 };
+      return { expanded: false, title: "", brief: clean, stages: [], elapsedMs: 0, estimatedUsd: 0 };
     }
 
     const defaultCaps =
       params.mode === "world"
         ? "Interactive real-time 3D WebGL world (Three.js + JSM Sky/Water/Reflector/MarchingCubes, Cannon-es physics, Tone.js procedural synth/sound effects, Layer-1 CC0 Asset Bridge for real PBR materials / HDRI skies / GLTF models / open images, SubQ Snap real-time NPC decision making, custom HUD overlays & input controls)."
-        : "Live interactive web/software application with direct component/UI editing, state management, keyboard shortcuts, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media.";
+        : "Live interactive software application (direct UI/component/logic editing, live hot-reload, state management, keyboard shortcuts, data visualization, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media).";
+
+    const stageGuidance =
+      params.scope === "single_feature"
+        ? "This looks like a focused single feature: return 1 clean stage (or 2 only if clearly two distinct layers)."
+        : "For ambitious multi-system requests, decompose into 2 or 3 strictly ordered, independently runnable, additive stages so the user sees a working Stage 1 materialize live quickly and then Stages 2-3 stack cleanly on top without monolithic stalls! For simple single-feature asks, return 1 stage.";
 
     const sys = [
-      "You are Tornus's fast Intent-to-Spec Architect for live runtime-malleable software.",
-      "The user gave a concise high-concept request (often referencing an iconic game level, famous app feel, or rich feature). Your job is to unpack that short request into a faithful, vivid, concrete plain-English implementation brief so the code-writing engine builds the exact iconic experience on Attempt #1 without guessing or wasting reasoning tokens.",
+      "You are Tornus's universal Intent-to-Spec & Progressive Staged Planner for runtime-malleable software.",
+      "Turn a concise human request into a crisp, faithful, app-agnostic progressive build plan grounded in TARGET_APP and CAPABILITIES.",
+      stageGuidance,
       "Return ONLY raw JSON (no markdown fences, no commentary):",
-      '{"expand":true,"title":"<3-7 word spec title>","brief":"<120-210 word crisp plain-English architectural spec>"}',
-      "If the request is already a tiny unambiguous tweak that needs no expansion, return {\"expand\":false,\"title\":\"\",\"brief\":\"\"}.",
+      '{"expand":true,"title":"<3-7 word plan title>","stages":[{"title":"<2-5 word stage title>","goal":"<1 short line describing what becomes live after this stage>","brief":"<50-90 word crisp plain-English spec with 3-5 concrete deliverables for THIS stage only>"}]}',
+      "If the request is already a tiny unambiguous tweak that needs no planning, return {\"expand\":false,\"title\":\"\",\"stages\":[]}.",
       "Rules:",
       "- Keep internal reasoning tiny (under 50 words) and emit JSON immediately.",
-      "- Write ONLY in clear, vivid plain English — NEVER invent internal function names, file paths, or code syntax.",
-      "- Ground the brief in the target application's real capabilities (APP_MODE & CAPABILITIES).",
-      "- For 3D worlds/games: specify whether starter scenery should be hidden or kept, exact atmosphere/sky/materials, 3–5 iconic spatial landmarks & layout flow, player perspective/controls/mechanics, HUD/objectives, sound/AI behavior, and signature payoff.",
-      "- For 2D/web/productivity apps: specify layout hierarchy, visual density/aesthetic, interactive components, keyboard/mouse workflows, realistic sample states/assets, and polish details.",
-      "- Stay 100% faithful to the user's request — enrich fidelity and completeness without inventing unrelated scope creep.",
+      "- Write ONLY in clear plain English — NEVER invent internal function names, file paths, or code syntax.",
+      "- STRICT PER-STAGE BUDGET: every stage's `brief` MUST be 50–90 words and cover ONLY 3–5 concrete deliverables so the live code engine ships each stage cleanly in 1–2 minutes without bloating.",
+      "- EVERY stage MUST leave the running application complete, visual, and usable on its own:",
+      "  * Stage 1 = Foundation & Visual/Structural Shell (layout/aesthetic/environment/materials/base state).",
+      "  * Stage 2 = Core Interactivity & Primary Mechanics (controls/editing/gameplay/workflows stacking onto Stage 1).",
+      "  * Stage 3 (only if needed) = Intelligence, Progression, Audio/Micro-Polish, or Signature Finale (stacking onto Stages 1–2).",
+      "- Stay 100% faithful to the user's request; enrich concrete clarity without inventing unrelated scope creep.",
     ].join("\n");
 
     const userMsg = [
       `APP_MODE: ${params.mode}`,
       `TARGET_APP: ${params.manifestName || params.mode}`,
+      `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
       `CAPABILITIES: ${params.capabilitiesSummary || defaultCaps}`,
       `EXISTING_SURFACE: ${(params.existingModules ?? []).slice(0, 16).join(", ") || "(starter)"}`,
       `USER_REQUEST: ${clean}`,
@@ -134,10 +195,10 @@ export class IntentExpander {
           { role: "user", content: userMsg },
         ],
         {
-          runName: "tornus_intent_expand",
-          maxTokens: 1400,
+          runName: "tornus_intent_plan",
+          maxTokens: 1600,
           reasoningEffort: "low",
-          timeoutMs: 28_000,
+          timeoutMs: 32_000,
           maxRetries: 1,
           signal: params.signal,
         }
@@ -154,6 +215,7 @@ export class IntentExpander {
         expanded: false,
         title: "",
         brief: clean,
+        stages: [],
         elapsedMs: Math.round(performance.now() - t0),
         estimatedUsd: 0,
       };

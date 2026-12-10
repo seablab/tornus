@@ -255,6 +255,33 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         max-height: 76px;
         overflow-y: auto;
       }
+      .stage-strip {
+        display: none;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 2px;
+      }
+      .stage-strip.visible { display: flex; }
+      .stage-pill {
+        font-size: 10.5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: rgba(240, 244, 248, 0.68);
+        white-space: nowrap;
+      }
+      .stage-pill.active {
+        background: rgba(99, 179, 237, 0.2);
+        border-color: rgba(99, 179, 237, 0.65);
+        color: #bfe3ff;
+        font-weight: 600;
+      }
+      .stage-pill.done {
+        background: rgba(72, 187, 120, 0.18);
+        border-color: rgba(72, 187, 120, 0.55);
+        color: #9ae6b4;
+      }
 
       /* Smart Clarify Card (shown when Snap flags an underspecified prompt) */
       .clarify-card {
@@ -475,6 +502,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             <button id="close-progress-btn" class="btn-sm" style="display:none;" title="Dismiss message">Close</button>
           </div>
         </div>
+        <div id="stage-strip" class="stage-strip"></div>
         <div id="thought-stream" class="thought-stream">Waiting for Savant stream...</div>
       </div>
     </div>
@@ -531,6 +559,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const progressEta = $("progress-eta");
   const cancelBtn = $("cancel-btn");
   const closeProgressBtn = $("close-progress-btn");
+  const stageStrip = $("stage-strip");
   const thoughtStream = $("thought-stream");
   const chipsEl = $("chips");
   const micBtn = $("mic-btn");
@@ -627,7 +656,29 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     donutCenter.textContent = elapsedSec.toFixed(1) + "s";
   }
 
+  let activePlanStages = [];
+  let activeStageIdx = 0;
+
+  function renderStageStrip() {
+    if (!activePlanStages || activePlanStages.length <= 1) {
+      stageStrip.classList.remove("visible");
+      stageStrip.innerHTML = "";
+      return;
+    }
+    stageStrip.classList.add("visible");
+    stageStrip.innerHTML = activePlanStages
+      .map((s) => {
+        const cls = s.done ? "stage-pill done" : s.index === activeStageIdx ? "stage-pill active" : "stage-pill";
+        const icon = s.done ? "✓ " : s.index === activeStageIdx ? "● " : "○ ";
+        return \`<span class="\${cls}" title="\${escapeHtml(s.goal || s.title)}">\${icon}\${s.index}. \${escapeHtml(s.title)}</span>\`;
+      })
+      .join("");
+  }
+
   function startDonut(estMs, phaseLabel) {
+    activePlanStages = [];
+    activeStageIdx = 0;
+    renderStageStrip();
     progressStart = performance.now();
     progressEstMs = Math.max(4000, estMs || 17000);
     donutFg.classList.remove("done", "warn", "err");
@@ -860,8 +911,30 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               snapRoutePill.style.display = "";
             }
           } else if (evt.type === "spec_expanded") {
-            progressPhase.textContent = "Auto-Spec compiled: " + (evt.title || "Implementation Brief") + " (" + ((evt.elapsedMs || 0) / 1000).toFixed(1) + "s)";
+            const stTag = evt.totalStages > 1 ? " · " + evt.totalStages + " progressive stages" : "";
+            progressPhase.textContent = "Auto-Spec compiled: " + (evt.title || "Implementation Brief") + stTag + " (" + ((evt.elapsedMs || 0) / 1000).toFixed(1) + "s)";
             thoughtStream.textContent = "Spec: " + String(evt.brief || "").slice(0, 220) + "...";
+          } else if (evt.type === "plan" && Array.isArray(evt.stages)) {
+            activePlanStages = evt.stages.map((s) => ({ ...s, done: false }));
+            activeStageIdx = 1;
+            renderStageStrip();
+          } else if (evt.type === "stage_start") {
+            activeStageIdx = evt.stageIndex || 1;
+            reasoningBuf = "";
+            progressStart = performance.now();
+            renderStageStrip();
+            progressPhase.textContent = "Stage " + evt.stageIndex + "/" + evt.totalStages + ": " + (evt.title || "Building...");
+            if (evt.goal) thoughtStream.textContent = "Goal: " + evt.goal;
+          } else if (evt.type === "stage_done") {
+            for (const s of activePlanStages) {
+              if (s.index <= (evt.stageIndex || 0)) s.done = true;
+            }
+            renderStageStrip();
+            if (evt.status) renderStatus(evt.status);
+            const sRec = evt.record;
+            thoughtStream.textContent =
+              "✓ Stage " + evt.stageIndex + "/" + evt.totalStages + " live! " +
+              (sRec ? (sRec.spokenReply || sRec.summary || "") + " (" + sRec.usage.cachePct.toFixed(1) + "% cached, $" + sRec.usage.estimatedUsd.toFixed(4) + ")" : "");
           } else if (evt.type === "hud_theme" && evt.theme) {
             applyHudTheme(evt.theme);
           } else if (evt.type === "phase") {
@@ -888,6 +961,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             thoughtStream.textContent = "Verifier caught: " + String(evt.error || "validation issue").slice(0, 240);
           } else if (evt.type === "done") {
             finishedOk = true;
+            for (const s of activePlanStages) s.done = true;
+            renderStageStrip();
             renderStatus(evt.status);
             const rec = evt.record;
             const summaryLine = rec

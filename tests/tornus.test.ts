@@ -890,19 +890,37 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   assert.equal(shouldExpandIntent({ instruction: "Move the Tornus prompt bar to the top", enabled: true, snapRoute: hudRoute }), false);
   assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: false, snapRoute: multiRoute }), false);
   assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: true, isAutoHeal: true, snapRoute: multiRoute }), false);
-  assert.equal(shouldExpandIntent({ instruction: "x".repeat(280), enabled: true, snapRoute: multiRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "x".repeat(450), enabled: true, snapRoute: multiRoute }), false);
 
-  // Parser valid + failing controls
+  // Parser valid multi-stage plan + backward-compatible single brief + failing controls
+  const staged = parseExpandedSpecJson(
+    '```json\n{"expand":true,"title":"Linear Workspace","stages":[{"title":"Graphite Shell","goal":"Dark layout and header","brief":"Switch the board to a dark graphite canvas with crisp column headers, counts, and a compact top bar."},{"title":"Inline Editing & DnD","goal":"Fast issue authoring","brief":"Add drag-and-drop insertion indicator, quick-add per column, and slide-over issue inspector."},{"title":"Command Palette","goal":"Keyboard-first workflow","brief":"Add Cmd+K command palette, C for new issue, J/K navigation, and persisted local storage."}]}\n```',
+    "Make this feel like Linear"
+  );
+  assert.equal(staged.expanded, true);
+  assert.equal(staged.stages.length, 3);
+  assert.equal(staged.stages[0].title, "Graphite Shell");
+  assert.equal(staged.stages[2].title, "Command Palette");
+
   const parsed = parseExpandedSpecJson(
     '```json\n{"expand":true,"title":"GoldenEye 007 — Dam","brief":"Hide starter courtyard scenery and build a foggy mountain canyon with weathered concrete dam, wooden sniper watchtower, security cameras, explosive barrels, suppressed pistol with zoom, and bungee finale."}\n```',
     "Recreate the Dam level from GoldenEye"
   );
   assert.equal(parsed.expanded, true);
+  assert.equal(parsed.stages.length, 1);
   assert.equal(parsed.title, "GoldenEye 007 — Dam");
   assert.match(parsed.brief, /sniper watchtower/);
 
   assert.equal(parseExpandedSpecJson('{"expand":false,"title":"","brief":""}', "short").expanded, false);
   assert.equal(parseExpandedSpecJson("not valid json", "fallback").expanded, false);
+
+  // Verify 360s socket idle timeout & HUD stage strip wiring
+  const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessionSrc, /timeoutMs:\s*360_000/, "Live mutations must allow 360s socket idle tolerance");
+  assert.match(sessionSrc, /type:\s*"stage_done"/, "Session must emit stage_done after each progressive stage");
+  const hudJs = buildHudScript("world");
+  assert.match(hudJs, /stage-strip/, "HUD must render progressive stage chips");
+  assert.match(hudJs, /stage_done/, "HUD must handle stage_done live updates");
 
   // Zero KV cache bust when toggling Auto-Spec
   const cfg = loadTornusConfig(repoRoot);

@@ -5,7 +5,7 @@ import { createHostAdapter, type HostAdapter } from "./adapter";
 import { KvCacheFabric, type CacheFabricStatus } from "./cacheFabric";
 import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
-import { IntentExpander, shouldExpandIntent } from "./intentExpander";
+import { IntentExpander, shouldExpandIntent, type SpecStage } from "./intentExpander";
 import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
@@ -40,7 +40,8 @@ export interface MutationTurnRecord {
   autoHealed?: boolean;
   hudThemeChanged?: boolean;
   snapRoute?: SnapRouteDecision;
-  specExpanded?: { title: string; brief: string; elapsedMs: number; usd: number };
+  specExpanded?: { title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number };
+  stageInfo?: { planTitle: string; stageIndex: number; totalStages: number; stageTitle: string };
   specialistConsulted?: { bankId?: string; label: string; elapsedMs: number; cachePct: number; usd: number };
   attempts: number;
   backups: FileBackup[];
@@ -91,7 +92,22 @@ export interface SessionStatus {
 export type StreamEvent =
   | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number }
   | { type: "snap_route"; route: SnapRouteDecision }
-  | { type: "spec_expanded"; title: string; brief: string; elapsedMs: number; usd: number }
+  | { type: "spec_expanded"; title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number }
+  | {
+      type: "plan";
+      title: string;
+      totalStages: number;
+      stages: Array<{ index: number; title: string; goal: string }>;
+    }
+  | { type: "stage_start"; stageIndex: number; totalStages: number; title: string; goal: string }
+  | {
+      type: "stage_done";
+      stageIndex: number;
+      totalStages: number;
+      title: string;
+      record: Omit<MutationTurnRecord, "backups">;
+      status: SessionStatus;
+    }
   | { type: "hud_theme"; theme: TornusHudTheme }
   | { type: "reasoning"; text: string; elapsedMs: number }
   | { type: "content"; chars: number; elapsedMs: number }
@@ -669,7 +685,6 @@ export class TornusSession {
     await this.awaitKeepWarmGracefully(onEvent, signal);
     this.busy = true;
     this.lastUserActivityAt = Date.now();
-    const mutStartedAt = Date.now();
     const msgCountBefore = this.messages.length;
     const turnId = this.nextTurnId++;
 
@@ -748,9 +763,10 @@ export class TornusSession {
       }
       const estMs = est.midMs;
 
-      // 2.5 Optional Intent-to-Spec Architectural Expander (unpacks concise high-concept prompts like "recreate GoldenEye Dam" or "make this feel like Linear" into a rich concrete brief in ~3-6s without touching Turn-1 cache!)
-      let specBriefBlock = "";
+      // 2.5 Optional Intent-to-Spec & Progressive Staged Planner (unpacks concise high-concept prompts into 1–3 additive, independently runnable stages without touching Turn-1 KV cache!)
       let specExpanded: MutationTurnRecord["specExpanded"];
+      let plannedStages: SpecStage[] = [];
+      let planTitle = "";
       if (
         shouldExpandIntent({
           instruction: cleanInstruction,
@@ -762,7 +778,7 @@ export class TornusSession {
         onEvent?.({
           type: "phase",
           phase: "spec",
-          message: "Auto-Spec: expanding concise request into concrete architectural brief...",
+          message: "Auto-Spec: compiling progressive implementation plan...",
           estimatedMs: est.midMs,
           estimatedMinMs: est.minMs,
           estimatedMaxMs: est.maxMs,
@@ -771,6 +787,7 @@ export class TornusSession {
           instruction: cleanInstruction,
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
+          scope: snapRoute?.scope,
           existingModules: this.packed.files
             .filter((f) => f.layer === "layer2_malleable")
             .map((f) => f.relPath),
@@ -780,9 +797,12 @@ export class TornusSession {
           this.totalUsd += exp.estimatedUsd;
         }
         if (exp.expanded) {
+          planTitle = exp.title;
+          plannedStages = exp.stages;
           specExpanded = {
             title: exp.title,
             brief: exp.brief,
+            totalStages: Math.max(1, exp.stages.length),
             elapsedMs: exp.elapsedMs,
             usd: exp.estimatedUsd,
           };
@@ -790,10 +810,22 @@ export class TornusSession {
             type: "spec_expanded",
             title: exp.title,
             brief: exp.brief,
+            totalStages: Math.max(1, exp.stages.length),
             elapsedMs: exp.elapsedMs,
             usd: exp.estimatedUsd,
           });
-          specBriefBlock = `\n\nHARNESS-COMPILED ARCHITECTURAL SPEC (${exp.title} — faithful expansion of the user's concise request; implement cleanly using this repo's real Layer-1 capabilities):\n${exp.brief}`;
+          if (plannedStages.length > 1) {
+            onEvent?.({
+              type: "plan",
+              title: exp.title,
+              totalStages: plannedStages.length,
+              stages: plannedStages.map((st, idx) => ({
+                index: idx + 1,
+                title: st.title,
+                goal: st.goal,
+              })),
+            });
+          }
         }
       }
 
@@ -822,7 +854,6 @@ export class TornusSession {
         specialistBriefBlock = `\n\nKV CACHE FABRIC SPECIALIST BRIEF (${specRes.bankId}: ${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
       }
 
-      const resolvedState = liveState ?? (await this.adapter.snapshot()) ?? undefined;
       const tierRule =
         this.activeTier === "content"
           ? "ACTIVE MALLEABILITY TIER: content (Layer 2A only — Layer 2B systems/mechanics files and Layer 1 frozen files are locked; create/edit ONLY Layer 2A content/UI files)."
@@ -831,79 +862,10 @@ export class TornusSession {
         this.guardrailsMode === "relaxed"
           ? "\nPERFORMANCE GUARDRAILS: relaxed (user-opted lab mode — prioritize the user's requested visual fidelity, density, or simulation scale over frame-rate caps; do NOT silently strip requested features to save FPS unless something errors)."
           : "\nPERFORMANCE GUARDRAILS: auto (inspect live performance/renderBudget telemetry — keep the running app smooth, avoid stacking redundant heavy render passes or excessive DOM bloat, and scale resolutions/particle counts cleanly when fps < 30 or budgetStatus is 'heavy'/'strained').";
-      const latencyGovernorHint = snapRoute
-        ? snapRoute.scope === "quick_tweak"
-          ? "\nLATENCY GOVERNOR (Snap System-1 · quick_tweak): Small surgical edit. Keep internal reasoning under ~150 words—do NOT rehearse code in thinking; make the minimal clean edit and emit immediately."
-          : snapRoute.scope === "single_feature"
-            ? "\nLATENCY GOVERNOR (Snap System-1 · single_feature): Single self-contained feature. Keep internal reasoning brief (~200–400 words max): confirm exact Turn-1 APIs, do NOT draft code line-by-line inside thinking, and stream clean high-craft code immediately."
-            : "\nLATENCY GOVERNOR (Snap System-1 · multi_system): Multi-system architecture. Outline coordinates, module boundaries, and APIs concisely (~350–650 words max)—do NOT rehearse full code blocks inside thinking; start streaming clean strictly-typed code promptly."
-        : "";
       const tierGuardHint =
         this.activeTier === "content" && snapRoute?.surface === "systems_2b" && (snapRoute.surfaceConfidence ?? 0) >= 0.75
           ? "\nNOTE: Layer 2B systems files are currently locked—satisfy the user additively inside Layer 2A without modifying locked Layer 2B files."
           : "";
-      const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${specBriefBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
-
-      this.messages.push({ role: "user", content: userPrompt });
-      onEvent?.({
-        type: "phase",
-        phase: "prefilling",
-        message: this.primed
-          ? `Hitting warm Savant cache (${(this.lastMeasuredPromptTokens || this.packed.estTokens).toLocaleString()} tokens)...`
-          : `Priming & running first live mutation over ${(this.packed.estTokens / 1_000_000).toFixed(2)}M tokens...`,
-        estimatedMs: est.midMs,
-        estimatedMinMs: est.minMs,
-        estimatedMaxMs: est.maxMs,
-      });
-
-      let contentChars = 0;
-      const res = await this.client.chatStream(this.messages, {
-        runName: `tornus_mut_${turnId}`,
-        timeoutMs: 160_000,
-        signal,
-        callbacks: {
-          onPhase: (phase) => {
-            const label =
-              phase === "reasoning"
-                ? "Savant reasoning over full engine & live world..."
-                : phase === "streaming"
-                  ? "Streaming surgical multi-file patch..."
-                  : phase === "prefilling"
-                    ? "Hitting warm Turn-1 Savant KV cache..."
-                    : "Connecting to SubQ Savant...";
-            onEvent?.({
-              type: "phase",
-              phase,
-              message: label,
-              estimatedMs: est.midMs,
-              estimatedMinMs: est.minMs,
-              estimatedMaxMs: est.maxMs,
-            });
-          },
-          onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
-          onContentDelta: (chunk, elapsedMs) => {
-            contentChars += chunk.length;
-            onEvent?.({ type: "content", chars: contentChars, elapsedMs });
-          },
-          onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
-        },
-      });
-
-      this.messages.push({ role: "assistant", content: res.content });
-      this.primed = true;
-      this.lastMeasuredPromptTokens = res.usage.promptTokens;
-      this.lastCachePct = res.usage.cachePct;
-      // Record true KV prefill completion timestamp (not post-streaming end) so long 4-min turns track real cache warmth accurately
-      this.lastCacheTouchAt = mutStartedAt + Math.min(res.elapsedMs, res.ttftMs ?? 15_000);
-      this.lastTurnEndedAt = Date.now();
-      this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
-      this.totalUsd += res.usage.estimatedUsd;
-
-      let totalElapsedMs = res.elapsedMs;
-      let combinedUsage = { ...res.usage };
-      let totalAttempts = res.attempts;
-      let selfRepaired = false;
 
       const applyPlanAndVerifyWithAdapter = async (plan: ParsedMutationPlan) => {
         const resApplied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan, {
@@ -920,144 +882,336 @@ export class TornusSession {
         return resApplied;
       };
 
-      let parsedFirstPlan: ParsedMutationPlan | null = null;
-      let applied;
-      try {
-        if (res.finishReason === "length") {
-          throw new Error(
-            `Output truncated at max_tokens (${res.usage.reasoningTokens} reasoning + ${res.usage.completionTokens - res.usage.reasoningTokens} content tokens).`
-          );
+      // Build stage queue: either 2–3 progressive additive stages OR a single direct pass
+      const stageQueue: Array<{ stage: SpecStage | null; stageIndex: number; totalStages: number }> =
+        plannedStages.length > 1
+          ? plannedStages.map((stage, idx) => ({
+              stage,
+              stageIndex: idx + 1,
+              totalStages: plannedStages.length,
+            }))
+          : [{ stage: plannedStages[0] ?? null, stageIndex: 1, totalStages: 1 }];
+
+      const isMultiStage = stageQueue.length > 1;
+      let lastCompletedRecord: MutationTurnRecord | null = null;
+
+      for (let qIdx = 0; qIdx < stageQueue.length; qIdx++) {
+        const item = stageQueue[qIdx];
+        if (signal?.aborted) {
+          if (lastCompletedRecord) break;
+          throw new Error("Request cancelled by user.");
         }
-        parsedFirstPlan = parseMutationPlan(res.content);
-        applied = await applyPlanAndVerifyWithAdapter(parsedFirstPlan);
-      } catch (firstErr) {
-        if (signal?.aborted) throw firstErr;
-        // Automatic 1-turn warm-cached self-repair (with in-memory surgical patching for large candidates!)
-        selfRepaired = true;
-        const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-        const canSurgicalPatchInMemory =
-          res.finishReason !== "length" &&
-          parsedFirstPlan !== null &&
-          parsedFirstPlan.operations.some((op) => op.op === "create" && op.content.split(/\r?\n/).length > 80);
 
-        onEvent?.({ type: "repair", error: errMsg });
-        onEvent?.({
-          type: "phase",
-          phase: "repairing",
-          message: canSurgicalPatchInMemory
-            ? "Pre-commit verifier caught an issue — running fast surgical in-memory self-repair..."
-            : "Pre-commit verifier caught an issue — running warm-cached self-repair...",
-          estimatedMs: canSurgicalPatchInMemory ? 18_000 : Math.round(estMs * 0.8),
-        });
+        const stageTurnId = qIdx === 0 ? turnId : this.nextTurnId++;
+        const stageMsgCountBefore = this.messages.length;
+        const stageStartedAt = Date.now();
+        const stageTag = isMultiStage ? `[Stage ${item.stageIndex}/${item.totalStages}: ${item.stage?.title}] ` : "";
 
-        // If the previous attempt was truncated, drop its broken half-output and ask cleanly for a compact module
-        if (res.finishReason === "length") {
-          this.messages.pop();
-          this.messages.push({
-            role: "assistant",
-            content: "SUMMARY: [truncated]\nSPOKEN: Retrying concisely.",
+        if (isMultiStage && item.stage) {
+          onEvent?.({
+            type: "stage_start",
+            stageIndex: item.stageIndex,
+            totalStages: item.totalStages,
+            title: item.stage.title,
+            goal: item.stage.goal,
           });
         }
 
-        const stagedDesc =
-          canSurgicalPatchInMemory && parsedFirstPlan
-            ? parsedFirstPlan.operations
-                .map((op) =>
-                  op.op === "create"
-                    ? `${op.path} (${op.content.split(/\r?\n/).length} lines held in memory)`
-                    : `${op.op} ${op.path}`
-                )
-                .join(", ")
+        // Per-stage focused ETA (staged passes are intentionally compact single-feature sized!)
+        const stageEst = isMultiStage
+          ? {
+              minMs: Math.max(20_000, Math.round(est.minMs * 0.55)),
+              midMs: Math.max(45_000, Math.round(est.midMs * 0.6)),
+              maxMs: Math.min(240_000, Math.max(90_000, Math.round(est.maxMs * 0.65))),
+            }
+          : est;
+
+        const resolvedState =
+          (qIdx === 0 ? liveState : undefined) ?? (await this.adapter.snapshot()) ?? undefined;
+
+        const latencyGovernorHint = isMultiStage
+          ? `\nLATENCY GOVERNOR (Progressive Stage ${item.stageIndex}/${item.totalStages}): Focused additive stage (3–5 deliverables). Keep internal reasoning brief (~180–350 words max)—confirm Turn-1 APIs, do NOT rehearse full code inside thinking, and stream clean runnable code promptly.`
+          : snapRoute
+            ? snapRoute.scope === "quick_tweak"
+              ? "\nLATENCY GOVERNOR (Snap System-1 · quick_tweak): Small surgical edit. Keep internal reasoning under ~150 words—do NOT rehearse code in thinking; make the minimal clean edit and emit immediately."
+              : snapRoute.scope === "single_feature"
+                ? "\nLATENCY GOVERNOR (Snap System-1 · single_feature): Single self-contained feature. Keep internal reasoning brief (~200–400 words max): confirm exact Turn-1 APIs, do NOT draft code line-by-line inside thinking, and stream clean high-craft code immediately."
+                : "\nLATENCY GOVERNOR (Snap System-1 · multi_system): Multi-system architecture. Outline coordinates, module boundaries, and APIs concisely (~350–650 words max)—do NOT rehearse full code blocks inside thinking; start streaming clean strictly-typed code promptly."
             : "";
 
-        this.messages.push({
-          role: "user",
-          content: canSurgicalPatchInMemory
-            ? `Your previous patch parsed cleanly and is STILL HELD IN MEMORY (${stagedDesc}) — NOTHING was written to disk because pre-commit verification caught:\n${errMsg}\n\nDO NOT re-emit the entire file! Emit ONLY tiny surgical <<<REPLACE path>>>...<<<WITH>>>...<<<END>>> block(s) fixing the exact failing line(s) verbatim from your previous response; Tornus will splice your fix directly into your in-memory candidate before committing. Keep internal reasoning under 60 words and emit ONLY SUMMARY:, SPOKEN:, and <<<REPLACE ...>>>...<<<END>>> blocks.`
-            : `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
-        });
+        let stageSpecBlock = "";
+        if (isMultiStage && item.stage) {
+          const roadmapLines = plannedStages
+            .map((st, idx) => {
+              const marker =
+                idx + 1 < item.stageIndex ? "DONE" : idx + 1 === item.stageIndex ? "CURRENT STAGE" : "UPCOMING";
+              return `  ${idx + 1}. [${marker}] ${st.title}: ${st.goal}`;
+            })
+            .join("\n");
+          const stageHandoffRule =
+            item.stageIndex < item.totalStages
+              ? `Implement ONLY Stage ${item.stageIndex} right now so it compiles, renders, and runs cleanly on its own (do NOT build upcoming stages prematurely!), and expose clean shared hooks/state so Stage ${item.stageIndex + 1} stacks seamlessly on top.`
+              : `This is the FINAL stage (${item.stageIndex}/${item.totalStages}) — stack cleanly onto the live Stage 1–${item.stageIndex - 1} files without breaking earlier work (prefer adding a clean companion module or surgical <<<REPLACE>>> edits over rewriting large files).`;
+          stageSpecBlock = `\n\nPROGRESSIVE BUILD PLAN (${planTitle}):\n${roadmapLines}\n\nCURRENT STAGE ${item.stageIndex}/${item.totalStages} SPEC (${item.stage.title}):\n${item.stage.brief}\n${stageHandoffRule}`;
+        } else if (item.stage) {
+          stageSpecBlock = `\n\nHARNESS-COMPILED ARCHITECTURAL SPEC (${planTitle || item.stage.title} — faithful expansion of the user's concise request; implement cleanly using this repo's real capabilities):\n${item.stage.brief}`;
+        }
 
-        const repairStartedAt = Date.now();
-        const repairRes = await this.client.chatStream(this.messages, {
-          runName: `tornus_repair_${turnId}`,
-          timeoutMs: 160_000,
-          signal,
-          callbacks: {
-            onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
-            onContentDelta: (chunk, elapsedMs) => {
-              contentChars += chunk.length;
-              onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+        const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
+        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${cleanInstruction}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
+
+        try {
+          this.messages.push({ role: "user", content: userPrompt });
+          onEvent?.({
+            type: "phase",
+            phase: "prefilling",
+            message: this.primed
+              ? `${stageTag}Hitting warm Savant cache (${(this.lastMeasuredPromptTokens || this.packed.estTokens).toLocaleString()} tokens)...`
+              : `${stageTag}Priming & running first live mutation over ${(this.packed.estTokens / 1_000_000).toFixed(2)}M tokens...`,
+            estimatedMs: stageEst.midMs,
+            estimatedMinMs: stageEst.minMs,
+            estimatedMaxMs: stageEst.maxMs,
+          });
+
+          let contentChars = 0;
+          const res = await this.client.chatStream(this.messages, {
+            runName: `tornus_mut_${stageTurnId}${isMultiStage ? `_s${item.stageIndex}` : ""}`,
+            timeoutMs: 360_000,
+            signal,
+            callbacks: {
+              onPhase: (phase) => {
+                const label =
+                  phase === "reasoning"
+                    ? `${stageTag}Savant reasoning over full engine & live app...`
+                    : phase === "streaming"
+                      ? `${stageTag}Streaming verified Tornus patch...`
+                      : phase === "prefilling"
+                        ? `${stageTag}Hitting warm Turn-1 Savant KV cache...`
+                        : `${stageTag}Connecting to SubQ Savant...`;
+                onEvent?.({
+                  type: "phase",
+                  phase,
+                  message: label,
+                  estimatedMs: stageEst.midMs,
+                  estimatedMinMs: stageEst.minMs,
+                  estimatedMaxMs: stageEst.maxMs,
+                });
+              },
+              onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+              onContentDelta: (chunk, elapsedMs) => {
+                contentChars += chunk.length;
+                onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+              },
+              onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
             },
-            onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
-          },
-        });
+          });
 
-        this.messages.push({ role: "assistant", content: repairRes.content });
-        totalElapsedMs += repairRes.elapsedMs;
-        totalAttempts += repairRes.attempts;
-        this.lastMeasuredPromptTokens = repairRes.usage.promptTokens;
-        this.lastCachePct = repairRes.usage.cachePct;
-        this.lastCacheTouchAt = repairStartedAt + Math.min(repairRes.elapsedMs, repairRes.ttftMs ?? 15_000);
-        this.lastTurnEndedAt = Date.now();
-        this.cacheFabric?.recordTokenUsage(repairRes.usage.promptTokens);
-        this.totalUsd += repairRes.usage.estimatedUsd;
-        combinedUsage = {
-          promptTokens: repairRes.usage.promptTokens,
-          cachedTokens: repairRes.usage.cachedTokens,
-          cachePct: repairRes.usage.cachePct,
-          completionTokens: res.usage.completionTokens + repairRes.usage.completionTokens,
-          reasoningTokens: res.usage.reasoningTokens + repairRes.usage.reasoningTokens,
-          estimatedUsd: Number((res.usage.estimatedUsd + repairRes.usage.estimatedUsd).toFixed(5)),
-        };
+          this.messages.push({ role: "assistant", content: res.content });
+          this.primed = true;
+          this.lastMeasuredPromptTokens = res.usage.promptTokens;
+          this.lastCachePct = res.usage.cachePct;
+          this.lastCacheTouchAt = stageStartedAt + Math.min(res.elapsedMs, res.ttftMs ?? 15_000);
+          this.lastTurnEndedAt = Date.now();
+          this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
+          this.totalUsd += res.usage.estimatedUsd;
 
-        const parsedRepair = parseMutationPlan(repairRes.content);
-        const finalPlan =
-          canSurgicalPatchInMemory && parsedFirstPlan
-            ? mergeSurgicalRepairPlan(parsedFirstPlan, parsedRepair)
-            : parsedRepair;
-        applied = await applyPlanAndVerifyWithAdapter(finalPlan);
+          let totalElapsedMs = res.elapsedMs;
+          let combinedUsage = { ...res.usage };
+          let totalAttempts = res.attempts;
+          let selfRepaired = false;
+
+          let parsedFirstPlan: ParsedMutationPlan | null = null;
+          let applied;
+          try {
+            if (res.finishReason === "length") {
+              throw new Error(
+                `Output truncated at max_tokens (${res.usage.reasoningTokens} reasoning + ${res.usage.completionTokens - res.usage.reasoningTokens} content tokens).`
+              );
+            }
+            parsedFirstPlan = parseMutationPlan(res.content);
+            applied = await applyPlanAndVerifyWithAdapter(parsedFirstPlan);
+          } catch (firstErr) {
+            if (signal?.aborted) throw firstErr;
+            selfRepaired = true;
+            const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            const canSurgicalPatchInMemory =
+              res.finishReason !== "length" &&
+              parsedFirstPlan !== null &&
+              parsedFirstPlan.operations.some((op) => op.op === "create" && op.content.split(/\r?\n/).length > 80);
+
+            onEvent?.({ type: "repair", error: errMsg });
+            onEvent?.({
+              type: "phase",
+              phase: "repairing",
+              message: canSurgicalPatchInMemory
+                ? `${stageTag}Pre-commit verifier caught an issue — running fast surgical in-memory self-repair...`
+                : `${stageTag}Pre-commit verifier caught an issue — running warm-cached self-repair...`,
+              estimatedMs: canSurgicalPatchInMemory ? 18_000 : Math.round(stageEst.midMs * 0.8),
+            });
+
+            if (res.finishReason === "length") {
+              this.messages.pop();
+              this.messages.push({
+                role: "assistant",
+                content: "SUMMARY: [truncated]\nSPOKEN: Retrying concisely.",
+              });
+            }
+
+            const stagedDesc =
+              canSurgicalPatchInMemory && parsedFirstPlan
+                ? parsedFirstPlan.operations
+                    .map((op) =>
+                      op.op === "create"
+                        ? `${op.path} (${op.content.split(/\r?\n/).length} lines held in memory)`
+                        : `${op.op} ${op.path}`
+                    )
+                    .join(", ")
+                : "";
+
+            this.messages.push({
+              role: "user",
+              content: canSurgicalPatchInMemory
+                ? `Your previous patch parsed cleanly and is STILL HELD IN MEMORY (${stagedDesc}) — NOTHING was written to disk because pre-commit verification caught:\n${errMsg}\n\nDO NOT re-emit the entire file! Emit ONLY tiny surgical <<<REPLACE path>>>...<<<WITH>>>...<<<END>>> block(s) fixing the exact failing line(s) verbatim from your previous response; Tornus will splice your fix directly into your in-memory candidate before committing. Keep internal reasoning under 60 words and emit ONLY SUMMARY:, SPOKEN:, and <<<REPLACE ...>>>...<<<END>>> blocks.`
+                : `Your previous patch failed pre-commit verification — NOTHING was written to disk:\n${errMsg}\n\nFix the exact issue cleanly AND include ALL file changes from your intended mutation in this repaired response (do NOT emit only a 1-line fix and drop the rest of the patch!). Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
+            });
+
+            const repairStartedAt = Date.now();
+            const repairRes = await this.client.chatStream(this.messages, {
+              runName: `tornus_repair_${stageTurnId}`,
+              timeoutMs: 240_000,
+              signal,
+              callbacks: {
+                onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+                onContentDelta: (chunk, elapsedMs) => {
+                  contentChars += chunk.length;
+                  onEvent?.({ type: "content", chars: contentChars, elapsedMs });
+                },
+                onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
+              },
+            });
+
+            this.messages.push({ role: "assistant", content: repairRes.content });
+            totalElapsedMs += repairRes.elapsedMs;
+            totalAttempts += repairRes.attempts;
+            this.lastMeasuredPromptTokens = repairRes.usage.promptTokens;
+            this.lastCachePct = repairRes.usage.cachePct;
+            this.lastCacheTouchAt = repairStartedAt + Math.min(repairRes.elapsedMs, repairRes.ttftMs ?? 15_000);
+            this.lastTurnEndedAt = Date.now();
+            this.cacheFabric?.recordTokenUsage(repairRes.usage.promptTokens);
+            this.totalUsd += repairRes.usage.estimatedUsd;
+            combinedUsage = {
+              promptTokens: repairRes.usage.promptTokens,
+              cachedTokens: repairRes.usage.cachedTokens,
+              cachePct: repairRes.usage.cachePct,
+              completionTokens: res.usage.completionTokens + repairRes.usage.completionTokens,
+              reasoningTokens: res.usage.reasoningTokens + repairRes.usage.reasoningTokens,
+              estimatedUsd: Number((res.usage.estimatedUsd + repairRes.usage.estimatedUsd).toFixed(5)),
+            };
+
+            const parsedRepair = parseMutationPlan(repairRes.content);
+            const finalPlan =
+              canSurgicalPatchInMemory && parsedFirstPlan
+                ? mergeSurgicalRepairPlan(parsedFirstPlan, parsedRepair)
+                : parsedRepair;
+            applied = await applyPlanAndVerifyWithAdapter(finalPlan);
+          }
+
+          if (applied.filesChanged.length > 0) {
+            await this.adapter.reload(applied.filesChanged);
+          }
+
+          if (combinedUsage.cachedTokens > 0) {
+            this.warmSamplesMs.push(totalElapsedMs);
+            if (this.warmSamplesMs.length > 10) this.warmSamplesMs.shift();
+          }
+
+          const stageInstructionLabel =
+            isMultiStage && item.stage
+              ? `${cleanInstruction} [Stage ${item.stageIndex}/${item.totalStages}: ${item.stage.title}]`
+              : cleanInstruction;
+
+          const record: MutationTurnRecord = {
+            id: stageTurnId,
+            timestamp: new Date().toISOString(),
+            instruction: stageInstructionLabel,
+            summary: applied.summary,
+            spokenReply: applied.spokenReply,
+            filesChanged: applied.filesChanged,
+            diffs: applied.diffs,
+            usage: combinedUsage,
+            ttftMs: res.ttftMs,
+            firstContentMs: res.firstContentMs,
+            elapsedMs: totalElapsedMs,
+            selfRepaired,
+            ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
+            ...(qIdx === 0 && snapRoute ? { snapRoute } : {}),
+            ...(qIdx === 0 && specExpanded ? { specExpanded } : {}),
+            ...(isMultiStage && item.stage
+              ? {
+                  stageInfo: {
+                    planTitle,
+                    stageIndex: item.stageIndex,
+                    totalStages: item.totalStages,
+                    stageTitle: item.stage.title,
+                  },
+                }
+              : {}),
+            ...(qIdx === 0 && specialistConsulted ? { specialistConsulted } : {}),
+            attempts: totalAttempts,
+            backups: applied.backups,
+            messageCountAdded: this.messages.length - stageMsgCountBefore,
+          };
+          this.history.push(record);
+          lastCompletedRecord = record;
+
+          const { backups: _b, ...publicRecord } = record;
+          this.logReceipt({ kind: "mutation", mode: this.packed.mode, ...publicRecord });
+
+          if (isMultiStage && item.stageIndex < item.totalStages) {
+            onEvent?.({
+              type: "stage_done",
+              stageIndex: item.stageIndex,
+              totalStages: item.totalStages,
+              title: item.stage?.title ?? `Stage ${item.stageIndex}`,
+              record: publicRecord,
+              status: this.getStatus(),
+            });
+            // Brief settle pause so browser HMR mounts the completed stage cleanly before next stage starts
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 450);
+              signal?.addEventListener("abort", () => {
+                clearTimeout(t);
+                resolve();
+              }, { once: true });
+            });
+          } else {
+            onEvent?.({ type: "done", record: publicRecord, status: this.getStatus() });
+          }
+        } catch (stageErr) {
+          // Roll back ONLY the failed stage's message tape; keep any earlier completed stages intact and live!
+          this.messages.length = stageMsgCountBefore;
+          if (lastCompletedRecord && signal?.aborted) {
+            const { backups: _b, ...publicLast } = lastCompletedRecord;
+            onEvent?.({ type: "done", record: publicLast, status: this.getStatus() });
+            return lastCompletedRecord;
+          }
+          throw stageErr;
+        }
       }
 
-      if (applied.filesChanged.length > 0) {
-        await this.adapter.reload(applied.filesChanged);
+      if (!lastCompletedRecord) {
+        throw new Error("No mutation stages were executed.");
       }
-
-      if (combinedUsage.cachedTokens > 0) {
-        this.warmSamplesMs.push(totalElapsedMs);
-        if (this.warmSamplesMs.length > 10) this.warmSamplesMs.shift();
+      if (signal?.aborted) {
+        const { backups: _b, ...publicLast } = lastCompletedRecord;
+        onEvent?.({ type: "done", record: publicLast, status: this.getStatus() });
       }
-
-      const record: MutationTurnRecord = {
-        id: turnId,
-        timestamp: new Date().toISOString(),
-        instruction: cleanInstruction,
-        summary: applied.summary,
-        spokenReply: applied.spokenReply,
-        filesChanged: applied.filesChanged,
-        diffs: applied.diffs,
-        usage: combinedUsage,
-        ttftMs: res.ttftMs,
-        firstContentMs: res.firstContentMs,
-        elapsedMs: totalElapsedMs,
-        selfRepaired,
-        ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
-        ...(snapRoute ? { snapRoute } : {}),
-        ...(specExpanded ? { specExpanded } : {}),
-        ...(specialistConsulted ? { specialistConsulted } : {}),
-        attempts: totalAttempts,
-        backups: applied.backups,
-        messageCountAdded: this.messages.length - msgCountBefore,
-      };
-      this.history.push(record);
-
-      const { backups: _b, ...publicRecord } = record;
-      this.logReceipt({ kind: "mutation", mode: this.packed.mode, ...publicRecord });
-      onEvent?.({ type: "done", record: publicRecord, status: this.getStatus() });
-
-      return record;
+      return lastCompletedRecord;
     } catch (err) {
-      // Restore message tape to clean pre-attempt length so failed turns don't pollute context
-      this.messages.length = msgCountBefore;
+      // Restore message tape only when nothing succeeded in this mutate() call
+      if (this.history.length === 0 || this.messages.length < msgCountBefore) {
+        this.messages.length = Math.min(this.messages.length, msgCountBefore);
+      }
       const msg = err instanceof Error ? err.message : String(err);
       onEvent?.({ type: "error", message: msg });
       throw err;
