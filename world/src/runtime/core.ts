@@ -34,11 +34,35 @@ interface MountedModuleRecord {
 export interface RuntimeDiagnostics {
   player: PlayerSnapshot;
   pointerLocked: boolean;
+  camera: {
+    position: { x: number; y: number; z: number };
+    fov: number;
+    far: number;
+    overrideOwner: string | null;
+  };
   modules: string[];
   suspendedModules: string[];
   fps: number;
   objectCount: number;
   bodyCount: number;
+  sharedKeys: string[];
+  lights: Array<{
+    type: string;
+    name: string;
+    visible: boolean;
+    intensity: number;
+    distance?: number;
+    decay?: number;
+    position: { x: number; y: number; z: number };
+  }>;
+  topObjects: Array<{
+    name: string;
+    type: string;
+    visible: boolean;
+    childCount: number;
+    position: { x: number; y: number; z: number };
+  }>;
+  warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
   recentEvents: WorldEvent[];
   errors: Array<{ moduleId: string; message: string; timestamp: number }>;
@@ -279,20 +303,86 @@ export class TornusCore implements TornusRuntime {
 
   getDiagnostics(): RuntimeDiagnostics {
     let objectCount = 0;
-    this.scene.traverse(() => {
+    const nameCounts = new Map<string, number>();
+    const lights: RuntimeDiagnostics["lights"] = [];
+    const tmpPos = new THREE.Vector3();
+
+    this.scene.traverse((obj) => {
       objectCount++;
+      if (obj !== this.scene && obj.name) {
+        nameCounts.set(obj.name, (nameCounts.get(obj.name) ?? 0) + 1);
+      }
+      if ((obj as THREE.Light).isLight && lights.length < 16) {
+        const l = obj as THREE.Light & { distance?: number; decay?: number };
+        l.getWorldPosition(tmpPos);
+        lights.push({
+          type: l.type,
+          name: l.name || "(unnamed)",
+          visible: l.visible,
+          intensity: Number(l.intensity.toFixed(2)),
+          ...(typeof l.distance === "number" ? { distance: l.distance } : {}),
+          ...(typeof l.decay === "number" ? { decay: l.decay } : {}),
+          position: {
+            x: Number(tmpPos.x.toFixed(1)),
+            y: Number(tmpPos.y.toFixed(1)),
+            z: Number(tmpPos.z.toFixed(1)),
+          },
+        });
+      }
     });
+
+    const topObjects: RuntimeDiagnostics["topObjects"] = [];
+    for (const child of this.scene.children) {
+      if (topObjects.length >= 32) break;
+      topObjects.push({
+        name: child.name || `(${child.type})`,
+        type: child.type,
+        visible: child.visible,
+        childCount: child.children.length,
+        position: {
+          x: Number(child.position.x.toFixed(1)),
+          y: Number(child.position.y.toFixed(1)),
+          z: Number(child.position.z.toFixed(1)),
+        },
+      });
+    }
+
+    const warnings: string[] = [];
+    for (const [name, count] of nameCounts.entries()) {
+      if (count > 1) {
+        warnings.push(`Duplicate scene object name "${name}" (x${count})`);
+      }
+    }
+
     const suspendedModules = Array.from(this.modules.values())
       .filter((r) => r.suspended)
       .map((r) => r.id);
+    if (suspendedModules.length > 0) {
+      warnings.push(`Suspended modules: ${suspendedModules.join(", ")}`);
+    }
+
     return {
       player: this.getPlayerSnapshot(6),
       pointerLocked: this.isPointerLocked(),
+      camera: {
+        position: {
+          x: Number(this.camera.position.x.toFixed(2)),
+          y: Number(this.camera.position.y.toFixed(2)),
+          z: Number(this.camera.position.z.toFixed(2)),
+        },
+        fov: Number(this.camera.fov.toFixed(1)),
+        far: this.camera.far,
+        overrideOwner: this.cameraOverrideOwner,
+      },
       modules: this.getMountedModules(),
       suspendedModules,
       fps: this.fps,
       objectCount,
       bodyCount: this.physics.bodies.length,
+      sharedKeys: Array.from(this.shared.keys()).sort(),
+      lights,
+      topObjects,
+      warnings: warnings.slice(0, 12),
       quotas: LAYER1_QUOTAS,
       recentEvents: this.getRecentEvents(8),
       errors: this.errors.slice(-6),

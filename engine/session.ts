@@ -28,6 +28,7 @@ export interface MutationTurnRecord {
   firstContentMs: number | null;
   elapsedMs: number;
   selfRepaired: boolean;
+  autoHealed?: boolean;
   attempts: number;
   backups: FileBackup[];
   messageCountAdded: number;
@@ -91,9 +92,10 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
       "   - ALWAYS register every created Three.js mesh/group/light via `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), every Cannon-es body via `scope.addBody(body, mesh)` (max 64/module), periodic timers via `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module, auto-cleared on hot-swap!), every click handler via `scope.onClickObject(...)` or `scope.onCanvasClick(...)` (automatically fires from center crosshair when FPS Pointer-Lock `F` is active, or use `runtime.getAimRay()`), every UI button/slider/toggle via `scope.addControl(...)`, and every world event listener via `scope.onEvent(...)`.",
-      "   - For vehicles, spaceships, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m walk clamp & ground snap and lets your module drive `runtime.camera` freely across 2,000,000m logarithmic-depth space!) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G EVA kicks in automatically if exiting in space!). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })` — `warpTo` should auto-board the player if on foot and orient upright (`Matrix4.lookAt`) so navigation/waypoint modules can warp the user directly (or fall back to `runtime.setPlayerPosition` if no vehicle exists).",
-      "   - Space, planetary scale, and lighting: `environment.ts` ALREADY tracks `skyDome` with the camera and fades atmosphere/fog/meadow smoothly into deep black space (`#02040a`) between 75m and 340m from the courtyard (setting `runtime.shared.get('spaceBlend')`), and `lighting.ts` AUTOMATICALLY cross-fades courtyard directional/hemisphere lights down in space whenever any distant light source (>500m away) exists — so space/planetary modules should leave `environment.ts` untouched, attach a `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) at any distant star/sun so planets show crisp sunlit day/night hemispheres, place any planetary Earth ONCE cleanly tangent beneath the courtyard (`R >= 2000`, `y = -R - 2`) hidden below ~35m and fading in with altitude to prevent courtyard z-fighting, make starfields track `runtime.camera.position` inside `camera.far` with opacity driven by `spaceBlend` (so stars never show through daytime sky or clip out at distant planets), compute moving waypoint targets live via `getWorldPosition()`, and offset orbital warp arrival points toward the star/sun so the player arrives on the sunlit side!",
-      "   - HUD safe zones: Tornus's top-right status bar occupies `top: 12px; right: 14px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place any custom right-side HUD overlays at `top >= 68px; right: 16px` and `max-height: calc(100vh - 200px)` so nothing ever overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
+      "   - For vehicles, aircraft, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m ground walk clamp and lets your module drive `runtime.camera` freely across 2,000,000m logarithmic-depth space!) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically when exiting above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`—`warpTo` should auto-board the user if on foot and orient upright (`Matrix4.lookAt`) so navigation/waypoint modules compose cleanly with vehicles.",
+      "   - Atmospheric & lighting handoff: `environment.ts` automatically fades `starter_sky_dome`, fog, and the starter meadow smoothly into deep black (`#02040a`) as camera distance passes `75m–340m` (exposing `runtime.shared.get('spaceBlend')`), and `lighting.ts` automatically cross-fades courtyard directional/hemisphere lights down at altitude whenever a distant light source (`> 500m`) is present—so high-altitude/large-scale modules should leave `environment.ts` untouched and use `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) for long-range primary light sources.",
+      "   - Live Runtime Introspection (`LIVE RUNTIME STATE`): every request includes live browser telemetry—`world` (`camera`, `lights`, `topObjects`, `sharedKeys`, `warnings`, `errors`), `dom` (`controls`, `fixedOverlays`, `layoutWarnings`), and `runtimeErrors`. Inspect it before writing code: fix any reported `runtimeErrors`, `layoutWarnings` (HUD overlaps or offscreen overflow), or duplicate-object `warnings`, reuse existing `sharedKeys` bridges cleanly, and compute moving targets dynamically via `getWorldPosition()` rather than stale startup snapshots.",
+      "   - HUD safe zones: Tornus's top-right status bar occupies `top: 16px; right: 16px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place custom right-side overlays at `top >= 68px; right: 16px` with `max-height: calc(100vh - 200px)` so nothing overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
       "   - NEVER create a new WebGLRenderer or new requestAnimationFrame loop — use `runtime.scene`, `runtime.camera`, `runtime.physics`, and `scope.onUpdate((dt, elapsed) => { ... })`.",
       "   - All imports inside `world/src/modules/*.ts` use `import * as THREE from 'three'`, `import * as CANNON from 'cannon-es'`, `import * as Tone from 'tone'`, `import { ... } from 'three/examples/jsm/...'`, `import type { ModuleScope, TornusRuntime, WorldModule } from '../runtime/types'`, and `import { createFacadeTexture, createFloatingLabel, createProceduralTexture, extrudeFootprint, sampleTerrainHeight } from '../runtime/builders'`.",
       "4. LIVE AI, KNOWLEDGE & REAL-WORLD GEOGRAPHY PIPELINES:",
@@ -133,7 +135,8 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "   <<<END>>>",
     "   (Also supports <<<DELETE <relPath>>>>.)",
     "2. For files under ~180 lines when making multi-part changes, prefer ONE clean <<<CREATE <relPath>>>> overwrite rather than chaining multiple <<<REPLACE>>> blocks on the same file — this eliminates anchor mismatches and guarantees 1st-try hot-reload.",
-    "3. Keep internal reasoning brief (~50–250 tokens) and make every modified file syntactically valid with valid imports.",
+    "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), and keep new UI clear of Tornus's top-right bar (`top < 64px`) and bottom-center dock (`bottom < 130px`).",
+    "4. Keep internal reasoning brief and direct. Every modified file is checked by both esbuild AND TypeScript (when tsconfig.json exists) before touching disk.",
   ].join("\n");
 }
 
@@ -321,7 +324,8 @@ export class TornusSession {
     instruction: string,
     liveState: Record<string, unknown> | undefined,
     onEvent?: (evt: StreamEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    opts?: { isAutoHeal?: boolean }
   ): Promise<MutationTurnRecord> {
     const cleanInstruction = instruction.trim();
     if (!cleanInstruction) {
@@ -478,6 +482,7 @@ export class TornusSession {
         firstContentMs: res.firstContentMs,
         elapsedMs: totalElapsedMs,
         selfRepaired,
+        ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
         attempts: totalAttempts,
         backups: applied.backups,
         messageCountAdded: this.messages.length - msgCountBefore,

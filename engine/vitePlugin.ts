@@ -138,7 +138,13 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
           });
           try {
             const body = await readJsonBody(req);
-            await session.mutate(String(body.instruction ?? ""), body.liveState, (evt) => emit(evt), ac.signal);
+            await session.mutate(
+              String(body.instruction ?? ""),
+              body.liveState,
+              (evt) => emit(evt),
+              ac.signal,
+              { isAutoHeal: Boolean(body.isAutoHeal) }
+            );
           } catch (err) {
             if (!ac.signal.aborted) {
               emit({ type: "error", message: err instanceof Error ? err.message : String(err) });

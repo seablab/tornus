@@ -49,7 +49,8 @@ flowchart LR
   Savant --> Gate["Pre-Commit esbuild + TypeScript Semantic Verifier"]
   Gate -- "Error -> 1-Turn Warm Repair" --> Session
   Gate -- "Pass -> Atomic Write" --> HMR["Vite State-Preserving HMR (<150ms)"]
-  HMR --> Runtime["Live App / 3D World + 18ms Watchdog"]
+  HMR --> Runtime["Live App / 3D World + 18ms Watchdog + DOM/Scene Observer"]
+  Runtime -- "Live Snapshot + Post-HMR Runtime Auto-Heal" --> Session
   Runtime <--> Snap["SubQ Snap (subq-snap-1.3, ~150ms NPC Decisions)"]
   Runtime <--> Pipelines["Wikipedia Knowledge + OpenStreetMap Geo"]
 ```
@@ -80,7 +81,8 @@ Tornus keeps **Turn 1 byte-for-byte immutable** and appends each spoken mutation
 ### 4. Bounded Malleability: Layer-1 Safety Rails (`world/src/runtime/core.ts`)
 Users reshape Layer 2 freely without being able to crash the substrate:
 - **Path & sandbox isolation:** Browser tab sandbox + strict Layer-2 path prefix enforcement (blocks `.env`, `.git`, `node_modules`, and `engine/`).
-- **Three-layer pre-commit compile & TypeScript semantic gate:** Broken syntax, unresolved imports, undefined variables (`TS2304`), and mismatched Three.js/Tornus API calls never touch disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
+- **Three-layer pre-commit compile & TypeScript semantic gate:** Broken syntax, unresolved imports, undefined variables (`TS2304`), and mismatched API calls never touch disk; failed candidates trigger automatic 1-turn warm-cached self-repair.
+- **Universal Live Runtime Introspection & Post-HMR Self-Healing (`engine/hudInject.ts`, `world/src/runtime/core.ts`):** Every mutation receives live telemetry from the running browser in **both Mode 1 and Mode 2**—visible DOM controls, headings, fixed-overlay overlap/overflow warnings, active scene lights/objects/duplicate warnings, and uncaught errors. A 2.6-second post-HMR watch window traps any new runtime exception or unhandled promise rejection and automatically runs one warm-cached self-heal turn with the real stack trace.
 - **Per-module resource quotas & scoped lifecycle:** Max `120` top-level objects, `64` physics bodies, and `8` managed timers (`scope.setInterval`, min `50ms`), plus closure-safe `scope.onUpdate()` callbacks — all auto-disposed on hot-swap or Undo (including automatic `speechSynthesis.cancel()` and vehicle `setCameraOverride()` release).
 - **Logarithmic-depth planetary scale & seamless EVA:** `2,000,000m` far clip plane, smooth surface-to-space sky/fog/lighting handoff, and automatic zero-G EVA when exiting a spacecraft in orbit.
 - **18ms frame-time watchdog:** Automatically suspends any module whose `update()` exceeds `18ms` for `12` consecutive frames (or throws `5` consecutive runtime errors) and surfaces a 1-click **Auto-Fix** prompt.

@@ -580,7 +580,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               <span>\${h.usage.cachePct.toFixed(2)}% cache</span>
               <span>$\${h.usage.estimatedUsd.toFixed(4)}</span>
               <span>\${h.filesChanged.length} file(s)</span>
-              \${h.selfRepaired ? '<span style="color:#fbd38d;">auto-repaired</span>' : ''}
+              \${h.selfRepaired ? '<span style="color:#fbd38d;">pre-commit repaired</span>' : ''}
+              \${h.autoHealed ? '<span style="color:#9ae6b4;">runtime auto-healed</span>' : ''}
             </div>
             <div class="mono muted" style="font-size:10px;">\${h.diffs.map(d => escapeHtml(d.op + " " + d.path + " (" + d.preview + ")")).join(" · ")}</div>
           </div>
@@ -673,6 +674,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               ? \`Hot-swapped \${rec.filesChanged.length} file(s) · \${rec.usage.cachePct.toFixed(2)}% cached · $\${rec.usage.estimatedUsd.toFixed(4)}\`
               : "Turn-1 prefix primed in Savant KV cache!";
             finishDonut(true, rec ? rec.spokenReply : "Cache Primed", summaryLine);
+            if (rec && !body.isAutoHeal && Array.isArray(rec.filesChanged) && rec.filesChanged.length > 0) {
+              armPostHmrWatch(rec.filesChanged);
+            }
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Mutation failed");
           }
@@ -694,18 +698,190 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   }
 
-  async function submitInstruction(text) {
+  // Universal Live Runtime Observer & Post-HMR Self-Healing (works identically in Mode 1 AND any wrapped Mode 2 app)
+  const runtimeErrorLog = [];
+  let postHmrWatchUntil = 0;
+  let lastMutationFiles = [];
+  let autoHealedForLastTurn = false;
+  let postHmrErrors = [];
+  let postHmrTimer = null;
+
+  function recordRuntimeError(source, message, file) {
+    const cleanMsg = String(message || "Unknown runtime error").slice(0, 320);
+    if (cleanMsg.includes("tornus-hud-host") || cleanMsg.includes("/@tornus/hud.js")) return;
+    const entry = {
+      timestamp: Date.now(),
+      source: String(source || "runtime"),
+      message: cleanMsg,
+      ...(file ? { file: String(file).slice(0, 140) } : {}),
+    };
+    runtimeErrorLog.push(entry);
+    if (runtimeErrorLog.length > 10) runtimeErrorLog.shift();
+
+    lastRuntimeErr = { moduleId: entry.source, message: entry.message, file: entry.file };
+    errText.textContent = "Runtime error (" + entry.source + "): " + entry.message;
+    errToast.classList.add("show");
+
+    // If this exception fired right after Vite HMR hot-swapped a new patch, trigger 1 automatic warm-cached self-heal!
+    if (Date.now() <= postHmrWatchUntil && !autoHealedForLastTurn) {
+      postHmrErrors.push(entry);
+      if (!postHmrTimer) {
+        postHmrTimer = window.setTimeout(() => {
+          postHmrTimer = null;
+          if (autoHealedForLastTurn || postHmrErrors.length === 0 || busy) return;
+          autoHealedForLastTurn = true;
+          const batch = postHmrErrors.splice(0, 4);
+          errToast.classList.remove("show");
+          const details = batch.map((e) => "[" + e.source + "] " + e.message + (e.file ? " (" + e.file + ")" : "")).join("; ");
+          void submitInstruction(
+            "Post-HMR runtime self-heal: after applying your previous change to [" +
+              lastMutationFiles.join(", ") +
+              "], the live running app threw: " +
+              details +
+              ". Fix the root cause cleanly without breaking existing features.",
+            { isAutoHeal: true }
+          );
+        }, 450);
+      }
+    }
+  }
+
+  function armPostHmrWatch(filesChanged) {
+    lastMutationFiles = filesChanged.slice(0, 8);
+    autoHealedForLastTurn = false;
+    postHmrErrors = [];
+    postHmrWatchUntil = Date.now() + 2600;
+  }
+
+  function rectsOverlap(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  }
+
+  function collectDomSnapshot() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const headings = [];
+    const controls = [];
+    const fixedOverlays = [];
+    const layoutWarnings = [];
+
+    const topRightSafe = { left: Math.max(0, vw - 460), top: 0, right: vw, bottom: 64 };
+    const bottomDockSafe = { left: Math.max(0, vw / 2 - 360), top: Math.max(0, vh - 128), right: Math.min(vw, vw / 2 + 360), bottom: vh };
+
+    try {
+      const nodes = document.body ? document.body.querySelectorAll("*") : [];
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (el.id === "tornus-hud-host" || el.closest("#tornus-hud-host")) continue;
+        const tag = el.tagName;
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) continue;
+
+        if ((tag === "H1" || tag === "H2" || tag === "H3") && headings.length < 10) {
+          const txt = (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 64);
+          if (txt) headings.push(txt);
+        }
+
+        if ((tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") && controls.length < 24) {
+          const label = (
+            el.getAttribute("aria-label") ||
+            el.getAttribute("placeholder") ||
+            el.textContent ||
+            el.id ||
+            tag
+          ).replace(/\\s+/g, " ").trim().slice(0, 48);
+          const item = { tag: tag.toLowerCase(), label };
+          if (tag === "INPUT") {
+            item.type = el.type || "text";
+            if (el.type === "checkbox" || el.type === "radio") item.checked = Boolean(el.checked);
+            else if (el.value !== undefined) item.value = String(el.value).slice(0, 32);
+          } else if (tag === "SELECT") {
+            item.value = String(el.value || "").slice(0, 32);
+          }
+          if (el.disabled) item.disabled = true;
+          controls.push(item);
+        }
+
+        if ((style.position === "fixed" || style.position === "sticky") && fixedOverlays.length < 12) {
+          const box = {
+            tag: tag.toLowerCase(),
+            id: el.id || undefined,
+            text: (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 48),
+            top: Math.round(rect.top),
+            left: Math.round(rect.left),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          };
+          fixedOverlays.push(box);
+
+          const isRootCanvas = tag === "CANVAS" || (rect.width >= vw * 0.9 && rect.height >= vh * 0.9);
+          if (!isRootCanvas) {
+            if (rect.bottom > vh + 4 || rect.right > vw + 4) {
+              layoutWarnings.push("Fixed overlay " + (el.id || tag) + " overflows viewport (" + Math.round(rect.right) + "x" + Math.round(rect.bottom) + " vs " + vw + "x" + vh + ")");
+            }
+            if (el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, topRightSafe)) {
+              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus top-right bar (use top >= 68px)");
+            }
+            if (el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, bottomDockSafe)) {
+              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus bottom dock (keep bottom >= 130px)");
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal DOM snapshot failure
+    }
+
+    return {
+      viewport: { width: vw, height: vh },
+      headings,
+      controls,
+      fixedOverlays,
+      layoutWarnings: layoutWarnings.slice(0, 8),
+    };
+  }
+
+  function collectLiveSnapshot() {
+    const snap = {
+      mode: MODE,
+      url: window.location.pathname + window.location.search + window.location.hash,
+      title: document.title,
+      dom: collectDomSnapshot(),
+      runtimeErrors: runtimeErrorLog.slice(-6),
+    };
+    if (typeof window.__TORNUS_WORLD_STATE__ === "function") {
+      try {
+        snap.world = window.__TORNUS_WORLD_STATE__();
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window.__TORNUS_APP_STATE__ === "function") {
+      try {
+        snap.appState = window.__TORNUS_APP_STATE__();
+      } catch {
+        // ignore
+      }
+    }
+    return snap;
+  }
+
+  window.__TORNUS_LIVE_SNAPSHOT__ = collectLiveSnapshot;
+
+  async function submitInstruction(text, opts) {
     const clean = (text || "").trim();
     if (!clean || busy) return;
-    promptInput.value = "";
-    const liveState =
-      typeof window.__TORNUS_WORLD_STATE__ === "function"
-        ? window.__TORNUS_WORLD_STATE__()
-        : { url: window.location.href, title: document.title };
+    const isAutoHeal = Boolean(opts && opts.isAutoHeal);
+    if (!isAutoHeal) promptInput.value = "";
+    const liveState = collectLiveSnapshot();
     await streamSsePost(
       "/api/tornus/mutate",
-      { instruction: clean, liveState },
-      "Shaping live software via SubQ Savant..."
+      { instruction: clean, liveState, isAutoHeal },
+      isAutoHeal
+        ? "Runtime error detected after hot-reload — auto-healing via warm cache..."
+        : "Shaping live software via SubQ Savant..."
     );
   }
 
@@ -845,22 +1021,47 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   });
 
-  // Catch live runtime module errors from Tornus World Core and offer 1-click Auto-Fix
+  // Universal live runtime error traps (Mode 1 World Core + ANY wrapped Mode 2 web app)
   window.addEventListener("tornus:runtime-error", (ev) => {
     const detail = ev.detail || {};
-    lastRuntimeErr = detail;
-    errText.textContent = "Runtime error in " + (detail.moduleId || "module") + ": " + (detail.message || "");
-    errToast.classList.add("show");
+    recordRuntimeError(detail.moduleId || "world-module", detail.message || "Unknown module error");
   });
+
+  window.addEventListener("error", (ev) => {
+    const msg = ev.error && ev.error.message ? ev.error.message : ev.message;
+    const loc = ev.filename ? ev.filename.split("/").pop() + ":" + ev.lineno : "";
+    recordRuntimeError("window.error", msg, loc);
+  });
+
+  window.addEventListener("unhandledrejection", (ev) => {
+    const reason = ev.reason;
+    const msg = reason instanceof Error ? reason.message : String(reason || "Unhandled promise rejection");
+    recordRuntimeError("unhandledrejection", msg);
+  });
+
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    try {
+      const text = args.map((a) => (a instanceof Error ? a.message : typeof a === "string" ? a : "")).filter(Boolean).join(" ");
+      if (text && !text.startsWith("[Tornus module error")) {
+        runtimeErrorLog.push({ timestamp: Date.now(), source: "console.error", message: text.slice(0, 260) });
+        if (runtimeErrorLog.length > 10) runtimeErrorLog.shift();
+      }
+    } catch {
+      // never break console.error
+    }
+  };
 
   fixErrBtn.addEventListener("click", () => {
     if (!lastRuntimeErr) return;
     errToast.classList.remove("show");
     void submitInstruction(
-      "Fix the runtime error in module '" +
-        lastRuntimeErr.moduleId +
-        "': " +
-        lastRuntimeErr.message
+      "Fix this live runtime error (" +
+        (lastRuntimeErr.moduleId || "runtime") +
+        "): " +
+        lastRuntimeErr.message +
+        (lastRuntimeErr.file ? " at " + lastRuntimeErr.file : "")
     );
   });
 

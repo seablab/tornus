@@ -3,8 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import * as esbuild from "esbuild";
 import { loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
+import { buildHudScript } from "../engine/hudInject";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { TornusSession } from "../engine/session";
@@ -277,4 +279,31 @@ test("GeoPipeline tangent-plane projection maps +East to +X and +North to -Z acc
   assert.ok(cands.includes("Jefferson Street, Hyattsville, Maryland"), "Must decompose cross-street intersections");
   assert.ok(cands.includes("Baltimore Avenue, Hyattsville, Maryland"), "Must include primary avenue fallback");
   assert.ok(cands.includes("Hyattsville, Maryland"), "Must include city fallback");
+});
+
+test("Injected HUD script compiles cleanly in both world and wrap modes with universal introspection + post-HMR auto-heal", async () => {
+  for (const mode of ["world", "wrap"] as const) {
+    const src = buildHudScript(mode);
+    const out = await esbuild.transform(src, { loader: "js", sourcefile: `tornus-hud-${mode}.js`, target: "es2022" });
+    assert.ok(out.code.length > 5000, `HUD script (${mode}) should transform cleanly`);
+    assert.match(src, /collectLiveSnapshot/, `HUD (${mode}) must expose universal live snapshot collector`);
+    assert.match(src, /collectDomSnapshot/, `HUD (${mode}) must include universal DOM/layout introspector`);
+    assert.match(src, /armPostHmrWatch/, `HUD (${mode}) must include post-HMR runtime self-heal watcher`);
+    assert.match(src, /unhandledrejection/, `HUD (${mode}) must capture unhandled promise rejections`);
+    assert.match(src, /isAutoHeal/, `HUD (${mode}) must tag automatic post-HMR self-heals`);
+  }
+});
+
+test("System prompts rely on universal runtime introspection without domain-specific space crutches", () => {
+  const cfg = loadTornusConfig(repoRoot);
+  const worldSession = new TornusSession(cfg, packWorldContext(repoRoot, 1_850_000));
+  const wrapSession = new TornusSession(cfg, packWrappedAppContext(path.join(repoRoot, "examples/demo-app")));
+
+  // Access internal system prompt via JSON-safe reflection check
+  const worldSys = (worldSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+  const wrapSys = (wrapSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+
+  assert.match(worldSys, /LIVE RUNTIME STATE/, "World prompt must instruct reading LIVE RUNTIME STATE");
+  assert.match(wrapSys, /LIVE RUNTIME STATE/, "Wrap prompt must instruct reading LIVE RUNTIME STATE");
+  assert.doesNotMatch(worldSys, /planetary Earth|starfield|Saturn|Neptune/i, "World prompt must not hardcode solar-system crutches");
 });
