@@ -771,18 +771,33 @@ test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ra
     assert.equal(mimeTypeForPath("scene.gltf"), "model/gltf+json");
     assert.equal(mimeTypeForPath("sky.hdr"), "image/vnd.radiance");
 
-    // 3. Catalog ranking accuracy
-    const marbleScore = scoreCatalogEntry(
+    // 3. Catalog ranking accuracy (including surface_use preference: architectural floor beats cliff unless cliff requested)
+    const marbleFloorScore = scoreCatalogEntry(
       "marble_01",
       {
         name: "Marble 01",
         tags: ["marble", "white", "polished", "stone", "roman"],
         categories: ["stone", "marble"],
+        category: "Stone/Slabs & Tiles/Marble",
+        attributes: { surface_use: "floor" },
         description: "Polished white Roman marble with subtle veining.",
         download_count: 50000,
       },
-      ["white", "marble"],
-      "white marble"
+      ["marble", "stone"],
+      "marble stone"
+    );
+    const marbleCliffScore = scoreCatalogEntry(
+      "marble_cliff_04",
+      {
+        name: "Marble Cliff 04",
+        tags: ["marble", "stone", "cliff"],
+        categories: ["stone", "rock"],
+        category: "Stone/Rock & Cliffs/Marble & Metamorphic",
+        description: "Weathered marble cliff face.",
+        download_count: 50000,
+      },
+      ["marble", "stone"],
+      "marble stone"
     );
     const asphaltScore = scoreCatalogEntry(
       "aerial_asphalt_01",
@@ -796,7 +811,7 @@ test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ra
       ["white", "marble"],
       "white marble"
     );
-    assert.ok(marbleScore > 60, `Expected high marble score, got ${marbleScore}`);
+    assert.ok(marbleFloorScore > marbleCliffScore, `Expected marble_01 (${marbleFloorScore}) > marble_cliff_04 (${marbleCliffScore}) for architectural marble stone`);
     assert.equal(asphaltScore, 0, "Unrelated catalog entry must score 0");
 
     // 4. Verify Layer-1 packing + both World and Wrap system prompts expose the Asset Bridge

@@ -65,6 +65,13 @@ interface PolyHavenCatalogEntry {
   description?: string;
   tags?: string[];
   categories?: string[];
+  category?: string;
+  attributes?: {
+    surface_use?: string;
+    material?: string[];
+    condition?: string[];
+    [key: string]: unknown;
+  };
   authors?: Record<string, string>;
   polycount?: number;
   download_count?: number;
@@ -168,6 +175,8 @@ export function scoreCatalogEntry(
   const nameLow = (entry.name ?? "").toLowerCase();
   const tagsLow = (entry.tags ?? []).map((t) => t.toLowerCase());
   const catsLow = (entry.categories ?? []).map((c) => c.toLowerCase());
+  const categoryPathLow = (entry.category ?? "").toLowerCase();
+  const surfaceUseLow = String(entry.attributes?.surface_use ?? "").toLowerCase();
   const descLow = (entry.description ?? "").toLowerCase();
   const qLow = rawQuery.trim().toLowerCase();
 
@@ -185,6 +194,10 @@ export function scoreCatalogEntry(
       score += 22;
       tokHit = true;
     }
+    if (surfaceUseLow && surfaceUseLow === tok) {
+      score += 24;
+      tokHit = true;
+    }
     if (tagsLow.includes(tok)) {
       score += 28;
       tokHit = true;
@@ -192,7 +205,7 @@ export function scoreCatalogEntry(
       score += 14;
       tokHit = true;
     }
-    if (catsLow.includes(tok)) {
+    if (catsLow.includes(tok) || categoryPathLow.includes(tok)) {
       score += 20;
       tokHit = true;
     } else if (catsLow.some((c) => c.includes(tok))) {
@@ -204,6 +217,17 @@ export function scoreCatalogEntry(
       tokHit = true;
     }
     if (tokHit) matchedTokens++;
+  }
+
+  // Prefer architectural slabs/floor/tiles over raw cliffs when the user did NOT ask for a cliff/rock face
+  const wantsNaturalRock = tokens.some((t) => ["cliff", "rock", "boulder", "crag", "mountain", "cave"].includes(t));
+  if (!wantsNaturalRock && score > 0) {
+    if (categoryPathLow.includes("cliff") || idLow.includes("cliff")) {
+      score -= 14;
+    }
+    if (surfaceUseLow === "floor" && tokens.some((t) => ["floor", "tile", "tiles", "paving", "courtyard", "marble", "stone"].includes(t))) {
+      score += 12;
+    }
   }
 
   if (tokens.length > 1 && matchedTokens === tokens.length) {
