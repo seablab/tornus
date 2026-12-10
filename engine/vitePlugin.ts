@@ -137,7 +137,8 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
             if (!res.writableEnded) ac.abort();
           });
           try {
-            const status = await session.prime((evt) => emit(evt), ac.signal);
+            const body = await readJsonBody(req);
+            const status = await session.prime((evt) => emit(evt), ac.signal, Boolean(body?.force));
             emit({ type: "done", record: null, status });
           } catch (err) {
             if (!ac.signal.aborted) {

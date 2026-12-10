@@ -314,6 +314,16 @@ test("System prompts rely on universal runtime introspection without domain-spec
   assert.match(worldSys, /LIVE RUNTIME STATE/, "World prompt must instruct reading LIVE RUNTIME STATE");
   assert.match(wrapSys, /LIVE RUNTIME STATE/, "Wrap prompt must instruct reading LIVE RUNTIME STATE");
   assert.doesNotMatch(worldSys, /planetary Earth|starfield|Saturn|Neptune/i, "World prompt must not hardcode solar-system crutches");
+  assert.doesNotMatch(worldSys, /2,000,000m/, "World prompt must not box Savant inside an artificial 2,000,000m camera ceiling");
+  assert.match(worldSys, /full overwrite/, "World prompt must guide Savant toward clean full CREATE overwrites on multi-part edits");
+
+  // Verify adaptive scope-aware ETA range returns a wider, larger range for big new systems than tiny tweaks
+  const tinyEst = worldSession.getEstimatedMutationRangeMs("change the sun color to orange");
+  const bigEst = worldSession.getEstimatedMutationRangeMs(
+    "Build a complete spaceship with cockpit and a full solar system with all 8 planets, rings, stars, and waypoint menu from scratch"
+  );
+  assert.ok(bigEst.midMs > tinyEst.midMs * 1.4, `Expected big build ETA (${bigEst.midMs}) > 1.4x tiny tweak (${tinyEst.midMs})`);
+  assert.ok(bigEst.maxMs > bigEst.minMs, "ETA range must have maxMs > minMs");
 });
 
 test("Declarative tornus.json manifest classifies Layer 0 / 1 / 2B / 2A and enforces live tier switching without cache bust", async () => {

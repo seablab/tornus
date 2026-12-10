@@ -476,6 +476,63 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let lastRuntimeErr = null;
   let activeAbortController = null;
   let currentTier = "systems";
+  let lastStatusSnapshot = null;
+
+  function fmtDurShort(ms) {
+    const s = Math.max(1, Math.round(ms / 1000));
+    if (s < 90) return s + "s";
+    const m = s / 60;
+    return (m >= 2 ? Math.round(m) : m.toFixed(1).replace(/\\.0$/, "")) + "m";
+  }
+
+  function fmtEtaRange(minMs, maxMs, midMs) {
+    if (minMs && maxMs && maxMs > minMs) {
+      return "est " + fmtDurShort(minMs) + "–" + fmtDurShort(maxMs);
+    }
+    return "est ~" + fmtDurShort(midMs || 45000);
+  }
+
+  function updateCacheBadge(st) {
+    if (!st) return;
+    statusDot.classList.toggle("primed", Boolean(st.primed));
+    if (!st.primed) {
+      cachePill.textContent = "Cold (click Prime)";
+      cachePill.className = "pill amber";
+      primeBtn.textContent = "Prime";
+      primeBtn.style.display = "";
+      return;
+    }
+
+    const ttlMs = st.cacheTtlMs || 300000;
+    const elapsedSinceTouch = st.lastCacheTouchAt ? Math.max(0, Date.now() - st.lastCacheTouchAt) : 0;
+    const remMs = Math.max(0, ttlMs - elapsedSinceTouch);
+    const remMin = Math.ceil(remMs / 60000);
+
+    if (st.lastCacheTouchAt && remMs <= 15000) {
+      cachePill.textContent = "Cache cooled (~5m TTL)";
+      cachePill.className = "pill amber";
+      cachePill.title = "Idle >5m since last prefill — next turn will re-prefill or click Re-Warm";
+      primeBtn.textContent = "Re-Warm";
+      primeBtn.style.display = "";
+      return;
+    }
+
+    const warmTag = st.lastCacheTouchAt ? " · ~" + remMin + "m warm" : "";
+    if (!st.totalMutations) {
+      cachePill.textContent = "Primed · ready" + warmTag;
+      cachePill.title = st.lastCachePct > 0
+        ? "Turn 1 is fully warm in cache (" + st.lastCachePct.toFixed(1) + "% reused during prime)"
+        : "Turn 1 is fully warm in Savant KV cache";
+    } else if (st.lastCachePct > 0) {
+      cachePill.textContent = st.lastCachePct.toFixed(2) + "% cached" + warmTag;
+      cachePill.title = "Last mutation cache hit rate (KV prefix stays warm ~5m between requests)";
+    } else {
+      cachePill.textContent = "Primed" + warmTag;
+      cachePill.title = "Turn 1 freshly warmed in Savant KV cache";
+    }
+    cachePill.className = "pill green";
+    primeBtn.style.display = "none";
+  }
 
   QUICK_PROMPTS.forEach((p) => {
     const b = document.createElement("button");
@@ -538,18 +595,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   function renderStatus(st) {
     if (!st) return;
+    lastStatusSnapshot = st;
     const tok = st.lastMeasuredPromptTokens || st.estContextTokens || 0;
     tokensPill.textContent = (tok / 1_000_000).toFixed(2) + "M tok · " + st.totalFiles + " files";
-    statusDot.classList.toggle("primed", Boolean(st.primed));
-    if (st.primed) {
-      cachePill.textContent = st.lastCachePct > 0 ? st.lastCachePct.toFixed(2) + "% cached" : "Primed";
-      cachePill.className = "pill green";
-      primeBtn.style.display = "none";
-    } else {
-      cachePill.textContent = "Cold (click Prime)";
-      cachePill.className = "pill amber";
-      primeBtn.style.display = "";
-    }
+    updateCacheBadge(st);
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
     currentTier = st.activeTier === "content" ? "content" : "systems";
     tierBtn.textContent = currentTier === "content" ? "Tier: 2A Only" : "Tier: 2A+2B";
@@ -661,7 +710,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             progressPhase.textContent = evt.message || evt.phase;
             if (evt.estimatedMs) {
               progressEstMs = evt.estimatedMs;
-              progressEta.textContent = "est ~" + Math.round(evt.estimatedMs / 1000) + "s";
+              progressEta.textContent = fmtEtaRange(evt.estimatedMinMs, evt.estimatedMaxMs, evt.estimatedMs);
             }
           } else if (evt.type === "retry") {
             donutFg.classList.add("warn");
@@ -672,6 +721,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             const tail = reasoningBuf.replace(/\\s+/g, " ").trim().slice(-140);
             thoughtStream.textContent = "Savant thinking: " + tail;
           } else if (evt.type === "content") {
+            const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);
+            progressEta.textContent = "Streaming · " + kChars + " chars";
             thoughtStream.textContent = "Streaming verified Tornus patch (" + evt.chars + " chars)...";
           } else if (evt.type === "repair") {
             donutFg.classList.add("warn");
@@ -904,8 +955,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   });
 
   primeBtn.addEventListener("click", () => {
-    void streamSsePost("/api/tornus/prime", {}, "Priming frozen Turn-1 context in Savant cache...");
+    const force = Boolean(lastStatusSnapshot && lastStatusSnapshot.primed);
+    void streamSsePost(
+      "/api/tornus/prime",
+      { force },
+      force ? "Re-warming frozen Turn-1 context in Savant cache..." : "Priming frozen Turn-1 context in Savant cache..."
+    );
   });
+
+  window.setInterval(() => {
+    if (!busy && lastStatusSnapshot && lastStatusSnapshot.primed) {
+      updateCacheBadge(lastStatusSnapshot);
+    }
+  }, 10000);
 
   if (MODE !== "world") {
     muteBtn.style.display = "none";

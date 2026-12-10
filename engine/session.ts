@@ -53,6 +53,9 @@ export interface SessionStatus {
   estContextTokens: number;
   lastMeasuredPromptTokens: number;
   lastCachePct: number;
+  lastCacheTouchAt: number | null;
+  cacheTtlMs: number;
+  lastPrimeMs: number | null;
   totalMutations: number;
   unsavedMutations: number;
   lastCheckpointSha: string | null;
@@ -64,7 +67,7 @@ export interface SessionStatus {
 }
 
 export type StreamEvent =
-  | { type: "phase"; phase: string; message: string; estimatedMs: number }
+  | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number }
   | { type: "reasoning"; text: string; elapsedMs: number }
   | { type: "content"; chars: number; elapsedMs: number }
   | { type: "retry"; attempt: number; reason: string; waitMs: number }
@@ -91,13 +94,14 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   <replacement lines>",
       "   <<<END>>>",
       "   <<<DELETE world/src/modules/<existing>.ts>>>",
+      "   - For multi-part edits or rewrites to any module under ~400 lines, prefer ONE clean `<<<CREATE world/src/modules/<name>.ts>>>` full overwrite rather than chaining `<<<REPLACE>>>` blocks (eliminates missing `<<<WITH>>>` or anchor errors).",
       "2. STRICT MODULE ARCHITECTURE:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects!",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
       "   - ALWAYS register every created Three.js mesh/group/light via `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), every Cannon-es body via `scope.addBody(body, mesh)` (max 64/module), periodic timers via `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module, auto-cleared on hot-swap!), every click handler via `scope.onClickObject(...)` or `scope.onCanvasClick(...)` (automatically fires from center crosshair when FPS Pointer-Lock `F` is active, or use `runtime.getAimRay()`), every UI button/slider/toggle via `scope.addControl(...)`, and every world event listener via `scope.onEvent(...)`.",
-      "   - For vehicles, aircraft, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m ground walk clamp and lets your module drive `runtime.camera` freely across 2,000,000m logarithmic-depth space!) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically when exiting above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`—`warpTo` should auto-board the user if on foot and orient upright (`Matrix4.lookAt`) so navigation/waypoint modules compose cleanly with vehicles.",
+      "   - For vehicles, aircraft, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m ground walk clamp so your module can drive `runtime.camera` freely; `core.ts` uses `logarithmicDepthBuffer: true`, and modules may update `runtime.camera.far` / `fov` + `updateProjectionMatrix()` as needed for large-scale scenes, restoring defaults in `scope.onCleanup`) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G movement activates automatically when exiting above ground bounds). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })`—`warpTo` should auto-board the user if on foot and orient upright (`Matrix4.lookAt`) so navigation/waypoint modules compose cleanly with vehicles.",
       "   - Atmospheric & lighting handoff: `environment.ts` automatically fades `starter_sky_dome`, fog, and the starter meadow smoothly into deep black (`#02040a`) as camera distance passes `75m–340m` (exposing `runtime.shared.get('spaceBlend')`), and `lighting.ts` automatically cross-fades courtyard directional/hemisphere lights down at altitude whenever a distant light source (`> 500m`) is present—so high-altitude/large-scale modules should leave `environment.ts` untouched and use `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) for long-range primary light sources.",
       "   - Live Runtime Introspection (`LIVE RUNTIME STATE`): every request includes live browser telemetry—`world` (`camera`, `lights`, `topObjects`, `sharedKeys`, `warnings`, `errors`), `dom` (`controls`, `fixedOverlays`, `layoutWarnings`), and `runtimeErrors`. Inspect it before writing code: fix any reported `runtimeErrors`, `layoutWarnings` (HUD overlaps or offscreen overflow), or duplicate-object `warnings`, reuse existing `sharedKeys` bridges cleanly, and compute moving targets dynamically via `getWorldPosition()` rather than stale startup snapshots.",
       "   - HUD safe zones: Tornus's top-right status bar occupies `top: 16px; right: 16px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place custom right-side overlays at `top >= 68px; right: 16px` with `max-height: calc(100vh - 200px)` so nothing overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
@@ -155,8 +159,11 @@ export class TornusSession {
   private activeTier: MalleabilityTier;
   private primed = false;
   private busy = false;
+  private readonly cacheTtlMs = 300_000; // ~5-minute empirical SubQ KV prefix cache warmth window
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
+  private lastCacheTouchAt: number | null = null;
+  private lastPrimeMs: number | null = null;
   private totalUsd = 0;
   private warmSamplesMs: number[] = [];
   private nextTurnId = 1;
@@ -202,20 +209,60 @@ export class TornusSession {
     };
   }
 
-  getEstimatedMutationMs(): number {
+  /** Honest, load- and scope-aware ETA range (avoids false-precision hardcoded 26s estimates). */
+  getEstimatedMutationRangeMs(instruction?: string): { minMs: number; midMs: number; maxMs: number } {
+    const tokensM = Math.max(0.05, this.packed.estTokens / 1_000_000);
+    // Live server-load factor inferred from actual measured Prime latency (nominal ~55s at 1.55M tok)
+    const nominalPrimeMs = Math.max(12_000, tokensM * 35_000);
+    const loadFactor =
+      this.lastPrimeMs !== null
+        ? Math.min(3.2, Math.max(0.75, this.lastPrimeMs / nominalPrimeMs))
+        : 1.0;
+
+    // Cold prime estimate (no instruction)
+    if (!instruction && !this.primed) {
+      const mid = Math.round(nominalPrimeMs * loadFactor + 12_000);
+      return {
+        minMs: Math.round(mid * 0.7),
+        midMs: mid,
+        maxMs: Math.round(mid * 1.7),
+      };
+    }
+
+    // Scope multiplier from prompt size / multi-feature intent
+    const text = (instruction ?? "").trim();
+    let scopeFactor = 1.0;
+    if (text.length > 220 || /\b(solar system|spaceship|cockpit|entire|all \d+|redesign|recreate|world|from scratch)\b/i.test(text)) {
+      scopeFactor = 1.75;
+    } else if (text.length > 0 && text.length < 75 && /\b(fix|hide|remove|delete|rename|change|color|speed|slow|faster|move|silence|stop)\b/i.test(text)) {
+      scopeFactor = 0.65;
+    }
+
+    // Account for KV prefix cache cooling after ~4m45s idle
+    const cacheCooled =
+      this.primed && this.lastCacheTouchAt !== null && Date.now() - this.lastCacheTouchAt > this.cacheTtlMs - 15_000;
+    const coldPenaltyMs = !this.primed || cacheCooled ? Math.round(nominalPrimeMs * loadFactor * 0.85) : 0;
+
+    let baseWarmMs: number;
     if (this.warmSamplesMs.length > 0) {
-      // Anchored median (seeded with 26s prior) so a single reasoning outlier never skews the donut ETA
-      const sorted = [...this.warmSamplesMs, 26_000].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-      return Math.round(med);
+      const sorted = [...this.warmSamplesMs].sort((a, b) => a - b);
+      const midIdx = Math.floor(sorted.length / 2);
+      const med = sorted.length % 2 === 1 ? sorted[midIdx] : (sorted[midIdx - 1] + sorted[midIdx]) / 2;
+      baseWarmMs = med * (0.75 + 0.25 * scopeFactor);
+    } else {
+      baseWarmMs = (18_000 + tokensM * 16_000) * loadFactor * scopeFactor;
     }
-    if (!this.primed) {
-      // Empirical linear cold-prime formula from our Savant study (~21s/M + ~10s buffer)
-      return Math.round((this.packed.estTokens / 1_000_000) * 35_000 + 10_000);
-    }
-    // Empirical warm code-mutation estimate calibrated to live 1.67M-token receipts (~26s at 1.67M)
-    return Math.round(14_000 + (this.packed.estTokens / 1_000_000) * 7_500);
+
+    const midMs = Math.max(8_000, Math.round(baseWarmMs + coldPenaltyMs));
+    return {
+      minMs: Math.max(5_000, Math.round(midMs * 0.65)),
+      midMs,
+      maxMs: Math.round(midMs * 1.65),
+    };
+  }
+
+  getEstimatedMutationMs(instruction?: string): number {
+    return this.getEstimatedMutationRangeMs(instruction).midMs;
   }
 
   getStatus(): SessionStatus {
@@ -240,6 +287,9 @@ export class TornusSession {
       estContextTokens: this.packed.estTokens,
       lastMeasuredPromptTokens: this.lastMeasuredPromptTokens,
       lastCachePct: this.lastCachePct,
+      lastCacheTouchAt: this.lastCacheTouchAt,
+      cacheTtlMs: this.cacheTtlMs,
+      lastPrimeMs: this.lastPrimeMs,
       totalMutations: this.history.length,
       unsavedMutations: Math.max(0, this.history.length - this.savedMutationCount),
       lastCheckpointSha: this.lastCheckpointSha,
@@ -263,17 +313,27 @@ export class TornusSession {
   /**
    * Warm the Turn-1 prefix in SubQ's KV cache with a minimal no-op handshake so the first spoken edit is already warm!
    */
-  async prime(onEvent?: (evt: StreamEvent) => void, signal?: AbortSignal): Promise<SessionStatus> {
-    if (this.primed) return this.getStatus();
+  async prime(
+    onEvent?: (evt: StreamEvent) => void,
+    signal?: AbortSignal,
+    forceRewarm = false
+  ): Promise<SessionStatus> {
+    if (this.primed && !forceRewarm) return this.getStatus();
     if (this.busy) throw new Error("Session is currently busy.");
     this.busy = true;
+    const msgCountBefore = this.messages.length;
     try {
-      const estMs = this.getEstimatedMutationMs();
+      const est = this.getEstimatedMutationRangeMs();
+      const primeStartedAt = Date.now();
       onEvent?.({
         type: "phase",
         phase: "priming",
-        message: `Priming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token frozen Turn-1 foundation in Savant cache...`,
-        estimatedMs: estMs,
+        message: forceRewarm
+          ? `Re-warming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix in Savant cache...`
+          : `Priming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token frozen Turn-1 foundation in Savant cache...`,
+        estimatedMs: est.midMs,
+        estimatedMinMs: est.minMs,
+        estimatedMaxMs: est.maxMs,
       });
 
       const primeUserMsg: ChatMessage = {
@@ -298,7 +358,14 @@ export class TornusSession {
                   : phase === "prefilling"
                     ? `Prefilling ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix...`
                     : "Connecting to SubQ Savant...";
-            onEvent?.({ type: "phase", phase, message: label, estimatedMs: estMs });
+            onEvent?.({
+              type: "phase",
+              phase,
+              message: label,
+              estimatedMs: est.midMs,
+              estimatedMinMs: est.minMs,
+              estimatedMaxMs: est.maxMs,
+            });
           },
           onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
           onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
@@ -313,10 +380,12 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
+      this.lastCacheTouchAt = primeStartedAt;
+      this.lastPrimeMs = res.elapsedMs;
       this.totalUsd += res.usage.estimatedUsd;
 
       this.logReceipt({
-        kind: "prime",
+        kind: forceRewarm ? "rewarm" : "prime",
         timestamp: new Date().toISOString(),
         mode: this.packed.mode,
         prefixHash: this.packed.prefixHash,
@@ -329,10 +398,7 @@ export class TornusSession {
 
       return this.getStatus();
     } catch (err) {
-      // Roll back uncommitted prime message
-      if (this.messages.length > this.baseMessageCount && this.messages[this.messages.length - 1].role === "user") {
-        this.messages.pop();
-      }
+      this.messages.length = msgCountBefore;
       throw err;
     } finally {
       this.busy = false;
@@ -360,7 +426,9 @@ export class TornusSession {
 
     this.busy = true;
     const msgCountBefore = this.messages.length;
-    const estMs = this.getEstimatedMutationMs();
+    const est = this.getEstimatedMutationRangeMs(cleanInstruction);
+    const estMs = est.midMs;
+    const mutStartedAt = Date.now();
     const turnId = this.nextTurnId++;
 
     try {
@@ -370,7 +438,7 @@ export class TornusSession {
           ? "ACTIVE MALLEABILITY TIER: content (Layer 2A only — Layer 2B systems/mechanics files and Layer 1 frozen files are locked; create/edit ONLY Layer 2A content/UI files)."
           : "ACTIVE MALLEABILITY TIER: systems (Layer 2A Content + Layer 2B Systems unlocked; Layer 1 remains frozen).";
       const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use scope.onUpdate() inside mount() for per-frame logic and keep internal reasoning brief.`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Prefer full <<<CREATE>>> overwrites for multi-part edits, use scope.onUpdate() inside mount() for per-frame logic, and keep internal reasoning brief.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -379,7 +447,9 @@ export class TornusSession {
         message: this.primed
           ? `Hitting warm Savant cache (${(this.lastMeasuredPromptTokens || this.packed.estTokens).toLocaleString()} tokens)...`
           : `Priming & running first live mutation over ${(this.packed.estTokens / 1_000_000).toFixed(2)}M tokens...`,
-        estimatedMs: estMs,
+        estimatedMs: est.midMs,
+        estimatedMinMs: est.minMs,
+        estimatedMaxMs: est.maxMs,
       });
 
       let contentChars = 0;
@@ -391,13 +461,20 @@ export class TornusSession {
           onPhase: (phase) => {
             const label =
               phase === "reasoning"
-                ? "Savant reasoning over full 1.67M-token engine & world..."
+                ? "Savant reasoning over full engine & live world..."
                 : phase === "streaming"
                   ? "Streaming surgical multi-file patch..."
                   : phase === "prefilling"
                     ? "Hitting warm Turn-1 Savant KV cache..."
                     : "Connecting to SubQ Savant...";
-            onEvent?.({ type: "phase", phase, message: label, estimatedMs: estMs });
+            onEvent?.({
+              type: "phase",
+              phase,
+              message: label,
+              estimatedMs: est.midMs,
+              estimatedMinMs: est.minMs,
+              estimatedMaxMs: est.maxMs,
+            });
           },
           onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
           onContentDelta: (chunk, elapsedMs) => {
@@ -412,6 +489,7 @@ export class TornusSession {
       this.primed = true;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
+      this.lastCacheTouchAt = mutStartedAt;
       this.totalUsd += res.usage.estimatedUsd;
 
       let totalElapsedMs = res.elapsedMs;
@@ -489,6 +567,7 @@ export class TornusSession {
         totalAttempts += repairRes.attempts;
         this.lastMeasuredPromptTokens = repairRes.usage.promptTokens;
         this.lastCachePct = repairRes.usage.cachePct;
+        this.lastCacheTouchAt = Date.now();
         this.totalUsd += repairRes.usage.estimatedUsd;
         combinedUsage = {
           promptTokens: repairRes.usage.promptTokens,
