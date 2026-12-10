@@ -5,6 +5,7 @@ import { createHostAdapter, type HostAdapter } from "./adapter";
 import { KvCacheFabric, type CacheFabricStatus } from "./cacheFabric";
 import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
+import { IntentExpander, shouldExpandIntent } from "./intentExpander";
 import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
@@ -39,6 +40,7 @@ export interface MutationTurnRecord {
   autoHealed?: boolean;
   hudThemeChanged?: boolean;
   snapRoute?: SnapRouteDecision;
+  specExpanded?: { title: string; brief: string; elapsedMs: number; usd: number };
   specialistConsulted?: { bankId?: string; label: string; elapsedMs: number; cachePct: number; usd: number };
   attempts: number;
   backups: FileBackup[];
@@ -54,6 +56,7 @@ export interface SessionStatus {
   manifestName: string | null;
   activeTier: MalleabilityTier;
   guardrails: GuardrailsMode;
+  autoSpec: boolean;
   adapterKind: HostAdapter["kind"];
   primed: boolean;
   busy: boolean;
@@ -88,6 +91,7 @@ export interface SessionStatus {
 export type StreamEvent =
   | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number }
   | { type: "snap_route"; route: SnapRouteDecision }
+  | { type: "spec_expanded"; title: string; brief: string; elapsedMs: number; usd: number }
   | { type: "hud_theme"; theme: TornusHudTheme }
   | { type: "reasoning"; text: string; elapsedMs: number }
   | { type: "content"; chars: number; elapsedMs: number }
@@ -180,6 +184,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
 export interface TornusSessionDeps {
   adapter?: HostAdapter;
   snapRouter?: SnapRouter;
+  intentExpander?: IntentExpander;
   specialist?: SpecialistBrain | null;
   cacheFabric?: KvCacheFabric | null;
   hudTheme?: HudThemeStore | null;
@@ -189,6 +194,7 @@ export class TornusSession {
   private readonly client: SavantClient;
   private readonly adapter: HostAdapter;
   private readonly snapRouter?: SnapRouter;
+  private readonly intentExpander: IntentExpander;
   private readonly specialist?: SpecialistBrain | null;
   private readonly cacheFabric?: KvCacheFabric | null;
   private readonly hudTheme?: HudThemeStore | null;
@@ -198,6 +204,7 @@ export class TornusSession {
   private readonly receiptsPath: string;
   private activeTier: MalleabilityTier;
   private guardrailsMode: GuardrailsMode = "auto";
+  private autoSpecEnabled = true;
   private primed = false;
   private busy = false;
   private readonly cacheTtlMs = 300_000; // ~5-minute empirical SubQ KV prefix cache warmth window
@@ -230,6 +237,7 @@ export class TornusSession {
     const deps: TornusSessionDeps = isAdapter ? { adapter: adapterOrDeps as HostAdapter } : ((adapterOrDeps as TornusSessionDeps) ?? {});
     this.adapter = deps.adapter ?? createHostAdapter(packed.manifest);
     this.snapRouter = deps.snapRouter;
+    this.intentExpander = deps.intentExpander ?? new IntentExpander(cfg);
     this.cacheFabric =
       deps.cacheFabric ??
       (deps.specialist ? new KvCacheFabric(cfg, [{ id: "bank_1", brain: deps.specialist }]) : null);
@@ -402,6 +410,16 @@ export class TornusSession {
     return this.guardrailsMode;
   }
 
+  /** Toggle automatic Intent-to-Spec expansion for concise high-concept prompts WITHOUT busting Turn-1 KV cache! */
+  setAutoSpec(enabled: boolean): SessionStatus {
+    this.autoSpecEnabled = Boolean(enabled);
+    return this.getStatus();
+  }
+
+  getAutoSpec(): boolean {
+    return this.autoSpecEnabled;
+  }
+
   /** Expose immutable Turn-1 prefix hash & message count for deterministic tests. */
   getPrefixDebug(): { baseMessageCount: number; currentMessageCount: number; turn1Bytes: number } {
     return {
@@ -489,6 +507,7 @@ export class TornusSession {
       manifestName: this.packed.manifest?.name ?? null,
       activeTier: this.activeTier,
       guardrails: this.guardrailsMode,
+      autoSpec: this.autoSpecEnabled,
       adapterKind: this.adapter.kind,
       primed: this.primed,
       busy: this.busy,
@@ -729,6 +748,55 @@ export class TornusSession {
       }
       const estMs = est.midMs;
 
+      // 2.5 Optional Intent-to-Spec Architectural Expander (unpacks concise high-concept prompts like "recreate GoldenEye Dam" or "make this feel like Linear" into a rich concrete brief in ~3-6s without touching Turn-1 cache!)
+      let specBriefBlock = "";
+      let specExpanded: MutationTurnRecord["specExpanded"];
+      if (
+        shouldExpandIntent({
+          instruction: cleanInstruction,
+          enabled: this.autoSpecEnabled,
+          isAutoHeal: opts?.isAutoHeal,
+          snapRoute,
+        })
+      ) {
+        onEvent?.({
+          type: "phase",
+          phase: "spec",
+          message: "Auto-Spec: expanding concise request into concrete architectural brief...",
+          estimatedMs: est.midMs,
+          estimatedMinMs: est.minMs,
+          estimatedMaxMs: est.maxMs,
+        });
+        const exp = await this.intentExpander.expand({
+          instruction: cleanInstruction,
+          mode: this.packed.mode,
+          manifestName: this.packed.manifest?.name ?? null,
+          existingModules: this.packed.files
+            .filter((f) => f.layer === "layer2_malleable")
+            .map((f) => f.relPath),
+          signal,
+        });
+        if (exp.estimatedUsd > 0) {
+          this.totalUsd += exp.estimatedUsd;
+        }
+        if (exp.expanded) {
+          specExpanded = {
+            title: exp.title,
+            brief: exp.brief,
+            elapsedMs: exp.elapsedMs,
+            usd: exp.estimatedUsd,
+          };
+          onEvent?.({
+            type: "spec_expanded",
+            title: exp.title,
+            brief: exp.brief,
+            elapsedMs: exp.elapsedMs,
+            usd: exp.estimatedUsd,
+          });
+          specBriefBlock = `\n\nHARNESS-COMPILED ARCHITECTURAL SPEC (${exp.title} — faithful expansion of the user's concise request; implement cleanly using this repo's real Layer-1 capabilities):\n${exp.brief}`;
+        }
+      }
+
       // 3. Optional KV Cache Fabric Specialist Bank Consultation when Snap routes to a specialist bank
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
@@ -775,7 +843,7 @@ export class TornusSession {
           ? "\nNOTE: Layer 2B systems files are currently locked—satisfy the user additively inside Layer 2A without modifying locked Layer 2B files."
           : "";
       const stateBlock = resolvedState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(resolvedState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${specBriefBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${specialistBriefBlock}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), use scope.onUpdate() inside mount() for per-frame logic, and never rehearse full code inside internal thinking.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -974,6 +1042,7 @@ export class TornusSession {
         selfRepaired,
         ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
         ...(snapRoute ? { snapRoute } : {}),
+        ...(specExpanded ? { specExpanded } : {}),
         ...(specialistConsulted ? { specialistConsulted } : {}),
         attempts: totalAttempts,
         backups: applied.backups,

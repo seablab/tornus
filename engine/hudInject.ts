@@ -430,6 +430,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div id="layers-content" class="layer-card"></div>
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
           <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
+          <button id="autospec-btn" class="btn-sm" title="When On, concise high-concept requests (like 'recreate GoldenEye Dam' or 'make this feel like Linear') are automatically unpacked into a crisp architectural brief in ~3-5s before Savant codes">Auto-Spec: On</button>
           <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
           <button id="guardrails-btn" class="btn-sm" title="Auto: Savant protects smooth FPS and Layer-1 watchdog/quotas stay active. Lax: user-opted lab mode prioritizing requested fidelity/scale over frame-rate caps (no cache bust).">Guardrails: Auto</button>
           <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Warm all attached KV Cache Fabric Specialist banks">Prime Fabric</button>
@@ -510,6 +511,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
   const keepWarmBtn = $("keepwarm-btn");
+  const autoSpecBtn = $("autospec-btn");
   const clarifyToggleBtn = $("clarify-toggle-btn");
   const guardrailsBtn = $("guardrails-btn");
   const primeFabricBtn = $("prime-fabric-btn");
@@ -722,6 +724,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     tierBtn.style.color = currentTier === "content" ? "#fbd38d" : "#bfe3ff";
     keepWarmBtn.textContent = st.autoKeepWarm ? "Keep-Warm: Auto" : "Keep-Warm: Off";
     keepWarmBtn.style.borderColor = st.autoKeepWarm ? "rgba(72, 187, 120, 0.55)" : "";
+    const isAutoSpec = st.autoSpec !== false;
+    autoSpecBtn.textContent = isAutoSpec ? "Auto-Spec: On" : "Auto-Spec: Off";
+    autoSpecBtn.style.borderColor = isAutoSpec ? "rgba(99, 179, 237, 0.55)" : "";
     const isLax = st.guardrails === "relaxed";
     guardrailsBtn.textContent = isLax ? "Guardrails: Lax" : "Guardrails: Auto";
     guardrailsBtn.style.borderColor = isLax ? "rgba(246, 173, 85, 0.7)" : "";
@@ -778,6 +783,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               <span>$\${h.usage.estimatedUsd.toFixed(4)}</span>
               <span>\${h.filesChanged.length} file(s)</span>
               \${h.snapRoute ? '<span style="color:#c4b5fd;">SNAP ' + h.snapRoute.latencyMs + 'ms: ' + escapeHtml(h.snapRoute.scope) + '</span>' : ''}
+              \${h.specExpanded ? '<span style="color:#90cdf4;">Auto-Spec ' + (h.specExpanded.elapsedMs/1000).toFixed(1) + 's</span>' : ''}
               \${h.specialistConsulted ? '<span style="color:#7dd3fc;">Brain B ' + h.specialistConsulted.cachePct.toFixed(0) + '%</span>' : ''}
               \${h.selfRepaired ? '<span style="color:#fbd38d;">pre-commit repaired</span>' : ''}
               \${h.autoHealed ? '<span style="color:#9ae6b4;">runtime auto-healed</span>' : ''}
@@ -853,6 +859,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               snapRoutePill.textContent = "SNAP " + rt.latencyMs + "ms · " + rt.scope + " (" + Math.round((rt.scopeConfidence || 0) * 100) + "%)";
               snapRoutePill.style.display = "";
             }
+          } else if (evt.type === "spec_expanded") {
+            progressPhase.textContent = "Auto-Spec compiled: " + (evt.title || "Implementation Brief") + " (" + ((evt.elapsedMs || 0) / 1000).toFixed(1) + "s)";
+            thoughtStream.textContent = "Spec: " + String(evt.brief || "").slice(0, 220) + "...";
           } else if (evt.type === "hud_theme" && evt.theme) {
             applyHudTheme(evt.theme);
           } else if (evt.type === "phase") {
@@ -1219,6 +1228,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ auto: nextAuto }),
+      });
+      if (r.ok) renderStatus((await r.json()).status);
+    } catch {}
+  });
+
+  autoSpecBtn.addEventListener("click", async () => {
+    const nextEnabled = lastStatusSnapshot ? lastStatusSnapshot.autoSpec === false : true;
+    try {
+      const r = await fetch("/api/tornus/autospec", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled }),
       });
       if (r.ok) renderStatus((await r.json()).status);
     } catch {}

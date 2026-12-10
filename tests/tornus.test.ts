@@ -19,6 +19,7 @@ import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipe
 import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { parseClarificationJson } from "../engine/intentClarifier";
+import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpander";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
@@ -862,7 +863,53 @@ test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ra
     const hudWrapJs = buildHudScript("wrap");
     assert.match(hudWrapJs, /\/api\/tornus\/guardrails/, "HUD must expose /api/tornus/guardrails toggle in both world and wrap modes");
     assert.match(hudWrapJs, /budgetStatus/, "HUD must report universal performance budgetStatus in both world and wrap modes");
+    assert.match(hudWrapJs, /\/api\/tornus\/autospec/, "HUD must expose /api/tornus/autospec toggle");
+    assert.match(hudWrapJs, /spec_expanded/, "HUD must render spec_expanded events");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle behave cleanly across app modes", () => {
+  const multiRoute = heuristicRoute({ instruction: "Recreate the Dam level from GoldenEye faithfully", hasSpecialist: false });
+  const tweakRoute = heuristicRoute({ instruction: "Change color to green", hasSpecialist: false });
+  const hudRoute = heuristicRoute({ instruction: "Move the Tornus prompt bar to the top", hasSpecialist: false });
+
+  assert.equal(
+    shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye faithfully", enabled: true, snapRoute: multiRoute }),
+    true,
+    "Concise high-concept request must trigger Auto-Spec"
+  );
+  assert.equal(
+    shouldExpandIntent({ instruction: "Turn this into a Linear-style Kanban board", enabled: true, snapRoute: multiRoute }),
+    true,
+    "Concise non-3D app request must trigger Auto-Spec"
+  );
+  // Failing/skip controls: tiny tweak, HUD UI, auto-heal, disabled toggle, or already-detailed spec >260 chars
+  assert.equal(shouldExpandIntent({ instruction: "Change color to green", enabled: true, snapRoute: tweakRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "Move the Tornus prompt bar to the top", enabled: true, snapRoute: hudRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: false, snapRoute: multiRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: true, isAutoHeal: true, snapRoute: multiRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "x".repeat(280), enabled: true, snapRoute: multiRoute }), false);
+
+  // Parser valid + failing controls
+  const parsed = parseExpandedSpecJson(
+    '```json\n{"expand":true,"title":"GoldenEye 007 — Dam","brief":"Hide starter courtyard scenery and build a foggy mountain canyon with weathered concrete dam, wooden sniper watchtower, security cameras, explosive barrels, suppressed pistol with zoom, and bungee finale."}\n```',
+    "Recreate the Dam level from GoldenEye"
+  );
+  assert.equal(parsed.expanded, true);
+  assert.equal(parsed.title, "GoldenEye 007 — Dam");
+  assert.match(parsed.brief, /sniper watchtower/);
+
+  assert.equal(parseExpandedSpecJson('{"expand":false,"title":"","brief":""}', "short").expanded, false);
+  assert.equal(parseExpandedSpecJson("not valid json", "fallback").expanded, false);
+
+  // Zero KV cache bust when toggling Auto-Spec
+  const cfg = loadTornusConfig(repoRoot);
+  const session = new TornusSession(cfg, packWrappedAppContext(path.join(repoRoot, "examples/demo-app")));
+  const hash0 = session.getStatus().prefixHash;
+  assert.equal(session.getStatus().autoSpec, true);
+  assert.equal(session.setAutoSpec(false).autoSpec, false);
+  assert.equal(session.getStatus().prefixHash, hash0, "Toggling Auto-Spec must NEVER bust Turn-1 KV cache");
+  assert.equal(session.setAutoSpec(true).autoSpec, true);
 });

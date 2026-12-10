@@ -165,6 +165,19 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
           return;
         }
 
+        // Toggle automatic Intent-to-Spec expansion for concise high-concept prompts (zero KV cache bust)
+        if (pathname === "/api/tornus/autospec" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const enabled = body?.enabled !== false;
+            const status = session.setAutoSpec(enabled);
+            sendJson(res, 200, { autoSpec: enabled, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
         // Opt-in automatic cache keepalive or manual 1-token warm ping
         if (pathname === "/api/tornus/keepwarm" && req.method === "POST") {
           try {
