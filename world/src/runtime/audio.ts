@@ -8,6 +8,13 @@ export function createTornusAudio(): TornusAudio {
   let activeEndCallbacks = new Set<() => void>();
   let synth: Tone.PolySynth | null = null;
   let impactSynth: Tone.MembraneSynth | null = null;
+  let lastImpactAt = 0;
+  let lastSynthAt = 0;
+
+  function nextMonotonicTime(prev: number, minGapSec: number): number {
+    const now = Tone.now();
+    return Math.max(now, prev + minGapSec);
+  }
 
   function flushPendingSpeech(): void {
     speaking = false;
@@ -64,32 +71,58 @@ export function createTornusAudio(): TornusAudio {
     playMaterialize() {
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
-        const now = Tone.now();
-        synth.triggerAttackRelease("C5", "16n", now);
-        synth.triggerAttackRelease("E5", "16n", now + 0.06);
-        synth.triggerAttackRelease("G5", "8n", now + 0.12);
-        synth.triggerAttackRelease("B5", "4n", now + 0.18);
+        try {
+          const base = nextMonotonicTime(lastSynthAt, 0.02);
+          lastSynthAt = base + 0.18;
+          synth.triggerAttackRelease("C5", "16n", base);
+          synth.triggerAttackRelease("E5", "16n", base + 0.06);
+          synth.triggerAttackRelease("G5", "8n", base + 0.12);
+          synth.triggerAttackRelease("B5", "4n", base + 0.18);
+        } catch {
+          // Ignore Tone scheduling races
+        }
       });
     },
     playBeep(freq = 660, duration = 0.12) {
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
-        synth.triggerAttackRelease(freq, duration);
+        try {
+          const t = nextMonotonicTime(lastSynthAt, 0.02);
+          if (t - Tone.now() > 0.25) return;
+          lastSynthAt = t;
+          synth.triggerAttackRelease(freq, duration, t);
+        } catch {
+          // Ignore Tone scheduling races
+        }
       });
     },
     playImpact(strength = 0.8) {
       void ensureAudio().then((ok) => {
         if (!ok || !impactSynth) return;
-        const clamped = Math.max(0.15, Math.min(1.0, strength));
-        impactSynth.volume.value = -18 + clamped * 12;
-        impactSynth.triggerAttackRelease(55 + clamped * 45, "8n");
+        try {
+          const now = Tone.now();
+          const t = Math.max(now, lastImpactAt + 0.035);
+          // Throttle simultaneous collision storms so monophonic MembraneSynth never throws or queues stale bangs
+          if (t - now > 0.14) return;
+          lastImpactAt = t;
+          const clamped = Math.max(0.15, Math.min(1.0, strength));
+          impactSynth.volume.value = -18 + clamped * 12;
+          impactSynth.triggerAttackRelease(55 + clamped * 45, "8n", t);
+        } catch {
+          // Ignore Tone scheduling races
+        }
       });
     },
     playChime(notes = ["D5", "F#5", "A5"]) {
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
-        const now = Tone.now();
-        notes.forEach((n, i) => synth!.triggerAttackRelease(n, "8n", now + i * 0.07));
+        try {
+          const base = nextMonotonicTime(lastSynthAt, 0.02);
+          lastSynthAt = base + Math.max(0, notes.length - 1) * 0.07;
+          notes.forEach((n, i) => synth!.triggerAttackRelease(n, "8n", base + i * 0.07));
+        } catch {
+          // Ignore Tone scheduling races
+        }
       });
     },
     speak(text: string, opts?: SpeakOptions): Promise<void> {

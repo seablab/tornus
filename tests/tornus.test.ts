@@ -830,6 +830,17 @@ test("Layer-1 AssetBridge enforces SSRF host allowlist, path-traversal guard, ra
     const wrapSession = new TornusSession(cfg, packWrappedAppContext(path.join(repoRoot, "examples/demo-app")));
     const wrapSys = (wrapSession as unknown as { messages: Array<{ content: string }> }).messages[0].content;
     assert.match(wrapSys, /\/api\/tornus\/assets\/resolve/, "Wrap mode prompt must expose generalizable Asset Bridge endpoint");
+
+    // 5. Verify Layer-1 monotonic Tone.js guard + bounded ETA after huge outlier
+    const audioSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/audio.ts"), "utf-8");
+    assert.match(audioSrc, /lastImpactAt/, "audio.ts must enforce monotonic Tone.js impact timestamps");
+    assert.match(audioSrc, /nextMonotonicTime/, "audio.ts must enforce monotonic synth scheduling");
+    (worldSession as unknown as { primed: boolean; warmSamplesMs: number[] }).primed = true;
+    (worldSession as unknown as { warmSamplesMs: number[] }).warmSamplesMs.push(607_000);
+    const eta = worldSession.getEstimatedMutationRangeMs(
+      "Build a massive multi-system hall of mirrors with custom shaders and reactive soundscape over the entire world"
+    );
+    assert.ok(eta.maxMs <= 480_000, `ETA maxMs must stay bounded <=8m after a 10m outlier, got ${eta.maxMs}`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

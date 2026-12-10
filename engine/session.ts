@@ -430,21 +430,26 @@ export class TornusSession {
       this.primed && this.lastCacheTouchAt !== null && Date.now() - this.lastCacheTouchAt > this.cacheTtlMs - 15_000;
     const coldPenaltyMs = !this.primed || cacheCooled ? Math.round(nominalPrimeMs * loadFactor * 0.85) : 0;
 
+    const analyticalWarmMs = (18_000 + tokensM * 16_000) * loadFactor * scopeFactor;
     let baseWarmMs: number;
     if (this.warmSamplesMs.length > 0) {
       const sorted = [...this.warmSamplesMs].sort((a, b) => a - b);
       const midIdx = Math.floor(sorted.length / 2);
-      const med = sorted.length % 2 === 1 ? sorted[midIdx] : (sorted[midIdx - 1] + sorted[midIdx]) / 2;
-      baseWarmMs = med * (0.75 + 0.25 * scopeFactor);
+      const rawMed = sorted.length % 2 === 1 ? sorted[midIdx] : (sorted[midIdx - 1] + sorted[midIdx]) / 2;
+      // Clamp single huge outliers (e.g., 10-min 7-subsystem builds) and blend with analytical baseline when few samples exist
+      const cappedMed = Math.min(rawMed, 240_000);
+      const sampleWeight = Math.min(0.8, 0.45 + (this.warmSamplesMs.length - 1) * 0.15);
+      baseWarmMs =
+        sampleWeight * cappedMed * (0.75 + 0.25 * scopeFactor) + (1 - sampleWeight) * analyticalWarmMs;
     } else {
-      baseWarmMs = (18_000 + tokensM * 16_000) * loadFactor * scopeFactor;
+      baseWarmMs = analyticalWarmMs;
     }
 
     const midMs = Math.max(8_000, Math.round(baseWarmMs + coldPenaltyMs));
     return {
       minMs: Math.max(5_000, Math.round(midMs * 0.65)),
       midMs,
-      maxMs: Math.round(midMs * 1.65),
+      maxMs: Math.min(480_000, Math.round(midMs * 1.65)),
     };
   }
 
