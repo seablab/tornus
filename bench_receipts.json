@@ -347,6 +347,60 @@
       "clarifierUsdPerCall": [0.00021, 0.00023],
       "worldExampleOptions": ["Turn-based party", "Real-time action", "Exploration & dialogue"],
       "wrapExampleOptions": ["Event Tracking Dashboard", "Funnel & Conversion View", "Privacy-First Metrics"]
+    },
+    "layer1AssetBridgeEndToEnd": {
+      "providers": ["polyhaven_cc0", "wikimedia_commons"],
+      "catalogCounts": { "textures": 875, "hdris": 1002, "models": 522 },
+      "warmCacheResolveMs": { "texture": 4.0, "hdri": 4.5, "model": 3.3, "image": 1.0 },
+      "securityChecksBlocked": ["path_traversal_raw_400", "path_traversal_encoded_400", "ssrf_non_allowlisted_host_400"],
+      "livePlainEnglishSavantRun": {
+        "file": "world/src/modules/courtyardGallery.ts",
+        "attempts": 1,
+        "selfRepaired": false,
+        "promptTokens": 1703118,
+        "cachedTokens": 1702784,
+        "cachePct": 99.98,
+        "estimatedUsd": 0.02363,
+        "loadersSpontaneouslyAdopted": ["loadPBRMaterial", "loadHDRI", "loadModel", "loadImageTexture"],
+        "browserConsoleErrors": 0,
+        "browserHttp200Requests": "40/40"
+      }
+    },
+    "sixModuleStackedShowcaseAndAutoHeal": {
+      "branch": "session/2026-12-10-sanctuary-mirrors-blackhole",
+      "totalLiveMutations": 7,
+      "totalGeneratedLines": 2243,
+      "cumulativeUsdIncludingColdPrime": 0.40004,
+      "warmCachePctRangeTurns3To7": [99.45, 99.766],
+      "inMemorySurgicalSelfRepairTurns": [
+        { "turn": 4, "file": "world/src/modules/gravityGunArena.ts", "lines": 479, "elapsedSec": 245.0, "cachePct": 99.697, "usd": 0.04205 },
+        { "turn": 5, "file": "world/src/modules/resonantTowerInstrument.ts", "lines": 364, "elapsedSec": 91.6, "cachePct": 99.766, "usd": 0.03764 }
+      ],
+      "autonomousPostHmrCrossModuleAutoHeal": {
+        "turn": 7,
+        "filesPatchedSimultaneously": [
+          "world/src/modules/resonantTowerInstrument.ts",
+          "world/src/modules/blackHoleObservatory.ts"
+        ],
+        "surgicalReplaceBlocks": 4,
+        "elapsedSec": 57.1,
+        "streamingSec": 8.8,
+        "cachePct": 99.45,
+        "estimatedUsd": 0.01962
+      }
+    },
+    "progressiveStagedAutoSpecPlanner": {
+      "world3dPlan": {
+        "prompt": "Recreate the Dam level from GoldenEye faithfully",
+        "stages": ["Dam Visual Shell", "Traversal & Security", "Alarms & Escape"],
+        "estimatedUsd": 0.00076
+      },
+      "wrap2dKanbanPlan": {
+        "prompt": "Make this feel like Linear",
+        "stages": ["Linear Visual Foundation", "Issue Cards and Keyboard Flow", "Motion and Micro-Polish"],
+        "elapsedMs": 4109,
+        "estimatedUsd": 0.00031
+      }
     }
   }
 }

@@ -955,7 +955,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           } else if (evt.type === "reasoning_progress") {
             if (!reasoningBuf) {
               const sec = ((evt.elapsedMs || 0) / 1000).toFixed(0);
-              thoughtStream.textContent = "Savant thinking over full 1.7M context (" + Number(evt.tokens || 0).toLocaleString() + " reasoning tokens · " + sec + "s)...";
+              thoughtStream.textContent = "Savant thinking over full 1.7M context (" + Number(evt.tokens || 0).toLocaleString() + " thinking steps · " + sec + "s)...";
             }
           } else if (evt.type === "content") {
             const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);
@@ -988,7 +988,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     } catch (err) {
       const isAbort = err && err.name === "AbortError";
-      finishDonut(false, isAbort ? "Cancelled" : "Mutation error", isAbort ? "Request cancelled by user." : (err instanceof Error ? err.message : String(err)));
+      const errLabel = isAbort ? "Cancelled" : path.includes("/prime") ? "Prime error" : "Mutation error";
+      const errDetail = isAbort
+        ? "Request cancelled by user."
+        : err instanceof Error && err.message === "Failed to fetch"
+          ? "Could not reach local Tornus server (if it just restarted, refresh and try again)."
+          : (err instanceof Error ? err.message : String(err));
+      finishDonut(false, errLabel, errDetail);
     } finally {
       activeAbortController = null;
       busy = false;

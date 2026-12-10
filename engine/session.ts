@@ -978,12 +978,14 @@ export class TornusSession {
           });
 
           let contentChars = 0;
-          const stageMaxTokens = isMultiStage ? 16_384 : 24_576;
+          // Keep full 32,768 max_tokens so healthy 14K-think + 4K-code builds never clip mid-file;
+          // SubQ batches ~8 reasoning tokens per redacted SSE heartbeat chunk, so 2,800-3,200 chunks (~22K-25K tokens) catches 32K spirals cleanly!
+          const stageMaxTokens = 32_768;
           const stageReasoningCap = isMultiStage
-            ? 6_500
+            ? 2_800
             : snapRoute?.scope === "quick_tweak"
-              ? 3_000
-              : 10_500;
+              ? 1_200
+              : 3_200;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
               const label =
@@ -1048,8 +1050,8 @@ export class TornusSession {
               contentChars = 0;
               res = await this.client.chatStream(this.messages, {
                 runName: `tornus_mut_${stageTurnId}_direct`,
-                maxTokens: 16_384,
-                maxReasoningTokens: 7_500,
+                maxTokens: 32_768,
+                maxReasoningTokens: 2_800,
                 timeoutMs: 360_000,
                 signal,
                 callbacks: makeCallbacks(),
@@ -1131,11 +1133,27 @@ export class TornusSession {
             const repairStartedAt = Date.now();
             const repairRes = await this.client.chatStream(this.messages, {
               runName: `tornus_repair_${stageTurnId}`,
-              maxTokens: 16_384,
-              maxReasoningTokens: canSurgicalPatchInMemory ? 3_500 : 6_000,
+              maxTokens: 32_768,
+              maxReasoningTokens: canSurgicalPatchInMemory ? 1_400 : 2_400,
               timeoutMs: 240_000,
               signal,
               callbacks: {
+                onPhase: (phase) => {
+                  const label =
+                    phase === "reasoning"
+                      ? `${stageTag}Self-repair: Savant reasoning over error...`
+                      : phase === "streaming"
+                        ? `${stageTag}Self-repair: streaming surgical fix...`
+                        : phase === "prefilling"
+                          ? `${stageTag}Self-repair: hitting warm Savant cache...`
+                          : `${stageTag}Self-repair: connecting...`;
+                  onEvent?.({
+                    type: "phase",
+                    phase,
+                    message: label,
+                    estimatedMs: canSurgicalPatchInMemory ? 22_000 : Math.round(stageEst.midMs * 0.8),
+                  });
+                },
                 onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
                 onReasoningProgress: (tokens, elapsedMs) => onEvent?.({ type: "reasoning_progress", tokens, elapsedMs }),
                 onContentDelta: (chunk, elapsedMs) => {
