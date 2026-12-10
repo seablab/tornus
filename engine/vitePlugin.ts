@@ -7,7 +7,7 @@ import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
 import { buildHudScript } from "./hudInject";
-import { HudThemeStore } from "./hudTheme";
+import { DEFAULT_HUD_THEME, HudThemeStore } from "./hudTheme";
 import { IntentClarifier } from "./intentClarifier";
 import { KnowledgePipeline } from "./knowledgePipeline";
 import type { MalleabilityTier } from "./manifest";
@@ -58,7 +58,14 @@ function beginSse(res: ServerResponse): (evt: unknown) => void {
   };
 }
 
-export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
+export interface TornusHttpRuntime {
+  packed: PackedContext;
+  session: TornusSession;
+  injectHudHtml: (html: string) => string;
+  handleHttpRequest: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+}
+
+export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHttpRuntime {
   const cfg = loadTornusConfig(options.repoRoot);
   const maxTokens = options.targetMaxTokens ?? cfg.targetMaxContextTokens;
 
@@ -77,7 +84,18 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
   const snapClient = new SnapClient(cfg);
   const snapRouter = new SnapRouter(snapClient);
   const intentClarifier = new IntentClarifier(cfg);
-  const hudTheme = new HudThemeStore(packed.rootDir, cfg);
+  const hudTheme = new HudThemeStore(
+    packed.rootDir,
+    cfg,
+    options.mode === "wrap"
+      ? {
+          ...DEFAULT_HUD_THEME,
+          barPosition: "bottom-dock",
+          showQuickChips: false,
+          compact: true,
+        }
+      : DEFAULT_HUD_THEME
+  );
   const bankSpecs: FabricBankSpec[] =
     options.specialistBanks && options.specialistBanks.length > 0
       ? options.specialistBanks
@@ -106,23 +124,23 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
     ).toFixed(2)} MB, ~${(packed.estTokens / 1_000_000).toFixed(2)}M tokens)${specTag} | Prefix=${packed.prefixHash}\n`
   );
 
-  return {
-    name: "tornus-live-engine",
+  const hudSource = buildHudScript(options.mode);
+  const injectHudHtml = (html: string): string => {
+    const scriptTag = `<script type="module" src="/@tornus/hud.js"></script>`;
+    return html.includes("</body>")
+      ? html.replace("</body>", `${scriptTag}\n</body>`)
+      : `${html}\n${scriptTag}`;
+  };
 
-    transformIndexHtml(html) {
-      const scriptTag = `<script type="module" src="/@tornus/hud.js"></script>`;
-      return html.includes("</body>")
-        ? html.replace("</body>", `${scriptTag}\n</body>`)
-        : `${html}\n${scriptTag}`;
-    },
-
-    configureServer(server: ViteDevServer) {
-      const hudSource = buildHudScript(options.mode);
-
-      server.middlewares.use(async (req, res, next) => {
-        const rawUrl = req.url ?? "/";
-        const parsedUrl = new URL(rawUrl, "http://localhost");
-        const pathname = parsedUrl.pathname;
+  const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    let handled = true;
+    const next = () => {
+      handled = false;
+    };
+    await (async () => {
+      const rawUrl = req.url ?? "/";
+      const parsedUrl = new URL(rawUrl, "http://localhost");
+      const pathname = parsedUrl.pathname;
 
         // Serve injected floating Tornus HUD
         if (pathname === "/@tornus/hud.js") {
@@ -536,6 +554,32 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
         }
 
         next();
+    })();
+    return handled;
+  };
+
+  return {
+    packed,
+    session,
+    injectHudHtml,
+    handleHttpRequest,
+  };
+}
+
+export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
+  const runtime = createTornusHttpRuntime(options);
+
+  return {
+    name: "tornus-live-engine",
+
+    transformIndexHtml(html) {
+      return runtime.injectHudHtml(html);
+    },
+
+    configureServer(server: ViteDevServer) {
+      server.middlewares.use(async (req, res, next) => {
+        const handled = await runtime.handleHttpRequest(req, res);
+        if (!handled) next();
       });
     },
   };

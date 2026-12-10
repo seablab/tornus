@@ -461,6 +461,38 @@
           }
         ]
       }
+    },
+    "mode2WrapExcalidrawOssMonorepo": {
+      "targetRepo": "excalidraw/excalidraw",
+      "adapter": "proxy (Vite 5.4.21 + WebSocket HMR + Shadow-DOM bottom-dock HUD)",
+      "packedFiles": 743,
+      "excludedFilesLayer0": 713,
+      "coldPrimeTokens": 1528533,
+      "coldPrimeElapsedMs": 101924,
+      "coldPrimeUsd": 0.15313,
+      "rewarmElapsedMs": 13110,
+      "rewarmCachePct": 99.994,
+      "rewarmUsd": 0.01539,
+      "liveMutationFlowPulse": {
+        "snapLatencyMs": 243,
+        "snapScope": "single_feature",
+        "snapScopeConfidence": 0.9815,
+        "autoSpecElapsedMs": 2757,
+        "promptTokens": 1533002,
+        "cachedTokens": 1529216,
+        "cachePct": 99.753,
+        "reasoningTokens": 10557,
+        "completionTokens": 14288,
+        "elapsedMs": 262446,
+        "estimatedUsd": 0.03819,
+        "selfRepairedPreCommit": true,
+        "postHmrAutoHealTriggered": false,
+        "browserConsoleErrors": 0,
+        "filesChanged": [
+          "packages/excalidraw/components/FlowPulse.tsx",
+          "packages/excalidraw/components/LayerUI.tsx"
+        ]
+      }
     }
   }
 }

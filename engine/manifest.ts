@@ -32,11 +32,15 @@ export interface TornusManifest {
     command: string;
     timeoutMs?: number;
   };
-  /** Runtime host adapter configuration (browser Vite HMR, generic local HTTP runtime, or noop). */
+  /** Runtime host adapter configuration (browser Vite HMR, generic local HTTP runtime, proxy dev-server, or noop). */
   adapter?: {
-    type: "vite" | "http" | "noop";
+    type: "vite" | "proxy" | "http" | "noop";
     stateUrl?: string;
     reloadUrl?: string;
+    targetUrl?: string;
+    devCommand?: string;
+    devCwd?: string;
+    devEnv?: Record<string, string>;
   };
 }
 
@@ -207,10 +211,21 @@ export function loadManifest(rootDir: string): TornusManifest | null {
   if (obj.adapter && typeof obj.adapter === "object") {
     const a = obj.adapter as Record<string, unknown>;
     const t = String(a.type ?? "vite").toLowerCase();
+    let devEnv: Record<string, string> | undefined;
+    if (a.devEnv && typeof a.devEnv === "object" && !Array.isArray(a.devEnv)) {
+      const entries = Object.entries(a.devEnv as Record<string, unknown>)
+        .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+        .map(([k, v]) => [k, String(v)] as const);
+      if (entries.length > 0) devEnv = Object.fromEntries(entries);
+    }
     adapter = {
-      type: t === "http" || t === "noop" ? t : "vite",
+      type: t === "http" || t === "noop" || t === "proxy" ? t : "vite",
       stateUrl: typeof a.stateUrl === "string" && a.stateUrl.trim() ? a.stateUrl.trim() : undefined,
       reloadUrl: typeof a.reloadUrl === "string" && a.reloadUrl.trim() ? a.reloadUrl.trim() : undefined,
+      targetUrl: typeof a.targetUrl === "string" && a.targetUrl.trim() ? a.targetUrl.trim() : undefined,
+      devCommand: typeof a.devCommand === "string" && a.devCommand.trim() ? a.devCommand.trim() : undefined,
+      devCwd: typeof a.devCwd === "string" && a.devCwd.trim() ? a.devCwd.trim() : undefined,
+      ...(devEnv ? { devEnv } : {}),
     };
   }
 

@@ -8,8 +8,9 @@ import { createHostAdapter } from "../engine/adapter";
 import { KvCacheFabric, type FabricBankSpec } from "../engine/cacheFabric";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
-import type { MalleabilityTier } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
+import { loadManifest, type MalleabilityTier } from "../engine/manifest";
+import { startProxyWrapServer } from "../engine/proxyWrap";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
 import { SnapRouter } from "../engine/snapRouter";
@@ -72,8 +73,8 @@ Usage:
       Launch Mode 1: The Live 3D Malleable World (Three.js + Cannon-es + Tone.js + Snap SDK frozen in Turn 1).
       Use --specialist to attach Brain B (a second independent 4M-capable cached Savant stream -> up to 8M hot context).
 
-  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--tier content|systems] [--port 5174] [--max-tokens 3400000]
-      Launch Mode 2: Wrap ANY existing Vite/web codebase so you can talk live features directly into it.
+  tornus wrap <target-app-dir> [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--tier content|systems] [--port 5174] [--max-tokens 3400000] [--proxy <url>] [--dev-cmd <cmd>] [--dev-cwd <dir>]
+      Launch Mode 2: Wrap ANY existing Vite/web codebase (or proxy any framework dev server) so you can talk live features directly into it.
       Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
 
   tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--once "<prompt>"]
@@ -119,7 +120,7 @@ async function runWorld(args: string[]): Promise<void> {
 
 async function runWrap(args: string[]): Promise<void> {
   const flagValues = new Set([
-    ...["--port", "--max-tokens", "--knowledge", "--tier"]
+    ...["--port", "--max-tokens", "--knowledge", "--tier", "--proxy", "--dev-cmd", "--dev-cwd"]
       .map((f) => parseFlag(args, f))
       .filter((v): v is string => Boolean(v)),
     ...parseAllFlags(args, "--specialist"),
@@ -142,6 +143,26 @@ async function runWrap(args: string[]): Promise<void> {
   const knowledgePaths = parseKnowledgeFlags(args);
   const specialistBanks = parseSpecialistBanks(args);
   const initialTier = parseTierFlag(args);
+  const proxyUrl = parseFlag(args, "--proxy");
+  const devCommand = parseFlag(args, "--dev-cmd");
+  const devCwd = parseFlag(args, "--dev-cwd");
+  const manifest = loadManifest(targetDir);
+
+  if (manifest?.adapter?.type === "proxy" || proxyUrl || devCommand) {
+    await startProxyWrapServer({
+      port,
+      repoRoot,
+      targetDir,
+      targetMaxTokens: maxTokens,
+      knowledgePaths,
+      specialistBanks,
+      initialTier,
+      proxyUrl,
+      devCommand,
+      devCwd,
+    });
+    return;
+  }
 
   const server = await createServer({
     configFile: false,

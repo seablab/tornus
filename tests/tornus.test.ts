@@ -23,6 +23,7 @@ import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpan
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import { startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { TornusSession } from "../engine/session";
 import { heuristicRoute } from "../engine/snapRouter";
@@ -510,12 +511,14 @@ test("Verified SubQ Savant + Snap rate math, sequential L1/L2 context IDs, and P
 test("Safe Malleable HUD Theme sanitizer blocks CSS/script injection and supports Undo + Reset", () => {
   const sanitized = sanitizeHudTheme({
     dockPosition: "top",
+    barPosition: "bottom-dock",
     accentColor: "javascript:alert(1)",
     donutScale: 99,
     showCostPill: false,
     customCss: "<style>body{}</style>@import url('http://evil.com'); .pill { border-radius: 4px; }",
   });
   assert.equal(sanitized.dockPosition, "top");
+  assert.equal(sanitized.barPosition, "bottom-dock");
   assert.equal(sanitized.accentColor, DEFAULT_HUD_THEME.accentColor, "Invalid color must fall back safely");
   assert.equal(sanitized.donutScale, 1.75, "Scale must be clamped to safe ceiling");
   assert.equal(sanitized.showCostPill, false);
@@ -1072,5 +1075,105 @@ test("SavantClient tracks redacted delta.reasoning=null tokens and trips runaway
     assert.ok(counts.length >= 1 && counts[0] === 1, `Expected live reasoning counter progress, got ${counts}`);
   } finally {
     srv.close();
+  }
+});
+
+test("startProxyWrapServer injects HUD HTML, serves Tornus APIs, parses proxy manifests, and handles Vite ?query imports", async () => {
+  const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-proxy-wrap-"));
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/app.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript" });
+      res.end("console.log('upstream app');");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><html><body><div id='root'>Upstream App</div></body></html>");
+  });
+
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upPort = (upstream.address() as { port: number }).port;
+
+  let proxySrv: Awaited<ReturnType<typeof startProxyWrapServer>> | null = null;
+  try {
+    fs.writeFileSync(
+      path.join(tmpApp, "tornus.json"),
+      JSON.stringify(
+        {
+          name: "proxy-test-app",
+          mode: "wrap",
+          defaultTier: "systems",
+          layers: {
+            layer0_exclude: ["node_modules/**"],
+            layer1_frozen: ["tornus.json", "src/icon.svg"],
+            layer2b_systems: [],
+            layer2a_content: ["src/**"],
+          },
+          adapter: {
+            type: "proxy",
+            targetUrl: `http://127.0.0.1:${upPort}`,
+            devEnv: { VITE_APP_ENABLE_ESLINT: "false" },
+          },
+        },
+        null,
+        2
+      ),
+      "utf-8"
+    );
+    fs.mkdirSync(path.join(tmpApp, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpApp, "src/icon.svg"), "<svg></svg>", "utf-8");
+    fs.writeFileSync(path.join(tmpApp, "src/main.ts"), "export const x = 1;\n", "utf-8");
+
+    const loaded = loadManifest(tmpApp);
+    assert.equal(loaded?.adapter?.type, "proxy");
+    assert.equal(loaded?.adapter?.devEnv?.VITE_APP_ENABLE_ESLINT, "false");
+
+    // Verify Vite ?react query imports pass relative import validation cleanly
+    const patchRes = await applyMutationPlan(
+      tmpApp,
+      "",
+      {
+        summary: "Import SVG with Vite ?react suffix",
+        spokenReply: "Imported icon.",
+        operations: [
+          {
+            op: "create",
+            path: "src/App.tsx",
+            content: "import Icon from './icon.svg?react';\nexport const App = () => Icon;\n",
+          },
+        ],
+      },
+      { manifest: loaded, activeTier: "systems" }
+    );
+    assert.deepEqual(patchRes.filesChanged, ["src/App.tsx"]);
+
+    proxySrv = await startProxyWrapServer({
+      port: 0,
+      repoRoot,
+      targetDir: tmpApp,
+      proxyUrl: `http://127.0.0.1:${upPort}`,
+    });
+
+    const htmlResp = await fetch(`${proxySrv.url}`);
+    const html = await htmlResp.text();
+    assert.equal(htmlResp.status, 200);
+    assert.match(html, /Upstream App/, "Proxy must forward upstream HTML");
+    assert.match(html, /\/@tornus\/hud\.js/, "Proxy must inject Tornus Shadow-DOM HUD script");
+
+    const hudResp = await fetch(`${proxySrv.url}@tornus/hud.js`);
+    assert.equal(hudResp.status, 200);
+    assert.match(await hudResp.text(), /collectLiveSnapshot/);
+
+    const stResp = await fetch(`${proxySrv.url}api/tornus/status`);
+    const stJson = (await stResp.json()) as { mode: string; manifestName: string };
+    assert.equal(stResp.status, 200);
+    assert.equal(stJson.mode, "wrap");
+    assert.equal(stJson.manifestName, "proxy-test-app");
+
+    const jsResp = await fetch(`${proxySrv.url}app.js`);
+    assert.match(await jsResp.text(), /upstream app/);
+  } finally {
+    if (proxySrv) await proxySrv.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });

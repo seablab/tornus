@@ -466,6 +466,9 @@ function runTypeScriptSemanticCheck(
   const baseHost = ts.createCompilerHost(options);
   const host: ts.CompilerHost = {
     ...baseHost,
+    getCurrentDirectory(): string {
+      return absRoot;
+    },
     fileExists(fileName: string): boolean {
       const abs = path.resolve(fileName);
       if (stagedTsAbs.has(abs)) return stagedTsAbs.get(abs) !== null;
@@ -572,9 +575,11 @@ async function validateStagedFiles(
       const importRe = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
       let im: RegExpExecArray | null;
       while ((im = importRe.exec(content)) !== null) {
-        const spec = im[1];
+        const spec = im[1].split(/[?#]/)[0];
+        if (!spec) continue;
         const baseDir = path.posix.dirname(relPath);
         const resolved = path.posix.normalize(path.posix.join(baseDir, spec));
+        const extTrimmed = resolved.replace(/\.(?:js|jsx|mjs)$/, "");
         const tryPaths = [
           resolved,
           `${resolved}.ts`,
@@ -582,14 +587,17 @@ async function validateStagedFiles(
           `${resolved}.js`,
           `${resolved}.jsx`,
           `${resolved}/index.ts`,
+          `${resolved}/index.tsx`,
           `${resolved}/index.js`,
+          `${resolved}/index.jsx`,
+          ...(extTrimmed !== resolved ? [`${extTrimmed}.ts`, `${extTrimmed}.tsx`] : []),
         ];
         const exists = tryPaths.some((candidate) => {
           if (staged.has(candidate)) return staged.get(candidate) !== null;
           return fs.existsSync(path.resolve(rootDir, candidate));
         });
         if (!exists) {
-          errors.push(`Unresolved relative import "${spec}" in ${relPath}`);
+          errors.push(`Unresolved relative import "${im[1]}" in ${relPath}`);
         }
       }
     }

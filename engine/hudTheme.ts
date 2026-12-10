@@ -12,7 +12,7 @@ import { SavantClient, type SavantUsage } from "./savantClient";
  */
 export interface TornusHudTheme {
   dockPosition: "bottom" | "top";
-  barPosition: "top-right" | "top-left" | "bottom-right";
+  barPosition: "top-right" | "top-left" | "bottom-right" | "bottom-dock";
   accentColor: string;
   panelBg: string;
   textColor: string;
@@ -68,7 +68,10 @@ function sanitizeCustomCss(raw: unknown): string {
 export function sanitizeHudTheme(patch: Partial<TornusHudTheme>, base: TornusHudTheme = DEFAULT_HUD_THEME): TornusHudTheme {
   const dockPosition = patch.dockPosition === "top" ? "top" : patch.dockPosition === "bottom" ? "bottom" : base.dockPosition;
   const barPosition =
-    patch.barPosition === "top-left" || patch.barPosition === "bottom-right" || patch.barPosition === "top-right"
+    patch.barPosition === "top-left" ||
+    patch.barPosition === "bottom-right" ||
+    patch.barPosition === "bottom-dock" ||
+    patch.barPosition === "top-right"
       ? patch.barPosition
       : base.barPosition;
 
@@ -95,12 +98,14 @@ export function sanitizeHudTheme(patch: Partial<TornusHudTheme>, base: TornusHud
 
 export class HudThemeStore {
   private readonly filePath: string;
+  private readonly baseTheme: TornusHudTheme;
   private current: TornusHudTheme;
   private readonly undoStack: TornusHudTheme[] = [];
   private readonly client: SavantClient;
 
-  constructor(rootDir: string, cfg: TornusConfig) {
+  constructor(rootDir: string, cfg: TornusConfig, baseTheme: TornusHudTheme = DEFAULT_HUD_THEME) {
     this.filePath = path.join(path.resolve(rootDir), ".tornus-sessions", "hud-theme.json");
+    this.baseTheme = { ...baseTheme };
     this.client = new SavantClient(cfg);
     this.current = this.loadFromDisk();
   }
@@ -109,12 +114,12 @@ export class HudThemeStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf-8"));
-        return sanitizeHudTheme(parsed, DEFAULT_HUD_THEME);
+        return sanitizeHudTheme(parsed, this.baseTheme);
       }
     } catch {
       // Fall back cleanly to defaults
     }
-    return { ...DEFAULT_HUD_THEME };
+    return { ...this.baseTheme };
   }
 
   private saveToDisk(): void {
@@ -148,7 +153,7 @@ export class HudThemeStore {
 
   reset(): TornusHudTheme {
     this.undoStack.push({ ...this.current });
-    this.current = { ...DEFAULT_HUD_THEME };
+    this.current = { ...this.baseTheme };
     this.saveToDisk();
     return this.get();
   }
@@ -170,7 +175,7 @@ export class HudThemeStore {
             '{"summary":"<1-line change>","spoken_reply":"<1-sentence friendly confirmation>","patch":{...}}',
             "Allowed fields inside patch (include ONLY fields being changed):",
             "- dockPosition: 'bottom' | 'top'",
-            "- barPosition: 'top-right' | 'top-left' | 'bottom-right'",
+            "- barPosition: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-dock'",
             "- accentColor: CSS hex/rgb color (e.g. '#f6ad55')",
             "- panelBg: CSS rgba/hex background (e.g. 'rgba(20, 12, 8, 0.88)')",
             "- textColor: CSS color",

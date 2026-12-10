@@ -13,9 +13,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           "Make the courtyard pillars destructible with real Cannon-es physics and give me an FPS energy-orb launcher (press F for crosshair) that blasts pillars apart and triggers Lincoln and the comedian to react via SubQ Snap",
         ]
       : [
-          "Add a dark/light theme toggle button in the top header and a real-time search filter bar",
-          "Add priority filter pills and a clean Web Audio completion chime when moving a task to Done",
-          "Add a keyboard shortcuts help modal triggered by pressing ?",
+          "Add a live command palette (Cmd+K) for quick actions and navigation",
+          "Add an interactive Presentation / Focus mode with keyboard stepping",
+          "Add subtle Web Audio feedback and a live status widget in the workspace",
         ];
 
   return `
@@ -449,7 +449,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
+      <button id="hud-collapse-btn" class="btn-sm" title="Minimize or expand Tornus HUD">−</button>
     </div>
+    <button id="hud-pill-restore" class="btn-sm interactive" style="display:none;position:fixed;bottom:14px;right:64px;background:rgba(11,15,23,0.88);backdrop-filter:blur(14px);border:1px solid rgba(99,179,237,0.45);border-radius:999px;padding:6px 12px;box-shadow:0 8px 24px rgba(0,0,0,0.4);" title="Expand Tornus HUD">⚡ Tornus</button>
 
     <div id="drawer" class="drawer interactive">
       <div>
@@ -538,6 +540,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const drawerBtn = $("drawer-btn");
+  const hudCollapseBtn = $("hud-collapse-btn");
+  const hudRestoreBtn = $("hud-pill-restore");
   const keepWarmBtn = $("keepwarm-btn");
   const autoSpecBtn = $("autospec-btn");
   const clarifyToggleBtn = $("clarify-toggle-btn");
@@ -730,16 +734,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const dockPosCss =
       theme.dockPosition === "top"
         ? ".dock { bottom: auto; top: 70px; } .progress-card { bottom: auto; top: 158px; }"
-        : ".dock { top: auto; bottom: 18px; } .progress-card { top: auto; bottom: 132px; }";
+        : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: 132px; }";
     const barPosCss =
-      theme.barPosition === "top-left"
-        ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; }"
-        : theme.barPosition === "bottom-right"
-          ? ".telemetry-bar { top: auto; bottom: 16px; right: 16px; left: auto; }"
-          : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; }";
+      theme.barPosition === "bottom-dock"
+        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 120px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 124px; }" : "")
+        : theme.barPosition === "top-left"
+          ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; }"
+          : theme.barPosition === "bottom-right"
+            ? ".telemetry-bar { top: auto; bottom: 16px; right: 16px; left: auto; } .drawer { top: auto; bottom: 66px; right: 16px; }"
+            : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; }";
     const scale = Math.min(1.75, Math.max(0.7, Number(theme.donutScale || 1)));
     const compactCss = theme.compact
-      ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: min(560px, calc(100vw - 32px)); }"
+      ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: clamp(280px, calc(100vw - 260px), 540px); } .input-row { padding: 6px 8px; border-radius: 13px; } .mic-btn { width: 32px; height: 32px; } .send-btn { padding: 7px 13px; font-size: 12px; }"
       : "";
     const accent = theme.accentColor || "#63b3ed";
     const bg = theme.panelBg || "rgba(11, 15, 23, 0.82)";
@@ -1399,6 +1405,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     } catch {}
   });
+
+  function setHudMinimized(minimized) {
+    telemetryBar.style.display = minimized ? "none" : "";
+    dockEl.style.display = minimized ? "none" : "";
+    if (minimized) drawer.classList.remove("open");
+    hudRestoreBtn.style.display = minimized ? "" : "none";
+  }
+  hudCollapseBtn.addEventListener("click", () => setHudMinimized(true));
+  hudRestoreBtn.addEventListener("click", () => setHudMinimized(false));
 
   tierBtn.addEventListener("click", async () => {
     if (busy) return;
