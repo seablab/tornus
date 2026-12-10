@@ -20,6 +20,7 @@ interface MountedModuleRecord {
   bodies: Array<{ body: CANNON.Body; mesh?: THREE.Object3D }>;
   intervals: Set<number>;
   timeouts: Set<number>;
+  updaters: Array<(dt: number, elapsed: number) => void>;
   cleanups: Array<() => void>;
   objectClicks: Array<{ obj: THREE.Object3D; handler: (hit: THREE.Intersection) => void }>;
   canvasClicks: Array<(ray: THREE.Ray, hit: THREE.Intersection | null) => void>;
@@ -189,6 +190,31 @@ export class TornusCore implements TornusRuntime {
   }
 
   getPlayerSnapshot(distance = 6): PlayerSnapshot {
+    if (this.cameraOverrideOwner) {
+      const pos = this.camera.position;
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      const ahead = pos.clone().addScaledVector(forward, distance);
+      const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, "YXZ");
+      return {
+        position: {
+          x: Number(pos.x.toFixed(2)),
+          y: Number(pos.y.toFixed(2)),
+          z: Number(pos.z.toFixed(2)),
+        },
+        forward: {
+          x: Number(forward.x.toFixed(3)),
+          y: Number(forward.y.toFixed(3)),
+          z: Number(forward.z.toFixed(3)),
+        },
+        pointAhead: {
+          x: Number(ahead.x.toFixed(2)),
+          y: Number(ahead.y.toFixed(2)),
+          z: Number(ahead.z.toFixed(2)),
+        },
+        yaw: Number(euler.y.toFixed(3)),
+        pitch: Number(euler.x.toFixed(3)),
+      };
+    }
     const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ"));
     const horiz = new THREE.Vector3(forward.x, 0, forward.z);
     if (horiz.lengthSq() < 1e-6) horiz.set(0, 0, -1);
@@ -295,6 +321,7 @@ export class TornusCore implements TornusRuntime {
       bodies: [],
       intervals: new Set(),
       timeouts: new Set(),
+      updaters: [],
       cleanups: [],
       objectClicks: [],
       canvasClicks: [],
@@ -367,6 +394,9 @@ export class TornusCore implements TornusRuntime {
       clearTimer: (timerId: number): void => {
         if (record.intervals.delete(timerId)) window.clearInterval(timerId);
         if (record.timeouts.delete(timerId)) window.clearTimeout(timerId);
+      },
+      onUpdate: (fn: (dt: number, elapsed: number) => void) => {
+        record.updaters.push(fn);
       },
       onCleanup: (fn: () => void) => {
         record.cleanups.push(fn);
@@ -609,6 +639,28 @@ export class TornusCore implements TornusRuntime {
 
   private updatePlayer(dt: number): void {
     if (this.cameraOverrideOwner) return;
+    const inZeroG = Math.hypot(this.playerPos.x, this.playerPos.z) > 85 || this.playerPos.y > 35;
+
+    if (inZeroG) {
+      // Smooth zero-G EVA floating movement when stepping outside a vehicle in orbit/space (never snaps back to ±75m!)
+      const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ"));
+      const right = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, "YXZ"));
+      const move = new THREE.Vector3();
+      if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) move.add(forward);
+      if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) move.sub(forward);
+      if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) move.add(right);
+      if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) move.sub(right);
+      if (this.keys.has("Space")) move.y += 1;
+      if (this.keys.has("KeyC")) move.y -= 1;
+      if (move.lengthSq() > 0) {
+        move.normalize();
+        const speed = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 28.0 : 9.0;
+        this.playerPos.addScaledVector(move, speed * dt);
+      }
+      this.syncCamera();
+      return;
+    }
+
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const move = new THREE.Vector3();
@@ -665,10 +717,15 @@ export class TornusCore implements TornusRuntime {
             );
           }
         }
-        if (rec.mod.update && !rec.suspended) {
+        if ((rec.mod.update || rec.updaters.length > 0) && !rec.suspended) {
           const tMod = performance.now();
           try {
-            rec.mod.update(dt, this.elapsed, this);
+            if (rec.mod.update) {
+              rec.mod.update(dt, this.elapsed, this);
+            }
+            for (const fn of rec.updaters) {
+              fn(dt, this.elapsed);
+            }
             const modMs = performance.now() - tMod;
             if (modMs > LAYER1_QUOTAS.watchdogFrameMs) {
               rec.slowFrameStrikes++;

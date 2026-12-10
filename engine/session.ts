@@ -88,11 +88,13 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "2. STRICT MODULE ARCHITECTURE:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects!",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
-      "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope), update?(dt: number, elapsed: number, runtime: TornusRuntime) }`.",
+      "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
+      "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
       "   - ALWAYS register every created Three.js mesh/group/light via `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), every Cannon-es body via `scope.addBody(body, mesh)` (max 64/module), periodic timers via `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module, auto-cleared on hot-swap!), every click handler via `scope.onClickObject(...)` or `scope.onCanvasClick(...)` (automatically fires from center crosshair when FPS Pointer-Lock `F` is active, or use `runtime.getAimRay()`), every UI button/slider/toggle via `scope.addControl(...)`, and every world event listener via `scope.onEvent(...)`.",
-      "   - For vehicles, spaceships, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m walk clamp & ground snap and lets your module drive `runtime.camera` freely across 2,000,000m logarithmic-depth space!) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (also auto-released if the module unmounts). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, teleportTo(pos: THREE.Vector3, lookAt?: THREE.Vector3), isPiloted: () => boolean })` so other modules (e.g. a Solar System waypoint HUD) can warp the ship seamlessly.",
-      "   - Note on space/planetary scale: `environment.ts` automatically tracks `skyDome` with the camera and fades atmosphere/fog/meadow smoothly into deep black space (`#02040a`) between 75m and 340m from the courtyard! For realistic solar lighting in space, use `PointLight` with `decay = 0` and `distance = 0` at the Sun's position and dim `runtime.shared.get('hemiLight')` and `runtime.shared.get('sunLight')` as distance from Earth increases so planets show dramatic sunlit day/night sides.",
-      "   - NEVER create a new WebGLRenderer or new requestAnimationFrame loop — use `runtime.scene`, `runtime.camera`, `runtime.physics`, and `update(dt, elapsed, runtime)`.",
+      "   - For vehicles, spaceships, or free-flight modes, call `runtime.setCameraOverride(scope.id)` while piloted (this releases the ±75m walk clamp & ground snap and lets your module drive `runtime.camera` freely across 2,000,000m logarithmic-depth space!) and call `runtime.setCameraOverride(null)` + `runtime.setPlayerPosition(x, y, z)` on exit (zero-G EVA kicks in automatically if exiting in space!). Register any piloted vehicle in `runtime.shared.set('activeVehicle', { group, isPiloted: () => boolean, board: () => void, teleportTo: (pos: THREE.Vector3, lookAt?: THREE.Vector3) => void, warpTo?: (pos: THREE.Vector3, lookAt?: THREE.Vector3, label?: string) => void })` so navigation/waypoint modules can warp the ship seamlessly (or fall back to `runtime.setPlayerPosition` if no vehicle exists).",
+      "   - Space, planetary scale, and lighting: `environment.ts` ALREADY tracks `skyDome` with the camera and fades atmosphere/fog/meadow smoothly into deep black space (`#02040a`) between 75m and 340m from the courtyard (and sets `runtime.shared.get('spaceBlend')`), and `lighting.ts` AUTOMATICALLY cross-fades courtyard directional/hemisphere lights down in space whenever any distant light source (>500m away) exists — so space/planetary modules should leave `environment.ts` untouched, attach a `PointLight(color, intensity, 0, 0)` (`decay = 0, distance = 0`) at any distant star/sun so planets show crisp sunlit day/night hemispheres, place any planetary Earth cleanly tangent beneath the courtyard (`y = -R - 2`) fading in above ~35m to prevent courtyard z-fighting, compute moving waypoint targets live via `getWorldPosition()` rather than frozen startup coordinates, and offset orbital warp arrival points toward the star/sun so the player arrives on the sunlit side!",
+      "   - HUD safe zones: Tornus's top-right status bar occupies `top: 12px; right: 14px` (height ~48px), top-left holds `#world-controls-tray`, and the bottom-center voice/chat dock occupies `bottom: 0..130px`. Place any custom right-side HUD overlays at `top >= 68px; right: 16px` and `max-height: calc(100vh - 200px)` so nothing ever overlaps Tornus chrome, and remove custom DOM elements in `scope.onCleanup`.",
+      "   - NEVER create a new WebGLRenderer or new requestAnimationFrame loop — use `runtime.scene`, `runtime.camera`, `runtime.physics`, and `scope.onUpdate((dt, elapsed) => { ... })`.",
       "   - All imports inside `world/src/modules/*.ts` use `import * as THREE from 'three'`, `import * as CANNON from 'cannon-es'`, `import * as Tone from 'tone'`, `import { ... } from 'three/examples/jsm/...'`, `import type { ModuleScope, TornusRuntime, WorldModule } from '../runtime/types'`, and `import { createFacadeTexture, createFloatingLabel, createProceduralTexture, extrudeFootprint, sampleTerrainHeight } from '../runtime/builders'`.",
       "4. LIVE AI, KNOWLEDGE & REAL-WORLD GEOGRAPHY PIPELINES:",
       "   - When asked to create any historical figure, character, or intelligent NPC, wire their live context & cognition using:",
@@ -106,9 +108,9 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "5. VISUAL CRAFT & SPATIAL GROUNDING:",
       "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`.",
       "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors, expressive motion, and procedural Tone.js sound via `runtime.audio`.",
-      "   - Keep code clean, strictly typed TypeScript that compiles cleanly under esbuild on the first try.",
-      "5. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
-      "   - Keep internal reasoning brief (~50–250 tokens) and keep each new module crisp and self-contained (ideally 80–160 lines) so it streams fast and never truncates.",
+      "   - Keep code clean, strictly typed TypeScript that passes full `tsc --noEmit` semantic verification on the first try (every file is checked by both esbuild AND TypeScript before touching disk!).",
+      "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
+      "   - Keep internal reasoning brief and direct — start emitting clean code promptly without over-deliberating. Use concise data arrays and helper functions instead of repetitive boilerplate.",
       "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and animate/fracture/disable existing scene objects directly rather than rewriting every other module file.",
     ].join("\n");
   }
@@ -336,7 +338,7 @@ export class TornusSession {
 
     try {
       const stateBlock = liveState ? `\n\nLIVE RUNTIME STATE:\n${JSON.stringify(liveState)}` : "";
-      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Keep code crisp and concise (~80–160 lines).`;
+      const userPrompt = `LIVE MUTATION REQUEST #${turnId}:\n${cleanInstruction}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use scope.onUpdate() inside mount() for per-frame logic and keep internal reasoning brief.`;
 
       this.messages.push({ role: "user", content: userPrompt });
       onEvent?.({
@@ -418,7 +420,7 @@ export class TornusSession {
 
         this.messages.push({
           role: "user",
-          content: `Your previous patch failed pre-commit verification (nothing was written to disk):\n${errMsg}\n\nFix the exact issue. Keep internal reasoning under 200 tokens and keep code concise (~80–140 lines total) using SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
+          content: `Your previous patch failed pre-commit verification (nothing was written to disk):\n${errMsg}\n\nFix the exact issue cleanly. Keep internal reasoning brief, use scope.onUpdate() inside mount() so variables stay in scope, and emit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>>...<<<END>>> blocks.`,
         });
 
         const repairRes = await this.client.chatStream(this.messages, {

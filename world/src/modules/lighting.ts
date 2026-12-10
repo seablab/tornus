@@ -29,6 +29,62 @@ export const lightingModule: WorldModule = {
 
     runtime.shared.set("sunLight", sun);
     runtime.shared.set("hemiLight", hemi);
+
+    // Automatically cross-fade Earth-surface courtyard lighting down in space whenever a distant space light
+    // (e.g. a real Sun PointLight >500m away) is present, so planets show crisp sunlit day/night hemispheres
+    // while courtyard surface lighting restores smoothly on descent.
+    const tmpPos = new THREE.Vector3();
+    let hasDistantLight = false;
+    let lastLightScan = -1;
+    let inHighAltitude = false;
+    let surfaceSunIntensity = sun.intensity;
+    let surfaceHemiIntensity = hemi.intensity;
+
+    scope.onUpdate((_dt, elapsed) => {
+      const dist = runtime.camera.position.length();
+      if (dist <= 115) {
+        if (inHighAltitude) {
+          inHighAltitude = false;
+          sun.intensity = surfaceSunIntensity;
+          hemi.intensity = surfaceHemiIntensity;
+        }
+        return;
+      }
+
+      if (!inHighAltitude) {
+        inHighAltitude = true;
+        surfaceSunIntensity = sun.intensity;
+        surfaceHemiIntensity = hemi.intensity;
+      }
+
+      if (elapsed - lastLightScan > 0.35) {
+        lastLightScan = elapsed;
+        hasDistantLight = Boolean(runtime.shared.get("externalSpaceLight"));
+        if (!hasDistantLight) {
+          runtime.scene.traverse((obj) => {
+            if (hasDistantLight || obj === sun || obj === hemi) return;
+            if ((obj as THREE.Light).isLight && obj.visible) {
+              const light = obj as THREE.Light;
+              if (light.intensity > 0.2) {
+                light.getWorldPosition(tmpPos);
+                if (tmpPos.length() > 500) {
+                  hasDistantLight = true;
+                }
+              }
+            }
+          });
+        }
+      }
+
+      const spaceLeave = THREE.MathUtils.smoothstep(dist, 120, 450);
+      if (hasDistantLight) {
+        sun.intensity = THREE.MathUtils.lerp(surfaceSunIntensity, 0.0, spaceLeave);
+        hemi.intensity = THREE.MathUtils.lerp(surfaceHemiIntensity, 0.06, spaceLeave);
+      } else {
+        sun.intensity = surfaceSunIntensity;
+        hemi.intensity = THREE.MathUtils.lerp(surfaceHemiIntensity, Math.min(surfaceHemiIntensity, 0.35), spaceLeave);
+      }
+    });
   },
 };
 

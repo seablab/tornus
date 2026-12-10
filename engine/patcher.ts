@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as esbuild from "esbuild";
+import ts from "typescript";
 
 export type PatchOp =
   | { op: "create"; path: string; content: string }
@@ -236,9 +237,121 @@ function applyReplaceText(original: string, search: string, replacement: string,
   );
 }
 
+/** Cached TypeScript programs & disk SourceFiles per repo root for sub-second semantic verification. */
+const tsProgramCache = new Map<string, ts.Program>();
+const diskSourceCache = new Map<string, { mtimeMs: number; size: number; sf: ts.SourceFile }>();
+
 /**
- * Pre-commit compile check via esbuild (<15ms) + relative import existence check.
- * Guarantees broken syntax NEVER touches disk or crashes Vite HMR.
+ * In-memory TypeScript semantic check over staged files (zero disk writes!).
+ * Catches undefined variables (TS2304), bad Three.js/Tornus API properties (TS2339),
+ * wrong argument types, and broken imports BEFORE anything reaches Vite HMR.
+ */
+function runTypeScriptSemanticCheck(
+  rootDir: string,
+  staged: Map<string, string | null>
+): string[] {
+  const absRoot = path.resolve(rootDir);
+  const tsconfigPath = path.join(absRoot, "tsconfig.json");
+  if (!fs.existsSync(tsconfigPath)) return [];
+
+  const stagedTsAbs = new Map<string, string | null>();
+  let hasNonDeletedTs = false;
+  for (const [relPath, content] of staged.entries()) {
+    const ext = path.extname(relPath).toLowerCase();
+    if (ext === ".ts" || ext === ".tsx") {
+      const abs = path.resolve(absRoot, relPath);
+      stagedTsAbs.set(abs, content);
+      if (content !== null) hasNonDeletedTs = true;
+    }
+  }
+  if (!hasNonDeletedTs) return [];
+
+  const cfgFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  if (cfgFile.error) return [];
+  const parsed = ts.parseJsonConfigFileContent(cfgFile.config, ts.sys, absRoot);
+  const options: ts.CompilerOptions = {
+    ...parsed.options,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+
+  const rootSet = new Set<string>(parsed.fileNames.map((f) => path.resolve(f)));
+  for (const [abs, content] of stagedTsAbs.entries()) {
+    if (content === null) rootSet.delete(abs);
+    else rootSet.add(abs);
+  }
+  const rootNames = Array.from(rootSet);
+
+  const baseHost = ts.createCompilerHost(options);
+  const host: ts.CompilerHost = {
+    ...baseHost,
+    fileExists(fileName: string): boolean {
+      const abs = path.resolve(fileName);
+      if (stagedTsAbs.has(abs)) return stagedTsAbs.get(abs) !== null;
+      return baseHost.fileExists(fileName);
+    },
+    readFile(fileName: string): string | undefined {
+      const abs = path.resolve(fileName);
+      if (stagedTsAbs.has(abs)) {
+        const c = stagedTsAbs.get(abs);
+        return c === null ? undefined : c;
+      }
+      return baseHost.readFile(fileName);
+    },
+    getSourceFile(fileName: string, languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions): ts.SourceFile | undefined {
+      const abs = path.resolve(fileName);
+      if (stagedTsAbs.has(abs)) {
+        const c = stagedTsAbs.get(abs);
+        if (c === null || c === undefined) return undefined;
+        return ts.createSourceFile(fileName, c, languageVersionOrOptions, true);
+      }
+      try {
+        const stat = fs.statSync(abs);
+        const cached = diskSourceCache.get(abs);
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+          return cached.sf;
+        }
+        const sf = baseHost.getSourceFile(fileName, languageVersionOrOptions);
+        if (sf) {
+          diskSourceCache.set(abs, { mtimeMs: stat.mtimeMs, size: stat.size, sf });
+        }
+        return sf;
+      } catch {
+        return baseHost.getSourceFile(fileName, languageVersionOrOptions);
+      }
+    },
+  };
+
+  const oldProgram = tsProgramCache.get(absRoot);
+  const program = ts.createProgram(rootNames, options, host, oldProgram);
+  tsProgramCache.set(absRoot, program);
+
+  const errors: string[] = [];
+  for (const [abs, content] of stagedTsAbs.entries()) {
+    if (content === null) continue;
+    const sf = program.getSourceFile(abs);
+    if (!sf) continue;
+    const diags = ts.getPreEmitDiagnostics(program, sf);
+    for (const d of diags) {
+      if (d.category !== ts.DiagnosticCategory.Error) continue;
+      const rel = path.relative(absRoot, abs).split(path.sep).join("/");
+      const msg = ts.flattenDiagnosticMessageText(d.messageText, " ");
+      if (d.file && d.start !== undefined) {
+        const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
+        errors.push(`TypeScript error in ${rel}:${line + 1}:${character + 1} (TS${d.code}): ${msg}`);
+      } else {
+        errors.push(`TypeScript error in ${rel} (TS${d.code}): ${msg}`);
+      }
+      if (errors.length >= 12) return errors;
+    }
+  }
+  return errors;
+}
+
+/**
+ * Pre-commit compile check via esbuild (<15ms) + relative import existence check +
+ * cached in-memory TypeScript semantic type-checker (when tsconfig.json exists).
+ * Guarantees broken syntax, undefined symbols, or bad API calls NEVER touch disk or crash Vite HMR.
  */
 async function validateStagedFiles(
   rootDir: string,
@@ -299,6 +412,11 @@ async function validateStagedFiles(
         }
       }
     }
+  }
+
+  // Only run full TS semantic check if esbuild syntax + relative imports passed
+  if (errors.length === 0) {
+    errors.push(...runTypeScriptSemanticCheck(rootDir, staged));
   }
 
   return errors;

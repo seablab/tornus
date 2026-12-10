@@ -218,6 +218,7 @@ export const environmentModule: WorldModule = {
     // Seamless atmosphere-to-deep-space transition based on camera distance from courtyard (no snowglobe!)
     const dist = runtime.camera.position.length();
     const spaceBlend = THREE.MathUtils.smoothstep(dist, 75, 340);
+    runtime.shared.set("spaceBlend", spaceBlend);
     if (skyDomeRef && skyMatRef) {
       skyDomeRef.position.copy(runtime.camera.position);
       skyMatRef.uniforms.opacity.value = 1 - spaceBlend;

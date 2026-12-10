@@ -213,6 +213,42 @@ test("Atomic patcher validates syntax + imports via esbuild, blocks bad code, an
   }
 });
 
+test("Pre-commit TypeScript semantic verifier blocks undefined variables and bad API calls before touching disk", async () => {
+  const ghostRel = "world/src/modules/__tmp_ts_semantic_fail__.ts";
+  const ghostAbs = path.join(repoRoot, ghostRel);
+  try {
+    // Valid esbuild syntax, INVALID TypeScript (undefined `yaw` symbol + non-existent runtime method)
+    await assert.rejects(
+      () =>
+        applyMutationPlan(repoRoot, "world/src/", {
+          summary: "Broken scope test",
+          spokenReply: "Oops",
+          operations: [
+            {
+              op: "create",
+              path: ghostRel,
+              content: [
+                'import type { ModuleScope, TornusRuntime, WorldModule } from "../runtime/types";',
+                "export const brokenMod: WorldModule = {",
+                '  name: "broken",',
+                "  mount(runtime: TornusRuntime, scope: ModuleScope) {",
+                "    scope.onUpdate(() => { yaw += 1; runtime.doesNotExist(); });",
+                "  },",
+                "};",
+                "export default brokenMod;",
+              ].join("\n"),
+            },
+          ],
+        }),
+      /TypeScript error[\s\S]*TS2304[\s\S]*Cannot find name 'yaw'/i,
+      "Failing control: undefined symbol must be caught by pre-commit TS semantic check before touching disk"
+    );
+    assert.equal(fs.existsSync(ghostAbs), false, "Failed TS semantic check must never write to disk");
+  } finally {
+    if (fs.existsSync(ghostAbs)) fs.unlinkSync(ghostAbs);
+  }
+});
+
 test("TornusSession initializes immutable Turn-1 prefix structure cleanly", () => {
   const cfg = loadTornusConfig(repoRoot);
   const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));

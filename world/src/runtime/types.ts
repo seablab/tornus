@@ -128,6 +128,8 @@ export interface ModuleScope {
   setTimeout(fn: () => void, ms: number): number;
   /** Clear a timer created via scope.setInterval or scope.setTimeout. */
   clearTimer(id: number): void;
+  /** Register a per-frame update callback (runs inside Layer-1 watchdog, auto-cleared on hot-swap/unmount). Prefer this over module.update() so local state stays cleanly inside mount(). */
+  onUpdate(fn: (dt: number, elapsed: number) => void): void;
   /** Register an animation or custom cleanup callback that runs automatically on HMR swap. */
   onCleanup(fn: () => void): void;
   /** Register a clickable object handler (called when the player clicks the object in 3D space). */
