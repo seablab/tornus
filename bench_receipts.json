@@ -266,6 +266,87 @@
       },
       "impliedPracticalContextPool_u035_alpha1": "11.1M–13.8M tokens (matches 12.94M live 4-stream measurement within 4%)",
       "impliedPracticalContextPool_u035_alpha01": "111M–138M tokens if cached hits are weighted at their 0.1x billing ratio"
+    },
+    "multiBankSnapRouting3Brains": {
+      "banksAttached": ["audio_webgl", "ts_node_platform"],
+      "exactMatches": "3/3",
+      "confidenceRange": [0.9918, 0.9983],
+      "latencyMsRange": [178, 213],
+      "usdPerRoute": 0.000004
+    }
+  },
+  "aaaThreeGenreStressTestAndLayer1Upgrade": {
+    "baselineGenres": [
+      {
+        "genre": "RTS Commander (StarCraft / AoE)",
+        "turnsPassedFirstTry": "2/2",
+        "tscErrors": 0,
+        "finalLines": 1055,
+        "cachePct": [99.973, 99.475],
+        "turn1ElapsedSec": 396.8,
+        "turn2ElapsedSec": 174.0,
+        "frictionFlagsFound": [
+          "manual_event_listeners(5w/0d/0c)",
+          "shadow_dom_input_leak_risk",
+          "manual_document_body_overlay",
+          "manual_screen_to_world_raycast",
+          "needs_right_click_contextmenu_control",
+          "needs_wheel_zoom_hook"
+        ]
+      },
+      {
+        "genre": "Arcade Street Racer (Forza Horizon / NFS)",
+        "turnsPassedFirstTry": "2/2",
+        "tscErrors": 0,
+        "finalLines": 892,
+        "turn2SurgicalReplaceBlocks": 14,
+        "frictionFlagsFound": [
+          "manual_event_listeners(2w/0d/0c)",
+          "missing_typing_guard_risk",
+          "manual_document_body_overlay"
+        ]
+      },
+      {
+        "genre": "Third-Person Action-RPG (Zelda / Elden Ring)",
+        "turnsPassedFirstTry": "2/2",
+        "tscErrors": 0,
+        "finalLines": 1605,
+        "modulesGenerated": [
+          "world/src/modules/knightArena.ts",
+          "world/src/modules/wardenBoss.ts",
+          "world/src/modules/equipmentModal.ts"
+        ],
+        "turn2SurgicalReplaceBlocks": 7,
+        "cachePct": [99.974, 99.411]
+      }
+    ],
+    "controlledBeforeVsAfterRtsProof": {
+      "manualWindowListenersBefore": 5,
+      "manualWindowListenersAfter": 0,
+      "shadowDomTypingLeakBefore": true,
+      "shadowDomTypingLeakAfter": false,
+      "manualBodyDomOverlaysBefore": true,
+      "manualBodyDomOverlaysAfter": false,
+      "managedLayer1PrimitivesSpontaneouslyAdopted": "9/9",
+      "turn1LinesBefore": 840,
+      "turn1LinesAfter": 655,
+      "turn2CodeTokensBefore": 10980,
+      "turn2CodeTokensAfter": 2000,
+      "turn2ModularCompositionAfter": ["replace:world/src/modules/rtsCommand.ts", "create:world/src/modules/rtsCommander.ts"],
+      "totalWallSecBefore": 570.8,
+      "totalWallSecAfter": 463.4,
+      "wallTimeSavedSec": 107.4,
+      "tscErrorsAfter": 0,
+      "firstTryPassAfter": "2/2"
+    },
+    "smartClarifyIntentGate": {
+      "casesPassed": "4/4",
+      "snapLatencyMsRange": [175, 496],
+      "snapClarityConfidenceRange": [0.9517, 0.9999],
+      "clarifierElapsedMsRange": [3126, 3295],
+      "clarifierUsdPerCall": [0.00021, 0.00023],
+      "worldExampleOptions": ["Turn-based party", "Real-time action", "Exploration & dialogue"],
+      "wrapExampleOptions": ["Event Tracking Dashboard", "Funnel & Conversion View", "Privacy-First Metrics"]
     }
   }
 }

@@ -74,10 +74,11 @@ flowchart LR
 
 ## Key Innovations Built Specifically for SubQ Savant & SubQ Snap
 
-### 1. SubQ Snap as System-1 Router & Latency Governor (`engine/snapRouter.ts`, `engine/session.ts`)
-Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** in **`112–192ms`** for **`$0.000003`** (one multi-question call):
+### 1. SubQ Snap as System-1 Router, Latency Governor & Intent Clarifier (`engine/snapRouter.ts`, `engine/intentClarifier.ts`, `engine/session.ts`)
+Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** in **`112–223ms`** for **`$0.000003–$0.000004`** (one multi-question call):
 - **Surface Routing:** Classifies `content_2a`, `systems_2b`, or `hud_ui` (`99.96%` confidence on HUD requests, routing straight to Tornus's `0.94s` Safe Malleable HUD without touching the 1.69M-token code tape).
-- **Specialist Dispatch:** Automatically triggers **Brain B** (`consultSpecialist: yes`) when a prompt requires deep external SDK/corpus reference.
+- **Multi-Bank KV Cache Fabric Dispatch:** Routes across `1..N` named Specialist banks (`none | bank_1 | bank_2 | ...`) — verified `3/3` at **`99.2%–99.8%` confidence in `178–213ms`**.
+- **Smart Clarify Ambiguity Gate (opt-in):** Classifies `clear` vs `ambiguous` (`4/4` verified at `95%–100%` confidence across both World and Wrap modes). Clear prompts execute with zero friction; broad prompts (`"Make this an RPG"`, `"Add analytics to my app"`) surface **3 clickable architectural options in `~3.2s` (`$0.0002`)** before writing code.
 - **System-1 Latency Governor:** Calibrates Savant's internal planning budget to match task scope (`quick_tweak` -> `8.5s`, `118` reasoning tokens; `single_feature` -> `44.1s`, `0` reasoning tokens; controlled exact-same spaceship A/B -> **`-86.3%` reasoning tokens** and **`-51.4%` output tokens** with `0` `tsc` errors!).
 
 ### 2. KV Cache Fabric & Parallel Prefix Caching — Scaling Past 5.36M (and Verified to 12.94M Live Hot Tokens) (`engine/specialist.ts`)
@@ -101,7 +102,7 @@ Any app declares four clean malleability tiers in `tornus.json`, stamped with de
 ### 5. Bounded Malleability & Pre-Commit Safety (`engine/patcher.ts`, `engine/adapter.ts`, `world/src/runtime/core.ts`)
 - **Three-layer pre-commit verifier:** `esbuild` syntax check (`<15ms`) + relative import validation + in-memory cached TypeScript semantic check (`tsc --noEmit`, `~410ms`, zero disk writes) OR custom `tornus.json` `verify.command` (e.g., `python3 -m py_compile`). Broken candidates never touch disk and trigger 1-turn warm-cached self-repair.
 - **Universal Live Runtime Introspection & Post-HMR Auto-Heal:** Every turn receives live runtime telemetry (DOM controls, fixed-overlay overlap/overflow warnings, 3D scene camera/lights/objects/sharedKeys, or Python `/state` telemetry). A 2.6s post-HMR watch window catches new browser errors and auto-heals once with the real stack trace.
-- **Layer-1 Runtime Safety Rails:** Scoped `scope.onUpdate()` / `scope.setInterval()` / `scope.onCleanup()` auto-disposal on hot-swap/Undo, resource quotas (`120` objects, `64` physics bodies, `8` timers), `18ms` frame-time watchdog, logarithmic depth buffer for planetary scales, zero-G EVA, and native FPS Pointer-Lock (`F` key).
+- **Layer-1 Runtime Safety Rails & Universal Interactive Primitives (`world/src/runtime/core.ts`, `audio.ts`):** Shadow-DOM-safe input guard (`composedPath()`), auto-disposed `scope.isKeyDown` / `onKeyDown` / `onPointer*` / `onWheel` / `onContextMenu` / `addOverlay` / `onUpdate` / `setInterval` / `onCleanup`, spatial `runtime.screenToWorldRay` / `raycastGround` / `getEntityBounds`, `runtime.audio.speak` real `onStart`/`onEnd` lifecycle hooks, resource quotas (`120` objects, `64` physics bodies, `8` timers), `18ms` frame-time watchdog, logarithmic depth buffer, zero-G EVA, and configurable FPS Pointer-Lock (`F` key / `disablePointerLockKey`). In a controlled Before/After RTS stress test, adding these universal primitives cut raw manual listeners from `5 -> 0`, eliminated Shadow-DOM key leaks and orphaned DOM overlays, achieved `9/9` spontaneous primitive adoption, and cut Turn-2 code output `-82%` (`-107.4s` saved, `0` `tsc` errors).
 
 ---
 
@@ -121,6 +122,8 @@ All costs below are computed from verified published SubQ API rates (`subq-savan
 | **Dual-Savant >5.3M Proof** (`Brain A` + `Brain B`, `4,086` files) | **`5,357,069`** | **`99.996%` / `99.947%`** | **Brain B `21.2s`** (`117ms` Snap) | `$0.037` + `$0.021` | **+1.36M past 4M cap** · 0 `tsc` err |
 | **KV Cache Fabric 4-Stream Proof** (4 disjoint `3.1–3.4M` brains) | **`12,939,888`** | **`99.996%`** | **`10.0s–13.2s`/hop** | **`$0.031–$0.034`/hop** | **`4/4` midpoint needles · 0 evictions** |
 | **KV Cache Fabric Slot Probe** (`12` disjoint `317K` prefixes) | `3,802,703` | **`99.96%–99.99%`** | **`2.4s–4.3s`/hop** | **`$0.0032`/hop** | **`12/12` slots survived · `12/12` needles** |
+| **3-Genre AAA Stress Test** (RTS + Street Racer + Action-RPG) | `1,695,694` | **`99.4%–99.97%`** | `120s–437s` | **`$0.022–$0.033`** | **`8/8` 1st-try `tsc` PASS (`655–1,605` lines)** · `9/9` Layer-1 adoption |
+| **Smart Clarify + 3-Brain Fabric Routing** (`subq-snap-1.3`) | `36–95` | — | **`0.18s–0.22s`** (`3.2s` opts) | **`$0.000004` / `$0.0002`** | **`4/4` clarity (`95–100%`) · `3/3` bank routes (`99.2–99.8%`)** |
 | **Mode 2 `wrap --knowledge`** (`2A` -> live `2A+2B` tier flip) | `317,307` (`375` files) | **`99.87%` -> `99.00%`** | **`28.0s` / `28.1s`** | **`$0.0048` / `$0.0050`** | Zero cache bust across tier switch |
 | **Mode 3 Non-Browser Python 3.14 TUI** (`HttpHostAdapter`) | — | warm | **`18.7s` / `40.3s`** | **`$0.0009` / `$0.0013`** | `py_compile` + live `importlib.reload` (state kept!) |
 | **Lincoln + Max Quip Snap Debate** (Mode 1 `1.68M` tok) | `1,677,987` | **`99.754%`** | **`24.8s`** (`11.6s` TTFT) | **`$0.01870`** | Live Wikipedia + Snap + 3D speech bubbles |
@@ -165,7 +168,7 @@ npm run connect -- examples/python-tui
 npm run inspect
 npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
-npm test            # 14 unit tests covering packer, manifest, patcher, tsc gate, Snap, Specialist, HUD, HttpHostAdapter
+npm test            # 18 unit tests covering packer, manifest, patcher, tsc gate, Snap, KvCacheFabric, IntentClarifier, HUD, HttpHostAdapter, Layer-1 primitives
 npm run typecheck   # 0 TypeScript errors
 npm run bench -- --live
 npm run playtest
