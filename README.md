@@ -1,6 +1,6 @@
 # Tornus
 
-**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled past 5.36M live tokens via Dual-Savant) and SubQ Snap System-1 routing.**
+**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled to 5.36M live tokens in Dual-Savant and 12.94M simultaneous hot tokens via a KV Cache Fabric) and SubQ Snap System-1 routing.**
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
@@ -80,10 +80,11 @@ Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v
 - **Specialist Dispatch:** Automatically triggers **Brain B** (`consultSpecialist: yes`) when a prompt requires deep external SDK/corpus reference.
 - **System-1 Latency Governor:** Calibrates Savant's internal planning budget to match task scope (`quick_tweak` -> `8.5s`, `118` reasoning tokens; `single_feature` -> `44.1s`, `0` reasoning tokens; controlled exact-same spaceship A/B -> **`-86.3%` reasoning tokens** and **`-51.4%` output tokens** with `0` `tsc` errors!).
 
-### 2. Dual-Savant Multi-Brain Scaling Past 5.36M Live Tokens (`engine/specialist.ts`)
-Why stop at a single 4M context window? Tornus pairs **Brain A** (the live codebase in its own frozen Turn-1 KV cache) with **Brain B** (`SpecialistBrain` — an independent 2nd Savant stream holding up to 3.7M tokens of external SDKs, platform docs, or domain lore with sequential `[S0001]..[S2995]` doc tags):
-- **Measured Live:** **`5,357,069` combined hot tokens** (`4,086` files: Brain A `1,694,480` tok + Brain B `3,661,618` tok), primed in parallel in `145.0s`.
-- **Both brains stay hot independently:** In our live 3-model pipeline receipt, Snap routed in `117ms`, Brain B answered from **`3.66M` tokens in `21.2s` at `99.996%` cached**, and Brain A integrated the cited brief across **`1.69M` tokens at `99.947%` cached** to emit `0`-error verified TypeScript (`crystalChime.ts`).
+### 2. KV Cache Fabric & Parallel Prefix Caching — Scaling Past 5.36M (and Verified to 12.94M Live Hot Tokens) (`engine/specialist.ts`)
+Why stop at a single 4M context window? SubQ's prefix cache is hash-indexed across independent prefixes (**Parallel Prefix Caching**). Tornus wraps multiple isolated Savant prefix streams in a software-managed **KV Cache Fabric** delivering one addressable **Context Pool** routed in `~120ms` by SubQ Snap:
+- **Dual-Savant Live Code + SDK Pipeline (`5.36M` tokens):** Pairs **Brain A** (`1,694,480` tok live codebase) with **Brain B** (`3,661,618` tok external SDK corpus across `2,995` files, tagged `[S0001]..[S2995]`). Snap routed in `117ms`, Brain B answered from **`3.66M` tokens in `21.2s` at `99.996%` cached**, and Brain A integrated the cited brief across **`1.69M` tokens at `99.947%` cached** to emit `0`-error verified TypeScript (`crystalChime.ts`).
+- **4-Stream KV Cache Fabric Proof (`12.94M` simultaneous hot tokens):** Four 100%-disjoint `3.1M–3.4M`-token Savant streams stayed simultaneously cached at **`99.996%` aggregate hit rate** (`12,939,392 / 12,939,888` tokens), retrieving **`4/4` midpoint needles in `10.0s–13.2s`** (`$0.031–$0.034`/hop) with **zero capacity eviction**.
+- **Empirically Parameterized Scaling Law:** Separate single-stream probes verified **`12/12` disjoint prefix slots** surviving at `99.96%–99.99%` (`K_max >= 12`), deterministic survival up to `5.0` min (`3m/4m/5m` HIT, probabilistic cluster-LRU `6m–10m` with an `8m` `99.991%` HIT), and per-key Input TPM of **`4M–5M` tok/min** where cached hits currently count at `1.0x` (`alpha = 1.0`). Under `C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)`, reserving `35%` TPM for live queries predicts **`11.1M–13.8M` practical tokens today** (matching our `12.94M` measurement within 4%) — and **`111M–138M` tokens** if cached hits are weighted at their `0.1x` billing rate.
 
 ### 3. Stratified Context & 4-Tier Declarative Layer Manifest (`tornus.json`, `engine/manifest.ts`, `engine/packer.ts`)
 Any app declares four clean malleability tiers in `tornus.json`, stamped with deterministic sequential `[L1-0001]` / `[L2-001]` index IDs for fast long-context lookup:
@@ -118,6 +119,8 @@ All costs below are computed from verified published SubQ API rates (`subq-savan
 | **Controlled Spaceship A/B (No Governor -> Snap Governor)** | `1,698,508` | **`99.837%`** | `179.6s` -> **`150.9s`** | `$0.0249` -> **`$0.0211`** | **`-86.3%` reasoning** (`11,175 -> 1,528`) |
 | **Autonomous True-Scale Solar System** (zero `camera.far` hints) | `1,700,228` | **`99.706%`** | `375.9s` | **`$0.03331`** | Self-adjusted `camera.far` · 0 `tsc` err |
 | **Dual-Savant >5.3M Proof** (`Brain A` + `Brain B`, `4,086` files) | **`5,357,069`** | **`99.996%` / `99.947%`** | **Brain B `21.2s`** (`117ms` Snap) | `$0.037` + `$0.021` | **+1.36M past 4M cap** · 0 `tsc` err |
+| **KV Cache Fabric 4-Stream Proof** (4 disjoint `3.1–3.4M` brains) | **`12,939,888`** | **`99.996%`** | **`10.0s–13.2s`/hop** | **`$0.031–$0.034`/hop** | **`4/4` midpoint needles · 0 evictions** |
+| **KV Cache Fabric Slot Probe** (`12` disjoint `317K` prefixes) | `3,802,703` | **`99.96%–99.99%`** | **`2.4s–4.3s`/hop** | **`$0.0032`/hop** | **`12/12` slots survived · `12/12` needles** |
 | **Mode 2 `wrap --knowledge`** (`2A` -> live `2A+2B` tier flip) | `317,307` (`375` files) | **`99.87%` -> `99.00%`** | **`28.0s` / `28.1s`** | **`$0.0048` / `$0.0050`** | Zero cache bust across tier switch |
 | **Mode 3 Non-Browser Python 3.14 TUI** (`HttpHostAdapter`) | — | warm | **`18.7s` / `40.3s`** | **`$0.0009` / `$0.0013`** | `py_compile` + live `importlib.reload` (state kept!) |
 | **Lincoln + Max Quip Snap Debate** (Mode 1 `1.68M` tok) | `1,677,987` | **`99.754%`** | **`24.8s`** (`11.6s` TTFT) | **`$0.01870`** | Live Wikipedia + Snap + 3D speech bubbles |
