@@ -25,7 +25,7 @@ import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
-import { TornusSession } from "../engine/session";
+import { parseCoCreationReply, TornusSession } from "../engine/session";
 import { heuristicRoute } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
 
@@ -1257,4 +1257,58 @@ test("Pre-commit TypeScript semantic verifier resolves newly staged multi-file s
   } finally {
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
+});
+
+test("First-class NOOP parser, Co-Creation Fork parser, Shadow-DOM keyboard isolation, editable voice, and Plan Review HUD compile cleanly", () => {
+  // 1. <<<NOOP>>> and clean SUMMARY/SPOKEN zero-file replies parse cleanly
+  const noopExplicit = parseMutationPlan("SUMMARY: No changes needed.\nSPOKEN: Nothing changed.\n<<<NOOP>>>");
+  assert.equal(noopExplicit.operations.length, 0);
+  assert.equal(noopExplicit.spokenReply, "Nothing changed.");
+
+  const noopImplicit = parseMutationPlan("SUMMARY: Canceled by user.\nSPOKEN: Okay, left everything untouched.");
+  assert.equal(noopImplicit.operations.length, 0);
+
+  // Failing control: truncated CREATE block must still throw (never silently become a NOOP!)
+  assert.throws(
+    () =>
+      parseMutationPlan(
+        "SUMMARY: Half file\nSPOKEN: Oops\n<<<CREATE world/src/modules/broken.ts>>>\nexport const x = 1;"
+      ),
+    /Truncated CREATE block|Could not parse/i
+  );
+
+  // 2. Co-Creation structured JSON parser + plain-text fallback
+  const cc = parseCoCreationReply(
+    '```json\n{"reply":"We can pull concrete PBR textures from Poly Haven.","choices":["Dark concrete","Weathered stone"],"assetQuery":"concrete","assetKind":"texture","readyToBuildPrompt":"Build the concrete dam wall using polyhaven/texture:concrete_wall_008","memoryNote":"Prefer dark minimalist panels"}\n```'
+  );
+  assert.match(cc.reply, /Poly Haven/);
+  assert.deepEqual(cc.choices, ["Dark concrete", "Weathered stone"]);
+  assert.deepEqual(cc.assetQuery, { query: "concrete", kind: "texture" });
+  assert.match(cc.readyToBuildPrompt ?? "", /concrete_wall_008/);
+  assert.equal(cc.memoryNote, "Prefer dark minimalist panels");
+
+  const ccFallback = parseCoCreationReply("Plain conversational answer with no JSON.");
+  assert.equal(ccFallback.reply, "Plain conversational answer with no JSON.");
+  assert.deepEqual(ccFallback.choices, []);
+
+  // 3. HUD compiles cleanly in both modes and contains keyboard isolation, non-auto-submit mic, Co-Creation, and Plan Review
+  for (const mode of ["world", "wrap"] as const) {
+    const js = buildHudScript(mode);
+    assert.doesNotThrow(() => new Function(js), `HUD script (${mode}) must compile cleanly`);
+    assert.match(js, /ISOLATED_EVENTS/, "HUD must isolate Shadow-DOM keyboard events from host hotkeys");
+    assert.match(js, /ev\.stopPropagation\(\)/, "HUD must stop keyboard event bubbling on shadow/host");
+    assert.match(js, /clear-input-btn/, "HUD must expose inline input clear button");
+    assert.match(js, /\/api\/tornus\/discuss/, "HUD must wire Co-Creation Fork endpoint");
+    assert.match(js, /\/api\/tornus\/plan/, "HUD must wire interactive Stage-Plan Review endpoint");
+    assert.match(js, /Review\/edit your prompt/, "Stopping mic must allow editing rather than auto-submitting");
+  }
+
+  // 4. Co-Creation state operations never bust Turn-1 prefix hash
+  const cfg = loadTornusConfig(repoRoot);
+  const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));
+  const sess = new TornusSession(cfg, packed);
+  const hashBefore = sess.getStatus().prefixHash;
+  assert.equal(sess.getCoCreationState().rebasedOnTurn, 0);
+  assert.deepEqual(sess.clearCoCreation().turns, []);
+  assert.equal(sess.getStatus().prefixHash, hashBefore);
 });

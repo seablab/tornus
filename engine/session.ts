@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createHostAdapter, type HostAdapter } from "./adapter";
+import type { AssetBridge, AssetKind, AssetSearchHit } from "./assetBridge";
 import { KvCacheFabric, type CacheFabricStatus } from "./cacheFabric";
 import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
@@ -207,6 +208,143 @@ export interface TornusSessionDeps {
   specialist?: SpecialistBrain | null;
   cacheFabric?: KvCacheFabric | null;
   hudTheme?: HudThemeStore | null;
+  assetBridge?: AssetBridge | null;
+}
+
+export interface CoCreationTurn {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  choices?: string[];
+  assets?: AssetSearchHit[];
+  readyToBuildPrompt?: string | null;
+  rebasedOnTurn?: number;
+  cachePct?: number;
+  elapsedMs?: number;
+  usd?: number;
+  specialistLabel?: string | null;
+}
+
+export interface CoCreationState {
+  rebasedOnTurn: number;
+  memoryNotes: string[];
+  turns: CoCreationTurn[];
+}
+
+export interface CoCreationReply {
+  turn: CoCreationTurn;
+  state: CoCreationState;
+  status: SessionStatus;
+}
+
+export interface PlannedStagesResult {
+  shouldReview: boolean;
+  title: string;
+  brief: string;
+  stages: SpecStage[];
+  snapRoute?: SnapRouteDecision;
+  elapsedMs: number;
+  usd: number;
+}
+
+export function parseCoCreationReply(rawText: string): {
+  reply: string;
+  choices: string[];
+  assetQuery: { query: string; kind: AssetKind } | null;
+  readyToBuildPrompt: string | null;
+  memoryNote: string | null;
+} {
+  const trimmed = rawText.trim();
+  const candidates: string[] = [];
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fenceRe.exec(trimmed)) !== null) {
+    if (m[1]?.trim()) candidates.push(m[1].trim());
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  candidates.push(trimmed);
+
+  for (const cand of candidates) {
+    try {
+      const obj = JSON.parse(cand);
+      if (obj && typeof obj === "object" && typeof obj.reply === "string" && obj.reply.trim()) {
+        const rawChoices = Array.isArray(obj.choices)
+          ? obj.choices.map((c: unknown) => String(c ?? "").trim()).filter(Boolean).slice(0, 4)
+          : [];
+        let assetQuery: { query: string; kind: AssetKind } | null = null;
+        if (obj.assetQuery && typeof obj.assetQuery === "string" && obj.assetQuery.trim()) {
+          const rawKind = String(obj.assetKind ?? "texture").toLowerCase();
+          const kind: AssetKind =
+            rawKind === "model" || rawKind === "hdri" || rawKind === "image" ? rawKind : "texture";
+          assetQuery = { query: obj.assetQuery.trim().slice(0, 80), kind };
+        } else if (obj.assetQuery && typeof obj.assetQuery === "object" && typeof obj.assetQuery.query === "string") {
+          const rawKind = String(obj.assetQuery.kind ?? "texture").toLowerCase();
+          const kind: AssetKind =
+            rawKind === "model" || rawKind === "hdri" || rawKind === "image" ? rawKind : "texture";
+          if (obj.assetQuery.query.trim()) {
+            assetQuery = { query: obj.assetQuery.query.trim().slice(0, 80), kind };
+          }
+        }
+        const readyToBuildPrompt =
+          typeof obj.readyToBuildPrompt === "string" && obj.readyToBuildPrompt.trim()
+            ? obj.readyToBuildPrompt.trim()
+            : null;
+        const memoryNote =
+          typeof obj.memoryNote === "string" && obj.memoryNote.trim()
+            ? obj.memoryNote.trim().slice(0, 200)
+            : null;
+        return {
+          reply: obj.reply.trim(),
+          choices: rawChoices,
+          assetQuery,
+          readyToBuildPrompt,
+          memoryNote,
+        };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return {
+    reply: trimmed || "Ready — tell me what you'd like to explore or build.",
+    choices: [],
+    assetQuery: null,
+    readyToBuildPrompt: null,
+    memoryNote: null,
+  };
+}
+
+function detectAssetSearchIntent(text: string): { query: string; kind: AssetKind } | null {
+  const lower = text.toLowerCase();
+  if (!/(texture|material|pbr|hdri|sky|lighting|3d model|gltf|glb|models?\b|assets?\b|images?\b|photos?\b|pictures?\b|poly haven|wikimedia|data source|resources?\b)/i.test(lower)) {
+    return null;
+  }
+  const kind: AssetKind =
+    /(3d model|gltf|glb|models?\b|prop|statue|chair|table|vehicle|soldier|tree|barrel|crate)/i.test(lower)
+      ? "model"
+      : /(hdri|sky|sunset|night sky|environment map|lighting)/i.test(lower)
+        ? "hdri"
+        : /(photo|picture|painting|portrait|artwork|wikimedia|image)/i.test(lower)
+          ? "image"
+          : "texture";
+  // Extract meaningful search nouns
+  const stop = new Set([
+    "what", "kind", "kinds", "of", "the", "a", "an", "for", "to", "in", "on", "do", "you", "have", "can", "show",
+    "me", "pull", "access", "data", "source", "sources", "resources", "resource", "available", "could", "would",
+    "models", "model", "textures", "texture", "materials", "material", "assets", "asset", "images", "image",
+    "real", "full", "some", "any", "like", "with", "about", "something", "that", "this", "are", "there", "poly", "haven",
+  ]);
+  const words = lower
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stop.has(w))
+    .slice(0, 4);
+  return { query: words.join(" ") || (kind === "model" ? "architecture" : kind === "hdri" ? "outdoor" : "concrete"), kind };
 }
 
 export class TornusSession {
@@ -217,9 +355,13 @@ export class TornusSession {
   private readonly specialist?: SpecialistBrain | null;
   private readonly cacheFabric?: KvCacheFabric | null;
   private readonly hudTheme?: HudThemeStore | null;
+  private readonly assetBridge?: AssetBridge | null;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
   private readonly history: MutationTurnRecord[] = [];
+  private readonly coCreationTurns: CoCreationTurn[] = [];
+  private readonly coCreationMemory: string[] = [];
+  private nextCoCreationTurnId = 1;
   private readonly receiptsPath: string;
   private activeTier: MalleabilityTier;
   private guardrailsMode: GuardrailsMode = "auto";
@@ -262,6 +404,7 @@ export class TornusSession {
       (deps.specialist ? new KvCacheFabric(cfg, [{ id: "bank_1", brain: deps.specialist }]) : null);
     this.specialist = deps.specialist ?? this.cacheFabric?.getPrimaryBrain() ?? null;
     this.hudTheme = deps.hudTheme ?? null;
+    this.assetBridge = deps.assetBridge ?? null;
     this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
       { role: "system", content: buildSystemPrompt(packed) },
@@ -675,7 +818,10 @@ export class TornusSession {
     liveState: Record<string, unknown> | undefined,
     onEvent?: (evt: StreamEvent) => void,
     signal?: AbortSignal,
-    opts?: { isAutoHeal?: boolean }
+    opts?: {
+      isAutoHeal?: boolean;
+      approvedPlan?: { title?: string; stages: SpecStage[] } | null;
+    }
   ): Promise<MutationTurnRecord> {
     const cleanInstruction = instruction.trim();
     if (!cleanInstruction) {
@@ -766,11 +912,51 @@ export class TornusSession {
       }
       const estMs = est.midMs;
 
-      // 2.5 Optional Intent-to-Spec & Progressive Staged Planner (unpacks concise high-concept prompts into 1–3 additive, independently runnable stages without touching Turn-1 KV cache!)
+      // 2.5 Optional Intent-to-Spec & Progressive Staged Planner (uses user-approved edited stages when provided, otherwise unpacks concise prompts into 1–3 additive stages without touching Turn-1 KV cache!)
       let specExpanded: MutationTurnRecord["specExpanded"];
       let plannedStages: SpecStage[] = [];
       let planTitle = "";
-      if (
+      const userStages = Array.isArray(opts?.approvedPlan?.stages)
+        ? opts!.approvedPlan!.stages.filter((s) => s && (s.title || s.brief || s.goal))
+        : [];
+      if (userStages.length > 0) {
+        planTitle = (opts?.approvedPlan?.title || "Approved Plan").trim();
+        plannedStages = userStages.map((s, idx) => ({
+          title: String(s.title || `Stage ${idx + 1}`).trim(),
+          goal: String(s.goal || s.title || `Stage ${idx + 1}`).trim(),
+          brief: String(s.brief || s.goal || s.title || "").trim(),
+        }));
+        const briefText = plannedStages
+          .map((s, i) => `Stage ${i + 1} (${s.title}): ${s.brief}`)
+          .join("\n");
+        specExpanded = {
+          title: planTitle,
+          brief: briefText,
+          totalStages: plannedStages.length,
+          elapsedMs: 0,
+          usd: 0,
+        };
+        onEvent?.({
+          type: "spec_expanded",
+          title: planTitle,
+          brief: briefText,
+          totalStages: plannedStages.length,
+          elapsedMs: 0,
+          usd: 0,
+        });
+        if (plannedStages.length > 1) {
+          onEvent?.({
+            type: "plan",
+            title: planTitle,
+            totalStages: plannedStages.length,
+            stages: plannedStages.map((st, idx) => ({
+              index: idx + 1,
+              title: st.title,
+              goal: st.goal,
+            })),
+          });
+        }
+      } else if (
         shouldExpandIntent({
           instruction: cleanInstruction,
           enabled: this.autoSpecEnabled,
@@ -975,7 +1161,7 @@ export class TornusSession {
           this.packed.mode === "world"
             ? "use scope.onUpdate() inside mount() for per-frame logic"
             : "wire new files cleanly into the wrapped app's live UI/state";
-        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>). Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
+        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
 
         try {
           this.messages.push({ role: "user", content: userPrompt });
@@ -1486,5 +1672,281 @@ export class TornusSession {
       files: touchedFiles,
       status: this.getStatus(),
     };
+  }
+
+  /**
+   * Preview the progressive staged implementation plan (via Snap + Auto-Spec) WITHOUT touching
+   * the Execution Tail or writing to disk, so the user can review, edit, or comment on stages first.
+   */
+  async planStages(instruction: string, signal?: AbortSignal): Promise<PlannedStagesResult> {
+    const cleanInstruction = instruction.trim();
+    if (!cleanInstruction) {
+      throw new Error("Plan instruction must be non-empty.");
+    }
+    const t0 = Date.now();
+    let snapRoute: SnapRouteDecision | undefined;
+    if (this.snapRouter) {
+      const fabricBanks = this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+      snapRoute = await this.snapRouter.route({
+        instruction: cleanInstruction,
+        mode: this.packed.mode,
+        activeTier: this.activeTier,
+        hasSpecialist: Boolean(this.cacheFabric?.hasBanks()),
+        specialistLabel: this.specialist?.getStatus().label,
+        specialistBanks: fabricBanks,
+        existingModules: this.packed.files
+          .filter((f) => f.layer === "layer2_malleable")
+          .map((f) => f.relPath),
+      });
+      this.snapTotalCalls++;
+      this.lastSnapRoute = snapRoute;
+      this.totalUsd += snapRoute.estimatedUsd;
+    }
+
+    if (
+      !shouldExpandIntent({
+        instruction: cleanInstruction,
+        enabled: this.autoSpecEnabled,
+        snapRoute,
+      })
+    ) {
+      return {
+        shouldReview: false,
+        title: "",
+        brief: "",
+        stages: [],
+        snapRoute,
+        elapsedMs: Date.now() - t0,
+        usd: snapRoute?.estimatedUsd ?? 0,
+      };
+    }
+
+    const exp = await this.intentExpander.expand({
+      instruction: cleanInstruction,
+      mode: this.packed.mode,
+      manifestName: this.packed.manifest?.name ?? null,
+      scope: snapRoute?.scope,
+      existingModules: this.packed.files
+        .filter((f) => f.layer === "layer2_malleable")
+        .map((f) => f.relPath),
+      signal,
+    });
+    if (exp.estimatedUsd > 0) {
+      this.totalUsd += exp.estimatedUsd;
+    }
+    return {
+      shouldReview: Boolean(exp.expanded && exp.stages.length > 0),
+      title: exp.title,
+      brief: exp.brief,
+      stages: exp.stages,
+      snapRoute,
+      elapsedMs: Date.now() - t0,
+      usd: Number(((snapRoute?.estimatedUsd ?? 0) + exp.estimatedUsd).toFixed(5)),
+    };
+  }
+
+  getCoCreationState(): CoCreationState {
+    return {
+      rebasedOnTurn: this.history.length,
+      memoryNotes: [...this.coCreationMemory],
+      turns: [...this.coCreationTurns],
+    };
+  }
+
+  clearCoCreation(): CoCreationState {
+    this.coCreationTurns.length = 0;
+    this.coCreationMemory.length = 0;
+    return this.getCoCreationState();
+  }
+
+  /**
+   * Rebased Companion Fork: branches an ephemeral Co-Creation conversation right off the tip of
+   * `this.messages` (the clean Execution Tail: `[P_code, Turn-1, verified Turn-2, ...]`).
+   * - Shares 99.9%+ of the hot codebase KV prefix (zero telephone game, zero extra cache storage).
+   * - NEVER appends brainstorming chatter to `this.messages` (zero context rot on the Execution Tail).
+   * - Automatically rebases compact design memory + recent dialogue onto the latest committed build.
+   * - Grounds asset/resource questions in real Layer-1 Asset Bridge hits (Poly Haven + Wikimedia)
+   *   and consults Staged Prefix Fusion Specialist Banks when relevant.
+   */
+  async discuss(
+    message: string,
+    liveState?: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<CoCreationReply> {
+    const cleanMessage = message.trim();
+    if (!cleanMessage) {
+      throw new Error("Discussion message must be non-empty.");
+    }
+    if (this.busy) {
+      throw new Error("Tornus is currently busy. Please wait a moment and try again.");
+    }
+
+    await this.awaitKeepWarmGracefully(undefined, signal);
+    this.busy = true;
+    this.lastUserActivityAt = Date.now();
+    const startedAt = Date.now();
+    const rebasedOnTurn = this.history.length;
+
+    try {
+      // 1. Optional live Layer-1 Asset Bridge pre-search when user asks about textures/models/HDRIs/images
+      let assetHits: AssetSearchHit[] = [];
+      const detectedAsset = detectAssetSearchIntent(cleanMessage);
+      if (detectedAsset && this.assetBridge) {
+        try {
+          assetHits = await this.assetBridge.search(detectedAsset.query, detectedAsset.kind, 6);
+        } catch {
+          assetHits = [];
+        }
+      }
+
+      // 2. Optional Staged Prefix Fusion Specialist consultation when banks are attached and relevant
+      let specialistBrief = "";
+      let specialistLabel: string | null = null;
+      if (this.snapRouter && this.cacheFabric?.hasBanks()) {
+        const fabricBanks = this.cacheFabric.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+        const route = await this.snapRouter.route({
+          instruction: cleanMessage,
+          mode: this.packed.mode,
+          activeTier: this.activeTier,
+          hasSpecialist: true,
+          specialistLabel: this.specialist?.getStatus().label,
+          specialistBanks: fabricBanks,
+          existingModules: this.packed.files
+            .filter((f) => f.layer === "layer2_malleable")
+            .map((f) => f.relPath),
+        });
+        this.snapTotalCalls++;
+        this.lastSnapRoute = route;
+        this.totalUsd += route.estimatedUsd;
+        if (route.consultSpecialist) {
+          const specRes = await this.cacheFabric.consult(
+            cleanMessage,
+            route.targetSpecialistBankId ?? undefined,
+            signal
+          );
+          specialistLabel = specRes.label;
+          specialistBrief = `\n\nSTAGED PREFIX FUSION SPECIALIST BRIEF (${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
+        }
+      }
+
+      const providersBlock = this.assetBridge
+        ? `\nAVAILABLE LAYER-1 ASSET BRIDGE SOURCES: Poly Haven CC0 (875 PBR textures, 1,002 HDRIs, 522 GLTF 3D models via /api/tornus/assets/search & resolve) and Wikimedia Commons open images.`
+        : "";
+      const assetBlock =
+        assetHits.length > 0
+          ? `\nLIVE ASSET SEARCH MATCHES (real items found right now for "${detectedAsset?.query}" [${detectedAsset?.kind}]):\n${assetHits
+              .map((h) => `- [${h.provider}/${h.kind}] id="${h.id}" — ${h.name} (${h.tags.slice(0, 5).join(", ")})`)
+              .join("\n")}`
+          : "";
+      const memoryBlock =
+        this.coCreationMemory.length > 0
+          ? `\nREBASED DESIGN MEMORY (user preferences from earlier in this session):\n${this.coCreationMemory.map((n) => `- ${n}`).join("\n")}`
+          : "";
+      const stateBlock = liveState ? `\nLIVE RUNTIME STATE:\n${JSON.stringify(liveState).slice(0, 1200)}` : "";
+
+      const historyBlock =
+        this.coCreationTurns.length > 0
+          ? `\nRECENT CO-CREATION DIALOGUE (rebased onto committed build #${rebasedOnTurn}):\n${this.coCreationTurns
+              .slice(-8)
+              .map((t) => `${t.role === "user" ? "User" : "Tornus"}: ${t.content.slice(0, 600)}`)
+              .join("\n")}`
+          : "";
+
+      const discussPrompt =
+        `CO-CREATION DISCUSSION MODE (Rebased Companion Fork on committed build #${rebasedOnTurn} — DO NOT emit <<<CREATE/REPLACE/DELETE>>> code blocks!):\n` +
+        `You are conversing directly with the user inside their running ${this.packed.mode === "world" ? "3D Tornus world" : "wrapped application"} with full read access to the real codebase loaded above.\n` +
+        `Answer their question honestly, concisely, and specifically using the real codebase, real runtime capabilities, realistic time estimates, and available assets/resources. If a quick ASCII/text layout sketch or 2–3 concrete architectural choices would help them decide before building, include them.${providersBlock}${assetBlock}${memoryBlock}${historyBlock}${specialistBrief}${stateBlock}\n\n` +
+        `USER MESSAGE:\n${cleanMessage}\n\n` +
+        `Return ONLY a compact JSON object (no markdown fence needed):\n` +
+        `{\n` +
+        `  "reply": "Concise, concrete answer (max ~180 words; can include a compact ASCII sketch or stage outline if useful).",\n` +
+        `  "choices": ["2-3 short clickable follow-up directions or decisions if helpful, else []"],\n` +
+        `  "assetQuery": "optional short search query (e.g. 'concrete dam' or 'barrel') if you want Tornus to show real Poly Haven/Wikimedia thumbnails, else null",\n` +
+        `  "assetKind": "texture | model | hdri | image",\n` +
+        `  "readyToBuildPrompt": "If the idea is concrete enough to build now, write a crisp 1-3 sentence build instruction the user can fire with 1 click (including any chosen asset IDs); otherwise null",\n` +
+        `  "memoryNote": "Optional 1-line preference/decision to remember across builds, else null"\n` +
+        `}`;
+
+      // CRITICAL: Fork off `this.messages` WITHOUT mutating `this.messages`!
+      const forkMessages: ChatMessage[] = [...this.messages, { role: "user", content: discussPrompt }];
+
+      const res = await this.client.chatStream(forkMessages, {
+        runName: `tornus_discuss_${this.nextCoCreationTurnId}`,
+        maxTokens: 2_048,
+        reasoningEffort: "low",
+        maxReasoningTokens: 1_200,
+        timeoutMs: 180_000,
+        signal,
+      });
+
+      this.primed = true;
+      this.lastMeasuredPromptTokens = res.usage.promptTokens;
+      this.lastCachePct = res.usage.cachePct;
+      this.lastCacheTouchAt = startedAt + Math.min(res.elapsedMs, res.ttftMs ?? 10_000);
+      this.lastTurnEndedAt = Date.now();
+      this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
+      this.totalUsd += res.usage.estimatedUsd;
+
+      const parsed = parseCoCreationReply(res.content);
+      if (assetHits.length === 0 && parsed.assetQuery && this.assetBridge) {
+        try {
+          assetHits = await this.assetBridge.search(parsed.assetQuery.query, parsed.assetQuery.kind, 6);
+        } catch {
+          assetHits = [];
+        }
+      }
+      if (parsed.memoryNote && !this.coCreationMemory.includes(parsed.memoryNote)) {
+        this.coCreationMemory.push(parsed.memoryNote);
+        if (this.coCreationMemory.length > 8) this.coCreationMemory.shift();
+      }
+
+      const nowIso = new Date().toISOString();
+      const userTurn: CoCreationTurn = {
+        id: this.nextCoCreationTurnId++,
+        role: "user",
+        content: cleanMessage,
+        timestamp: nowIso,
+        rebasedOnTurn,
+      };
+      const assistantTurn: CoCreationTurn = {
+        id: this.nextCoCreationTurnId++,
+        role: "assistant",
+        content: parsed.reply,
+        timestamp: nowIso,
+        choices: parsed.choices,
+        assets: assetHits,
+        readyToBuildPrompt: parsed.readyToBuildPrompt,
+        rebasedOnTurn,
+        cachePct: res.usage.cachePct,
+        elapsedMs: res.elapsedMs,
+        usd: res.usage.estimatedUsd,
+        specialistLabel,
+      };
+      this.coCreationTurns.push(userTurn, assistantTurn);
+      if (this.coCreationTurns.length > 14) {
+        this.coCreationTurns.splice(0, this.coCreationTurns.length - 14);
+      }
+
+      this.logReceipt({
+        kind: "discuss",
+        mode: this.packed.mode,
+        rebasedOnTurn,
+        message: cleanMessage,
+        replyPreview: parsed.reply.slice(0, 220),
+        assetHitsCount: assetHits.length,
+        specialistLabel,
+        usage: res.usage,
+        elapsedMs: res.elapsedMs,
+        timestamp: nowIso,
+      });
+
+      return {
+        turn: assistantTurn,
+        state: this.getCoCreationState(),
+        status: this.getStatus(),
+      };
+    } finally {
+      this.busy = false;
+    }
   }
 }

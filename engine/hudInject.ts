@@ -36,6 +36,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   const shadow = host.attachShadow({ mode: "open" });
 
+  // Universal Shadow-DOM Keyboard & Clipboard Isolation:
+  // Host web apps (Excalidraw, CAD/design tools, 3D editors) attach bubble-phase document/window keydown
+  // listeners whose isInputLike(ev.target) checks fail across Shadow DOM boundaries because ev.target
+  // retargets to host (a <div>). Stopping bubble propagation on shadow and host keeps 100% of typing,
+  // Backspace, Space, paste, and single-letter shortcuts inside Tornus HUD inputs without ever firing host hotkeys.
+  const ISOLATED_EVENTS = ["keydown", "keyup", "keypress", "beforeinput", "input", "paste", "copy", "cut"];
+  for (const evtName of ISOLATED_EVENTS) {
+    shadow.addEventListener(evtName, (ev) => ev.stopPropagation(), false);
+    host.addEventListener(evtName, (ev) => ev.stopPropagation(), false);
+  }
+
   shadow.innerHTML = \`
     <style>
       :host {
@@ -435,6 +446,222 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
       .send-btn:hover:not(:disabled) { filter: brightness(1.12); }
       .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .send-btn.discuss-mode {
+        background: linear-gradient(135deg, #805ad5, #6b46c1);
+      }
+      .mode-btn {
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        color: #e2e8f0;
+        border-radius: 10px;
+        padding: 7px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+      }
+      .mode-btn:hover { background: rgba(255, 255, 255, 0.15); }
+      .mode-btn.discuss {
+        background: rgba(139, 92, 246, 0.28);
+        border-color: rgba(167, 139, 250, 0.65);
+        color: #e9d8fd;
+      }
+      .clear-input-btn {
+        display: none;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        border: none;
+        background: rgba(255, 255, 255, 0.12);
+        color: rgba(226, 232, 240, 0.85);
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+      }
+      .clear-input-btn.show { display: inline-flex; }
+      .clear-input-btn:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
+      .chat-card, .plan-card {
+        position: fixed;
+        bottom: 84px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(680px, calc(100vw - 32px));
+        max-height: 46vh;
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+        background: rgba(11, 15, 23, 0.94);
+        backdrop-filter: blur(22px);
+        border: 1px solid rgba(167, 139, 250, 0.42);
+        border-radius: 16px;
+        padding: 12px 14px;
+        box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+        overflow: hidden;
+      }
+      .plan-card {
+        border-color: rgba(99, 179, 237, 0.5);
+        max-height: 54vh;
+      }
+      .chat-card.open, .plan-card.open { display: flex; }
+      .card-hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+      }
+      .chat-messages {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-y: auto;
+        padding-right: 4px;
+        flex: 1;
+        min-height: 60px;
+      }
+      .chat-msg {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 9px 11px;
+        border-radius: 11px;
+        font-size: 12.5px;
+        line-height: 1.48;
+      }
+      .chat-msg.user {
+        align-self: flex-end;
+        max-width: 86%;
+        background: rgba(66, 153, 225, 0.22);
+        border: 1px solid rgba(99, 179, 237, 0.35);
+        color: #ebf8ff;
+      }
+      .chat-msg.assistant {
+        align-self: flex-start;
+        width: 100%;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #edf2f7;
+      }
+      .chat-text {
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .chat-meta {
+        font-size: 10.5px;
+        color: rgba(160, 174, 192, 0.85);
+      }
+      .chat-choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 2px;
+      }
+      .chat-choice-btn {
+        background: rgba(139, 92, 246, 0.18);
+        border: 1px solid rgba(167, 139, 250, 0.45);
+        color: #e9d8fd;
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 11.5px;
+        cursor: pointer;
+        text-align: left;
+      }
+      .chat-choice-btn:hover { background: rgba(139, 92, 246, 0.35); color: #fff; }
+      .chat-build-btn {
+        align-self: flex-start;
+        background: linear-gradient(135deg, #38a169, #2f855a);
+        border: none;
+        color: #fff;
+        border-radius: 9px;
+        padding: 6px 12px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        margin-top: 2px;
+      }
+      .chat-build-btn:hover { filter: brightness(1.12); }
+      .asset-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .asset-card {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 8px;
+        padding: 5px;
+        cursor: pointer;
+        text-align: left;
+        color: #e2e8f0;
+      }
+      .asset-card:hover { border-color: rgba(99, 179, 237, 0.7); }
+      .asset-card img {
+        width: 100%;
+        height: 62px;
+        object-fit: cover;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .plan-stages-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow-y: auto;
+        padding-right: 4px;
+        flex: 1;
+      }
+      .plan-stage-row {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-radius: 10px;
+        padding: 8px 10px;
+      }
+      .plan-stage-hdr {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .plan-input, .plan-textarea {
+        width: 100%;
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 7px;
+        color: #f7fafc;
+        font-family: inherit;
+        font-size: 12px;
+        padding: 5px 8px;
+        outline: none;
+      }
+      .plan-input:focus, .plan-textarea:focus {
+        border-color: rgba(99, 179, 237, 0.7);
+      }
+      .plan-textarea {
+        resize: vertical;
+        min-height: 44px;
+        line-height: 1.4;
+      }
+      .plan-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.09);
+      }
     </style>
     <style id="hud-theme-override"></style>
 
@@ -448,6 +675,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="tier-btn" class="btn-sm" title="Toggle Malleability Tier: Layer 2A (Content Only) vs Layer 2A+2B (Full Systems) without busting cache">Tier: 2A+2B</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
+      <button id="chat-toggle-btn" class="btn-sm" title="Open or hide the Co-Creation Fork chat drawer">Chat</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
       <button id="hud-collapse-btn" class="btn-sm" title="Minimize or expand Tornus HUD">−</button>
     </div>
@@ -460,6 +688,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
           <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
           <button id="autospec-btn" class="btn-sm" title="When On, concise high-concept requests (like 'recreate GoldenEye Dam' or 'make this feel like Linear') are automatically unpacked into a crisp architectural brief in ~3-5s before Savant codes">Auto-Spec: On</button>
+          <button id="planreview-btn" class="btn-sm" style="border-color:rgba(99,179,237,0.65);" title="When On, Auto-Spec shows its editable staged plan so you can tweak stages or add comments before Brain A builds">Plan Review: On</button>
           <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
           <button id="guardrails-btn" class="btn-sm" title="Auto: Savant protects smooth FPS and Layer-1 watchdog/quotas stay active. Lax: user-opted lab mode prioritizing requested fidelity/scale over frame-rate caps (no cache bust).">Guardrails: Auto</button>
           <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Warm all attached KV Cache Fabric Specialist banks">Prime Fabric</button>
@@ -484,6 +713,42 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <button id="clarify-skip-btn" class="btn-sm">Skip — run as-is</button>
       </div>
       <div id="clarify-opts" class="clarify-opts"></div>
+    </div>
+
+    <div id="plan-card" class="plan-card interactive">
+      <div class="card-hdr">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong id="plan-card-title" style="font-size:13px;color:#bee3f8;">Stage Plan Review</strong>
+          <span id="plan-card-meta" class="pill" style="font-size:10.5px;"></span>
+        </div>
+        <button id="plan-close-btn" class="btn-sm" title="Cancel and return prompt to input">Cancel</button>
+      </div>
+      <div id="plan-stages-list" class="plan-stages-list"></div>
+      <input id="plan-notes-input" class="plan-input" type="text" placeholder="Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..." />
+      <div class="plan-actions">
+        <button id="plan-discuss-btn" class="btn-sm" style="border-color:rgba(167,139,250,0.55);color:#e9d8fd;">Discuss Plan First</button>
+        <div style="display:flex;gap:6px;">
+          <button id="plan-approve-btn" class="send-btn" style="padding:7px 14px;font-size:12px;">Approve &amp; Build</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="chat-card" class="chat-card interactive">
+      <div class="card-hdr">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:#e9d8fd;">Co-Creation Fork</strong>
+          <span id="chat-rebase-pill" class="pill" style="font-size:10.5px;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.35);">Rebased on live code</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="chat-clear-btn" class="btn-sm" title="Start a fresh Co-Creation dialogue (never touches committed code)">Clear</button>
+          <button id="chat-close-btn" class="btn-sm" title="Hide Co-Creation chat">×</button>
+        </div>
+      </div>
+      <div id="chat-messages" class="chat-messages">
+        <div style="font-size:12px;color:rgba(226,232,240,0.65);line-height:1.45;">
+          Ask about the live codebase, explore Poly Haven textures/models or Wikimedia images, estimate build effort, or refine an idea before building. Conversations fork off the warm codebase prefix without polluting the build tape.
+        </div>
+      </div>
     </div>
 
     <div id="progress-card" class="progress-card interactive">
@@ -512,7 +777,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     <div id="dock" class="dock interactive">
       <div id="chips" class="chips"></div>
       <div class="input-row">
-        <button id="mic-btn" class="mic-btn" title="Hold or click to speak live mutation (Web Speech API)">
+        <button id="mic-btn" class="mic-btn" title="Click to dictate; click again to stop and edit before sending (Esc to cancel)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -520,7 +785,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             <line x1="8" y1="23" x2="16" y2="23"></line>
           </svg>
         </button>
+        <button id="mode-btn" class="mode-btn" title="Switch between Shape (live build) and Discuss (codebase-grounded Co-Creation Fork & asset browser)">Shape</button>
         <input id="prompt-input" class="prompt-input" type="text" placeholder="Speak or type a live change to this running software..." />
+        <button id="clear-input-btn" class="clear-input-btn" title="Clear input text">×</button>
         <button id="send-btn" class="send-btn">Shape</button>
       </div>
     </div>
@@ -539,11 +806,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const tierBtn = $("tier-btn");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
+  const chatToggleBtn = $("chat-toggle-btn");
   const drawerBtn = $("drawer-btn");
   const hudCollapseBtn = $("hud-collapse-btn");
   const hudRestoreBtn = $("hud-pill-restore");
   const keepWarmBtn = $("keepwarm-btn");
   const autoSpecBtn = $("autospec-btn");
+  const planReviewBtn = $("planreview-btn");
   const clarifyToggleBtn = $("clarify-toggle-btn");
   const guardrailsBtn = $("guardrails-btn");
   const primeFabricBtn = $("prime-fabric-btn");
@@ -552,6 +821,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const clarifyQuestion = $("clarify-question");
   const clarifyOpts = $("clarify-opts");
   const clarifySkipBtn = $("clarify-skip-btn");
+  const planCard = $("plan-card");
+  const planCardTitle = $("plan-card-title");
+  const planCardMeta = $("plan-card-meta");
+  const planStagesList = $("plan-stages-list");
+  const planNotesInput = $("plan-notes-input");
+  const planCloseBtn = $("plan-close-btn");
+  const planDiscussBtn = $("plan-discuss-btn");
+  const planApproveBtn = $("plan-approve-btn");
+  const chatCard = $("chat-card");
+  const chatRebasePill = $("chat-rebase-pill");
+  const chatClearBtn = $("chat-clear-btn");
+  const chatCloseBtn = $("chat-close-btn");
+  const chatMessagesEl = $("chat-messages");
   const drawer = $("drawer");
   const layersContent = $("layers-content");
   const historyContent = $("history-content");
@@ -567,7 +849,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const thoughtStream = $("thought-stream");
   const chipsEl = $("chips");
   const micBtn = $("mic-btn");
+  const modeBtn = $("mode-btn");
   const promptInput = $("prompt-input");
+  const clearInputBtn = $("clear-input-btn");
   const sendBtn = $("send-btn");
   const errToast = $("err-toast");
   const errText = $("err-text");
@@ -583,8 +867,30 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let activeAbortController = null;
   let currentTier = "systems";
   let smartClarifyEnabled = false;
+  let planReviewEnabled = true;
+  let hudMode = "shape"; // "shape" | "discuss"
   let pendingRawInstruction = "";
+  let pendingReviewPlan = null; // { instruction, title, stages }
   let lastStatusSnapshot = null;
+
+  function syncClearBtn() {
+    clearInputBtn.classList.toggle("show", Boolean(promptInput.value && promptInput.value.length > 0));
+  }
+  function setHudMode(nextMode) {
+    hudMode = nextMode === "discuss" ? "discuss" : "shape";
+    const isDiscuss = hudMode === "discuss";
+    modeBtn.textContent = isDiscuss ? "Discuss" : "Shape";
+    modeBtn.classList.toggle("discuss", isDiscuss);
+    sendBtn.textContent = isDiscuss ? "Ask" : "Shape";
+    sendBtn.classList.toggle("discuss-mode", isDiscuss);
+    promptInput.placeholder = isDiscuss
+      ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
+      : "Speak or type a live change to this running software...";
+    if (isDiscuss) {
+      planCard.classList.remove("open");
+      chatCard.classList.add("open");
+    }
+  }
 
   function fmtDurShort(ms) {
     const s = Math.max(1, Math.round(ms / 1000));
@@ -1268,23 +1574,366 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     }
 
-    if (!isAutoHeal) promptInput.value = "";
+    if (!isAutoHeal && !opts?.skipPlanReview && !opts?.approvedPlan && planReviewEnabled && lastStatusSnapshot?.autoSpec !== false) {
+      try {
+        sendBtn.disabled = true;
+        sendBtn.textContent = "Planning...";
+        const pr = await fetch("/api/tornus/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ instruction: clean }),
+        });
+        if (pr.ok) {
+          const data = await pr.json();
+          if (data.status) renderStatus(data.status);
+          const plan = data.plan;
+          if (plan && plan.shouldReview && Array.isArray(plan.stages) && plan.stages.length > 0) {
+            pendingReviewPlan = {
+              instruction: clean,
+              title: plan.title || "Implementation Plan",
+              stages: plan.stages.map((s) => ({ title: s.title || "", goal: s.goal || "", brief: s.brief || "" })),
+            };
+            renderPlanReviewCard();
+            planCard.classList.add("open");
+            chatCard.classList.remove("open");
+            sendBtn.disabled = false;
+            sendBtn.textContent = hudMode === "discuss" ? "Ask" : "Shape";
+            return;
+          }
+        }
+      } catch {
+        // Proceed straight to mutation if plan preview fails
+      } finally {
+        sendBtn.disabled = false;
+        sendBtn.textContent = hudMode === "discuss" ? "Ask" : "Shape";
+      }
+    }
+
+    if (!isAutoHeal) {
+      promptInput.value = "";
+      syncClearBtn();
+    }
+    planCard.classList.remove("open");
     const liveState = collectLiveSnapshot();
     await streamSsePost(
       "/api/tornus/mutate",
-      { instruction: clean, liveState, isAutoHeal },
+      {
+        instruction: clean,
+        liveState,
+        isAutoHeal,
+        approvedPlan: opts?.approvedPlan || null,
+      },
       isAutoHeal
         ? "Runtime error detected after hot-reload — auto-healing via warm cache..."
         : "Shaping live software via SubQ Savant..."
     );
   }
 
-  sendBtn.addEventListener("click", () => void submitInstruction(promptInput.value));
+  function renderPlanReviewCard() {
+    if (!pendingReviewPlan) return;
+    planCardTitle.textContent = pendingReviewPlan.title || "Stage Plan Review";
+    planCardMeta.textContent = pendingReviewPlan.stages.length + " stage(s) · edit before building";
+    planApproveBtn.textContent = "Approve & Build (" + pendingReviewPlan.stages.length + ")";
+    planStagesList.innerHTML = "";
+    pendingReviewPlan.stages.forEach((st, idx) => {
+      const row = document.createElement("div");
+      row.className = "plan-stage-row";
+      const hdr = document.createElement("div");
+      hdr.className = "plan-stage-hdr";
+      const badge = document.createElement("span");
+      badge.className = "pill";
+      badge.textContent = "Stage " + (idx + 1);
+      const titleInp = document.createElement("input");
+      titleInp.className = "plan-input";
+      titleInp.value = st.title || "";
+      titleInp.placeholder = "Stage title";
+      titleInp.addEventListener("input", () => {
+        st.title = titleInp.value;
+      });
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn-sm";
+      delBtn.textContent = "×";
+      delBtn.title = "Remove this stage";
+      delBtn.disabled = pendingReviewPlan.stages.length <= 1;
+      delBtn.addEventListener("click", () => {
+        if (!pendingReviewPlan || pendingReviewPlan.stages.length <= 1) return;
+        pendingReviewPlan.stages.splice(idx, 1);
+        renderPlanReviewCard();
+      });
+      hdr.appendChild(badge);
+      hdr.appendChild(titleInp);
+      hdr.appendChild(delBtn);
+
+      const briefArea = document.createElement("textarea");
+      briefArea.className = "plan-textarea";
+      briefArea.value = st.brief || st.goal || "";
+      briefArea.placeholder = "Stage details / instructions...";
+      briefArea.addEventListener("input", () => {
+        st.brief = briefArea.value;
+        st.goal = briefArea.value.slice(0, 140);
+      });
+      row.appendChild(hdr);
+      row.appendChild(briefArea);
+      planStagesList.appendChild(row);
+    });
+  }
+
+  function renderCoCreationMessages(state) {
+    if (!state) return;
+    chatRebasePill.textContent = "Rebased on build #" + (state.rebasedOnTurn || 0);
+    if (!Array.isArray(state.turns) || state.turns.length === 0) {
+      chatMessagesEl.innerHTML =
+        '<div style="font-size:12px;color:rgba(226,232,240,0.65);line-height:1.45;">Ask about the live codebase, explore Poly Haven textures/models or Wikimedia images, estimate build effort, or refine an idea before building. Conversations fork off the warm codebase prefix without polluting the build tape.</div>';
+      return;
+    }
+    chatMessagesEl.innerHTML = "";
+    for (const turn of state.turns) {
+      const box = document.createElement("div");
+      box.className = "chat-msg " + (turn.role === "user" ? "user" : "assistant");
+      const txt = document.createElement("div");
+      txt.className = "chat-text";
+      txt.textContent = turn.content || "";
+      box.appendChild(txt);
+
+      if (turn.role === "assistant") {
+        if (Array.isArray(turn.assets) && turn.assets.length > 0) {
+          const grid = document.createElement("div");
+          grid.className = "asset-grid";
+          for (const asset of turn.assets) {
+            const card = document.createElement("button");
+            card.type = "button";
+            card.className = "asset-card";
+            card.title = "Click to reference " + asset.provider + "/" + asset.kind + ":" + asset.id;
+            const thumb = asset.thumbnailUrl
+              ? '<img src="' + escapeHtml(asset.thumbnailUrl) + '" alt="' + escapeHtml(asset.name || asset.id) + '" loading="lazy" />'
+              : "";
+            card.innerHTML =
+              thumb +
+              '<div style="font-weight:600;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+              escapeHtml(asset.name || asset.id) +
+              '</div><div style="font-size:10px;color:rgba(160,174,192,0.85);">' +
+              escapeHtml(asset.provider + " · " + asset.kind) +
+              "</div>";
+            card.addEventListener("click", () => {
+              const refText = "Use " + asset.provider + " " + asset.kind + ' "' + asset.id + '" (' + (asset.name || asset.id) + ")";
+              promptInput.value = promptInput.value.trim() ? promptInput.value.trim() + " — " + refText : refText;
+              syncClearBtn();
+              promptInput.focus();
+            });
+            grid.appendChild(card);
+          }
+          box.appendChild(grid);
+        }
+
+        if (Array.isArray(turn.choices) && turn.choices.length > 0) {
+          const choicesWrap = document.createElement("div");
+          choicesWrap.className = "chat-choices";
+          for (const ch of turn.choices) {
+            const cbtn = document.createElement("button");
+            cbtn.type = "button";
+            cbtn.className = "chat-choice-btn";
+            cbtn.textContent = ch;
+            cbtn.addEventListener("click", () => void submitDiscussion(ch));
+            choicesWrap.appendChild(cbtn);
+          }
+          box.appendChild(choicesWrap);
+        }
+
+        if (turn.readyToBuildPrompt) {
+          const buildBtn = document.createElement("button");
+          buildBtn.type = "button";
+          buildBtn.className = "chat-build-btn";
+          buildBtn.textContent = "Build This →";
+          buildBtn.title = turn.readyToBuildPrompt;
+          buildBtn.addEventListener("click", () => {
+            setHudMode("shape");
+            chatCard.classList.remove("open");
+            void submitInstruction(turn.readyToBuildPrompt);
+          });
+          box.appendChild(buildBtn);
+        }
+
+        const metaParts = [];
+        if (typeof turn.cachePct === "number") metaParts.push(turn.cachePct.toFixed(1) + "% cached");
+        if (typeof turn.elapsedMs === "number") metaParts.push((turn.elapsedMs / 1000).toFixed(1) + "s");
+        if (typeof turn.usd === "number") metaParts.push("$" + turn.usd.toFixed(4));
+        if (turn.specialistLabel) metaParts.push("Specialist: " + turn.specialistLabel);
+        if (metaParts.length > 0) {
+          const meta = document.createElement("div");
+          meta.className = "chat-meta";
+          meta.textContent = metaParts.join(" · ");
+          box.appendChild(meta);
+        }
+      }
+      chatMessagesEl.appendChild(box);
+    }
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  async function submitDiscussion(text) {
+    const clean = (text || "").trim();
+    if (!clean || busy) return;
+    setHudMode("discuss");
+    chatCard.classList.add("open");
+    promptInput.value = "";
+    syncClearBtn();
+
+    // Optimistic user bubble + live thinking indicator
+    const pendingUser = document.createElement("div");
+    pendingUser.className = "chat-msg user";
+    pendingUser.innerHTML = '<div class="chat-text">' + escapeHtml(clean) + "</div>";
+    const thinkingEl = document.createElement("div");
+    thinkingEl.className = "chat-msg assistant";
+    const t0 = Date.now();
+    const ctxTok = lastStatusSnapshot ? ((lastStatusSnapshot.lastMeasuredPromptTokens || lastStatusSnapshot.estContextTokens || 0) / 1e6).toFixed(2) + "M" : "live";
+    thinkingEl.innerHTML = '<div class="chat-meta">Thinking over ' + ctxTok + ' codebase fork (0s)...</div>';
+    chatMessagesEl.appendChild(pendingUser);
+    chatMessagesEl.appendChild(thinkingEl);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+
+    busy = true;
+    sendBtn.disabled = true;
+    const tick = window.setInterval(() => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      thinkingEl.innerHTML = '<div class="chat-meta">Thinking over ' + ctxTok + " codebase fork (" + sec + "s)...</div>";
+    }, 1000);
+
+    try {
+      const r = await fetch("/api/tornus/discuss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: clean, liveState: collectLiveSnapshot() }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        thinkingEl.innerHTML = '<div class="chat-text" style="color:#feb2b2;">' + escapeHtml(data.error || "Discussion error") + "</div>";
+      } else {
+        if (data.status) renderStatus(data.status);
+        if (data.state) renderCoCreationMessages(data.state);
+      }
+    } catch (err) {
+      thinkingEl.innerHTML = '<div class="chat-text" style="color:#feb2b2;">' + escapeHtml(String(err)) + "</div>";
+    } finally {
+      window.clearInterval(tick);
+      busy = false;
+      sendBtn.disabled = false;
+      promptInput.focus();
+    }
+  }
+
+  function handlePrimarySubmit() {
+    if (listening && recognition) {
+      listening = false;
+      micBtn.classList.remove("listening");
+      recognition.stop();
+    }
+    const val = promptInput.value;
+    if (hudMode === "discuss") {
+      void submitDiscussion(val);
+    } else {
+      void submitInstruction(val);
+    }
+  }
+
+  sendBtn.addEventListener("click", handlePrimarySubmit);
+  modeBtn.addEventListener("click", () => setHudMode(hudMode === "discuss" ? "shape" : "discuss"));
+  clearInputBtn.addEventListener("click", () => {
+    promptInput.value = "";
+    speechBaseText = "";
+    speechFinalText = "";
+    syncClearBtn();
+    promptInput.focus();
+  });
+  promptInput.addEventListener("input", syncClearBtn);
   promptInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void submitInstruction(promptInput.value);
+      handlePrimarySubmit();
+    } else if (e.key === "Escape") {
+      if (listening && recognition) {
+        listening = false;
+        micBtn.classList.remove("listening");
+        recognition.stop();
+        promptInput.placeholder = hudMode === "discuss"
+          ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
+          : "Speak or type a live change to this running software...";
+      } else {
+        planCard.classList.remove("open");
+        chatCard.classList.remove("open");
+      }
     }
+  });
+
+  chatToggleBtn.addEventListener("click", async () => {
+    const opening = !chatCard.classList.contains("open");
+    chatCard.classList.toggle("open", opening);
+    if (opening) {
+      planCard.classList.remove("open");
+      setHudMode("discuss");
+      try {
+        const r = await fetch("/api/tornus/discuss");
+        if (r.ok) {
+          const d = await r.json();
+          if (d.state) renderCoCreationMessages(d.state);
+        }
+      } catch {}
+      promptInput.focus();
+    }
+  });
+  chatCloseBtn.addEventListener("click", () => chatCard.classList.remove("open"));
+  chatClearBtn.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/tornus/discuss/clear", { method: "POST" });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.state) renderCoCreationMessages(d.state);
+      }
+    } catch {}
+  });
+
+  planReviewBtn.addEventListener("click", () => {
+    planReviewEnabled = !planReviewEnabled;
+    planReviewBtn.textContent = planReviewEnabled ? "Plan Review: On" : "Plan Review: Off";
+    planReviewBtn.style.borderColor = planReviewEnabled ? "rgba(99, 179, 237, 0.65)" : "";
+  });
+  planCloseBtn.addEventListener("click", () => {
+    planCard.classList.remove("open");
+    if (pendingReviewPlan && !promptInput.value.trim()) {
+      promptInput.value = pendingReviewPlan.instruction;
+      syncClearBtn();
+      promptInput.focus();
+    }
+    pendingReviewPlan = null;
+  });
+  planApproveBtn.addEventListener("click", () => {
+    if (!pendingReviewPlan) return;
+    const plan = pendingReviewPlan;
+    const extraNote = planNotesInput.value.trim();
+    planNotesInput.value = "";
+    pendingReviewPlan = null;
+    planCard.classList.remove("open");
+    const finalInstruction = extraNote ? plan.instruction + " (User review note: " + extraNote + ")" : plan.instruction;
+    void submitInstruction(finalInstruction, {
+      skipClarify: true,
+      skipPlanReview: true,
+      approvedPlan: { title: plan.title, stages: plan.stages },
+    });
+  });
+  planDiscussBtn.addEventListener("click", () => {
+    if (!pendingReviewPlan) return;
+    const plan = pendingReviewPlan;
+    const extraNote = planNotesInput.value.trim();
+    planNotesInput.value = "";
+    pendingReviewPlan = null;
+    planCard.classList.remove("open");
+    const outline = plan.stages.map((s, i) => "Stage " + (i + 1) + " (" + s.title + "): " + (s.brief || s.goal)).join("\\n");
+    const q =
+      'Let\\'s review this planned build for "' +
+      plan.instruction +
+      '" before coding:\\n' +
+      outline +
+      (extraNote ? "\\nMy note: " + extraNote : "\\nWhat trade-offs, missing details, or better alternatives should we consider?");
+    void submitDiscussion(q);
   });
 
   primeBtn.addEventListener("click", () => {
@@ -1411,7 +2060,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   function setHudMinimized(minimized) {
     telemetryBar.style.display = minimized ? "none" : "";
     dockEl.style.display = minimized ? "none" : "";
-    if (minimized) drawer.classList.remove("open");
+    if (minimized) {
+      drawer.classList.remove("open");
+      chatCard.classList.remove("open");
+      planCard.classList.remove("open");
+    }
     hudRestoreBtn.style.display = minimized ? "" : "none";
   }
   hudCollapseBtn.addEventListener("click", () => setHudMinimized(true));
@@ -1504,20 +2157,28 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
       const combined = [speechBaseText, speechFinalText, interim.trim()].filter(Boolean).join(" ").trim();
       promptInput.value = combined;
+      syncClearBtn();
     };
     recognition.onend = () => {
       const wasListening = listening;
       listening = false;
       micBtn.classList.remove("listening");
-      promptInput.placeholder = "Speak or type a live change to this running software...";
-      if (wasListening && promptInput.value.trim()) {
+      promptInput.placeholder = hudMode === "discuss"
+        ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
+        : "Speak or type a live change to this running software...";
+      if (wasListening) {
         promptInput.focus();
+        try {
+          promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+        } catch {}
       }
     };
     recognition.onerror = () => {
       listening = false;
       micBtn.classList.remove("listening");
-      promptInput.placeholder = "Speak or type a live change to this running software...";
+      promptInput.placeholder = hudMode === "discuss"
+        ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
+        : "Speak or type a live change to this running software...";
     };
   }
 
@@ -1528,19 +2189,24 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       return;
     }
     if (listening) {
+      // Stop recording ONLY — NEVER auto-submit! Let the user review, edit, or clear their spoken text before hitting Enter/Shape/Ask.
       listening = false;
       micBtn.classList.remove("listening");
       recognition.stop();
-      promptInput.placeholder = "Speak or type a live change to this running software...";
-      if (promptInput.value.trim()) {
-        void submitInstruction(promptInput.value.trim());
-      }
+      promptInput.placeholder = hudMode === "discuss"
+        ? "Review/edit your question, then press Enter or click Ask..."
+        : "Review/edit your prompt, then press Enter or click Shape...";
+      syncClearBtn();
+      promptInput.focus();
+      try {
+        promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+      } catch {}
     } else {
       speechBaseText = promptInput.value.trim();
       speechFinalText = "";
       listening = true;
       micBtn.classList.add("listening");
-      promptInput.placeholder = "Listening... speak freely, click mic again (or press Enter) to send";
+      promptInput.placeholder = "Listening... click mic again to pause & edit (or Enter to send)";
       recognition.start();
     }
   });

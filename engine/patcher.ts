@@ -95,6 +95,22 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
     }
   }
 
+  // 1b. Explicit <<<NOOP>>> or clean SUMMARY:/SPOKEN: with zero attempted CREATE/REPLACE/DELETE blocks
+  // lets Savant honor "never mind / don't do anything" or answer pure questions without fabricating dummy edits.
+  {
+    const summaryMatch = trimmed.match(/^SUMMARY:\s*(.+)$/m);
+    const spokenMatch = trimmed.match(/^SPOKEN:\s*(.+)$/m);
+    const hasNoopMarker = /<<<NOOP>>>/i.test(trimmed);
+    const attemptedEditBlock = /<<<(?:CREATE|REPLACE|DELETE)\s+/i.test(trimmed);
+    if ((hasNoopMarker || (summaryMatch && spokenMatch)) && !attemptedEditBlock) {
+      return {
+        summary: summaryMatch?.[1]?.trim() || "No file changes requested.",
+        spokenReply: spokenMatch?.[1]?.trim() || summaryMatch?.[1]?.trim() || "No changes made.",
+        operations: [],
+      };
+    }
+  }
+
   // 2. JSON fallback (bare JSON, fenced JSON, or balanced JSON object)
   const candidates: string[] = [];
   if (trimmed) candidates.push(trimmed);

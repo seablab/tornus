@@ -103,14 +103,14 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         ? [{ id: "bank_1", label: "Specialist Corpus", paths: options.specialistPaths }]
         : [];
   const cacheFabric = bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs) : null;
-  const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric, hudTheme });
+  const assets = new AssetBridge(packed.rootDir);
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric, hudTheme, assetBridge: assets });
   if (options.initialTier) {
     session.setTier(options.initialTier);
   }
   const dialogueClient = new SavantClient(cfg);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
-  const assets = new AssetBridge(packed.rootDir);
 
   const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt
@@ -332,6 +332,51 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
+        // Preview Auto-Spec stages for interactive review/editing before running Brain A
+        if (pathname === "/api/tornus/plan" && req.method === "POST") {
+          const ac = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
+          try {
+            const body = await readJsonBody(req);
+            const plan = await session.planStages(String(body.instruction ?? ""), ac.signal);
+            sendJson(res, 200, { plan, status: session.getStatus() });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Rebased Companion Fork — codebase-grounded Co-Creation dialogue + live Asset Bridge search (never pollutes Execution Tail!)
+        if (pathname === "/api/tornus/discuss" && req.method === "GET") {
+          sendJson(res, 200, { state: session.getCoCreationState(), status: session.getStatus() });
+          return;
+        }
+        if (pathname === "/api/tornus/discuss" && req.method === "POST") {
+          const ac = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
+          try {
+            const body = await readJsonBody(req);
+            const out = await session.discuss(
+              String(body.message ?? ""),
+              body.liveState && typeof body.liveState === "object" ? body.liveState : undefined,
+              ac.signal
+            );
+            sendJson(res, 200, out);
+          } catch (err) {
+            console.error("[Tornus discuss error]", err instanceof Error ? err.message : String(err));
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/discuss/clear" && req.method === "POST") {
+          sendJson(res, 200, { state: session.clearCoCreation(), status: session.getStatus() });
+          return;
+        }
+
         // Stream live voice/text mutation over frozen Turn-1 + Append-Only Delta Tape
         if (pathname === "/api/tornus/mutate" && req.method === "POST") {
           const emit = beginSse(res);
@@ -346,7 +391,13 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               body.liveState,
               (evt) => emit(evt),
               ac.signal,
-              { isAutoHeal: Boolean(body.isAutoHeal) }
+              {
+                isAutoHeal: Boolean(body.isAutoHeal),
+                approvedPlan:
+                  body.approvedPlan && Array.isArray(body.approvedPlan.stages)
+                    ? body.approvedPlan
+                    : null,
+              }
             );
           } catch (err) {
             console.error("[Tornus mutate error]", err instanceof Error ? err.message : String(err));
