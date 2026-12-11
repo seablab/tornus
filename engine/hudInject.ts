@@ -744,7 +744,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           <strong style="font-size:13px;color:#e9d8fd;">Co-Creation Fork</strong>
           <span id="chat-rebase-pill" class="pill" style="font-size:10.5px;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.35);">Rebased on live code</span>
         </div>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="chat-build-from-chat-btn" class="chat-build-btn" style="display:none;margin-top:0;padding:4px 10px;font-size:11px;" title="Hand what we just discussed in this Co-Creation Fork straight to Build / Stage Plan Review">Build from chat →</button>
           <button id="chat-clear-btn" class="btn-sm" title="Start a fresh Co-Creation dialogue (never touches committed code)">Clear</button>
           <button id="chat-close-btn" class="btn-sm" title="Hide Co-Creation chat">×</button>
         </div>
@@ -836,6 +837,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const planApproveBtn = $("plan-approve-btn");
   const chatCard = $("chat-card");
   const chatRebasePill = $("chat-rebase-pill");
+  const chatBuildFromChatBtn = $("chat-build-from-chat-btn");
   const chatClearBtn = $("chat-clear-btn");
   const chatCloseBtn = $("chat-close-btn");
   const chatMessagesEl = $("chat-messages");
@@ -876,6 +878,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let hudMode = "shape"; // "shape" | "discuss"
   let pendingRawInstruction = "";
   let pendingReviewPlan = null; // { instruction, title, stages }
+  let lastCoCreationState = null;
   let lastStatusSnapshot = null;
 
   function syncClearBtn() {
@@ -1689,8 +1692,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   function renderCoCreationMessages(state) {
     if (!state) return;
+    lastCoCreationState = state;
     chatRebasePill.textContent = "Rebased on build #" + (state.rebasedOnTurn || 0);
-    if (!Array.isArray(state.turns) || state.turns.length === 0) {
+    const hasTurns = Array.isArray(state.turns) && state.turns.length > 0;
+    chatBuildFromChatBtn.style.display = hasTurns ? "" : "none";
+    if (!hasTurns) {
       chatMessagesEl.innerHTML =
         '<div style="font-size:12px;color:rgba(226,232,240,0.65);line-height:1.45;">Ask about the live codebase, explore Poly Haven textures/models or Wikimedia images, estimate build effort, or refine an idea before building. Conversations fork off the warm codebase prefix without polluting the build tape.</div>';
       return;
@@ -1890,6 +1896,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   });
   chatCloseBtn.addEventListener("click", () => chatCard.classList.remove("open"));
+  chatBuildFromChatBtn.addEventListener("click", () => {
+    if (busy) return;
+    const turns = (lastCoCreationState && Array.isArray(lastCoCreationState.turns)) ? lastCoCreationState.turns : [];
+    const lastWithReady = [...turns].reverse().find((t) => t.role === "assistant" && t.readyToBuildPrompt);
+    const typedExtra = promptInput.value.trim();
+    const basePrompt = lastWithReady
+      ? lastWithReady.readyToBuildPrompt
+      : "Build the feature we just designed in our Co-Creation conversation, following all agreed details.";
+    const combined = typedExtra ? basePrompt + " (" + typedExtra + ")" : basePrompt;
+    if (typedExtra) {
+      promptInput.value = "";
+      syncClearBtn();
+    }
+    setHudMode("shape");
+    chatCard.classList.remove("open");
+    void submitInstruction(combined);
+  });
   chatClearBtn.addEventListener("click", async () => {
     try {
       const r = await fetch("/api/tornus/discuss/clear", { method: "POST" });
@@ -1922,10 +1945,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     pendingReviewPlan = null;
     planCard.classList.remove("open");
     const finalInstruction = extraNote ? plan.instruction + " (User review note: " + extraNote + ")" : plan.instruction;
+    const finalStages = extraNote
+      ? plan.stages.map((s) => ({
+          title: s.title,
+          goal: s.goal,
+          brief: (s.brief || s.goal || "") + "\\nUSER OVERRIDE (takes precedence over stage defaults above): " + extraNote,
+        }))
+      : plan.stages;
     void submitInstruction(finalInstruction, {
       skipClarify: true,
       skipPlanReview: true,
-      approvedPlan: { title: plan.title, stages: plan.stages },
+      approvedPlan: { title: plan.title, stages: finalStages },
     });
   });
   planDiscussBtn.addEventListener("click", () => {

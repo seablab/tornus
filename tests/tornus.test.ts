@@ -22,7 +22,7 @@ import { parseClarificationJson } from "../engine/intentClarifier";
 import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpander";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
-import { applyMutationPlan, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import { applyMutationPlan, formatLineContext, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
 import { startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { parseCoCreationReply, TornusSession } from "../engine/session";
@@ -1311,4 +1311,89 @@ test("First-class NOOP parser, Co-Creation Fork parser, Shadow-DOM keyboard isol
   assert.equal(sess.getCoCreationState().rebasedOnTurn, 0);
   assert.deepEqual(sess.clearCoCreation().turns, []);
   assert.equal(sess.getStatus().prefixHash, hashBefore);
+});
+
+test("Self-repair line context snippets, permanent Build-from-chat handoff, Stage Plan USER OVERRIDE, and Co-Creation carry-over", async () => {
+  // 1. formatLineContext pinpoints exact line with >>> marker and surrounding lines
+  const sampleSrc = [
+    "export function computeImpact(mass: number, vel: number) {",
+    "  const ke = 0.5 * mass * vel * vel;",
+    "  const pen = Math.sqrt(ke);",
+    "  return pen);",
+    "}",
+  ].join("\n");
+  const ctxSnippet = formatLineContext(sampleSrc, 4, 2);
+  assert.match(ctxSnippet, /Context around line 4:/);
+  assert.match(ctxSnippet, />>>\s+4 \|   return pen\);/);
+  assert.match(ctxSnippet, /\s+2 \|   const ke = 0\.5/);
+  assert.equal(formatLineContext(sampleSrc, 0, 2), "", "Invalid line number returns empty string");
+
+  // Live pre-commit validation failure on stray ')' must surface numbered line context for surgical self-repair
+  const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-line-ctx-"));
+  try {
+    fs.mkdirSync(path.join(tmpApp, "src"), { recursive: true });
+    await assert.rejects(
+      () =>
+        applyMutationPlan(tmpApp, "src/", {
+          summary: "Broken syntax test",
+          spokenReply: "Broken.",
+          operations: [
+            {
+              op: "create",
+              path: "src/projectiles.ts",
+              content: sampleSrc,
+            },
+          ],
+        }),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /Syntax\/compile error in src\/projectiles\.ts/);
+        assert.match(msg, /Context around line 4:/);
+        assert.match(msg, />>>\s+4 \|   return pen\);/);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+
+  // 2. HUD exposes permanent Build-from-chat button + USER OVERRIDE propagation into every stage brief
+  for (const mode of ["world", "wrap"] as const) {
+    const js = buildHudScript(mode);
+    assert.doesNotThrow(() => new Function(js), `HUD script (${mode}) must compile cleanly with escaped newline`);
+    assert.match(js, /chat-build-from-chat-btn/, "HUD must expose permanent Build-from-chat header button");
+    assert.match(js, /Build from chat →/, "HUD must label permanent Build-from-chat button clearly");
+    assert.match(js, /USER OVERRIDE \(takes precedence over stage defaults above\):/, "Plan Review extraNote must inject USER OVERRIDE into every stage brief");
+  }
+
+  // 3. TornusSession automatically carries Co-Creation memory + recent turns into Build/Plan handoff
+  const cfg = loadTornusConfig(repoRoot);
+  const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));
+  const sess = new TornusSession(cfg, packed);
+  const priv = sess as unknown as {
+    coCreationMemory: string[];
+    coCreationTurns: Array<{ role: "user" | "assistant"; content: string; readyToBuildPrompt?: string }>;
+    buildCoCreationHandoffBlock: () => string;
+    augmentInstructionWithCoCreation: (instruction: string) => string;
+  };
+  assert.equal(priv.buildCoCreationHandoffBlock(), "");
+  assert.equal(priv.augmentInstructionWithCoCreation("Add a button"), "Add a button");
+
+  priv.coCreationMemory.push("Use realistic ballistic profiles (9mm, 5.56mm, .308)");
+  priv.coCreationTurns.push(
+    { role: "user", content: "Can we make drawn shapes act as armor plates?" },
+    {
+      role: "assistant",
+      content: "Yes, each shape gets material thickness and kinetic energy shatter rules.",
+      readyToBuildPrompt: "Add BallisticsLab with realistic calibers and shattering plates",
+    }
+  );
+  const block = priv.buildCoCreationHandoffBlock();
+  assert.match(block, /CO-CREATION CONTEXT/);
+  assert.match(block, /realistic ballistic profiles/);
+  assert.match(block, /armor plates/);
+
+  const augmented = priv.augmentInstructionWithCoCreation("build what we discussed");
+  assert.match(augmented, /\[Co-Creation context:/);
+  assert.match(augmented, /Add BallisticsLab with realistic calibers/);
 });

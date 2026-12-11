@@ -973,7 +973,7 @@ export class TornusSession {
           estimatedMaxMs: est.maxMs,
         });
         const exp = await this.intentExpander.expand({
-          instruction: cleanInstruction,
+          instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
@@ -1161,7 +1161,8 @@ export class TornusSession {
           this.packed.mode === "world"
             ? "use scope.onUpdate() inside mount() for per-frame logic"
             : "wire new files cleanly into the wrapped app's live UI/state";
-        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
+        const coCreationBlock = this.buildCoCreationHandoffBlock();
+        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${qIdx === 0 ? coCreationBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
 
         try {
           this.messages.push({ role: "user", content: userPrompt });
@@ -1722,7 +1723,7 @@ export class TornusSession {
     }
 
     const exp = await this.intentExpander.expand({
-      instruction: cleanInstruction,
+      instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
@@ -1751,6 +1752,46 @@ export class TornusSession {
       memoryNotes: [...this.coCreationMemory],
       turns: [...this.coCreationTurns],
     };
+  }
+
+  /**
+   * Compact, high-signal digest of the Rebased Companion Fork's design memory and most recent turns
+   * so switching from Chat -> Build and saying "build what we discussed" carries every agreed detail cleanly
+   * without dumping noisy raw chat history into Brain A.
+   */
+  private buildCoCreationHandoffBlock(): string {
+    if (this.coCreationMemory.length === 0 && this.coCreationTurns.length === 0) return "";
+    const parts: string[] = [];
+    if (this.coCreationMemory.length > 0) {
+      parts.push("Design memory:\n" + this.coCreationMemory.map((n) => `- ${n}`).join("\n"));
+    }
+    const recent = this.coCreationTurns.slice(-4);
+    if (recent.length > 0) {
+      parts.push(
+        "Recent Co-Creation exchange:\n" +
+          recent
+            .map((t) => `${t.role === "user" ? "User" : "Tornus"}: ${t.content.slice(0, 320)}`)
+            .join("\n")
+      );
+    }
+    return `\n\nCO-CREATION CONTEXT (from the user's Rebased Companion Fork — honor agreed decisions and any referenced asset IDs):\n${parts.join("\n")}`;
+  }
+
+  private augmentInstructionWithCoCreation(instruction: string): string {
+    if (this.coCreationTurns.length === 0 && this.coCreationMemory.length === 0) return instruction;
+    const lastAssistant = [...this.coCreationTurns].reverse().find((t) => t.role === "assistant");
+    const lastReady = lastAssistant?.readyToBuildPrompt;
+    const summaryBits: string[] = [];
+    if (this.coCreationMemory.length > 0) {
+      summaryBits.push("Design notes: " + this.coCreationMemory.slice(-4).join("; "));
+    }
+    if (lastReady && !instruction.includes(lastReady.slice(0, 40))) {
+      summaryBits.push("Agreed spec: " + lastReady.slice(0, 320));
+    } else if (lastAssistant) {
+      summaryBits.push("Latest Co-Creation summary: " + lastAssistant.content.slice(0, 260));
+    }
+    if (summaryBits.length === 0) return instruction;
+    return `${instruction}\n\n[Co-Creation context: ${summaryBits.join(" | ")}]`;
   }
 
   clearCoCreation(): CoCreationState {

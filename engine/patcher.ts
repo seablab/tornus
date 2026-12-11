@@ -456,6 +456,25 @@ const diskSourceCache = new Map<string, { mtimeMs: number; size: number; sf: ts.
  * Catches undefined variables (TS2304), bad Three.js/Tornus API properties (TS2339),
  * wrong argument types, and broken imports BEFORE anything reaches Vite HMR.
  */
+/**
+ * Render a concise numbered line window around a syntax/TS error line inside a staged in-memory file
+ * so surgical self-repair can immediately see the exact offending line (e.g. a stray `)` or bad type)
+ * without guessing from memory.
+ */
+export function formatLineContext(content: string, line1Based: number, radius = 5): string {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  if (!Number.isFinite(line1Based) || line1Based < 1 || lines.length === 0) return "";
+  const idx = Math.min(lines.length - 1, Math.max(0, Math.floor(line1Based) - 1));
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(lines.length - 1, idx + radius);
+  const out: string[] = [];
+  for (let i = start; i <= end; i++) {
+    const marker = i === idx ? ">>>" : "   ";
+    out.push(`${marker} ${String(i + 1).padStart(4, " ")} | ${lines[i]}`);
+  }
+  return `\nContext around line ${idx + 1}:\n${out.join("\n")}`;
+}
+
 function runTypeScriptSemanticCheck(
   rootDir: string,
   staged: Map<string, string | null>
@@ -594,7 +613,8 @@ function runTypeScriptSemanticCheck(
       const msg = ts.flattenDiagnosticMessageText(d.messageText, " ");
       if (d.file && d.start !== undefined) {
         const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
-        errors.push(`TypeScript error in ${rel}:${line + 1}:${character + 1} (TS${d.code}): ${msg}`);
+        const snippet = errors.length < 4 ? formatLineContext(content, line + 1, 3) : "";
+        errors.push(`TypeScript error in ${rel}:${line + 1}:${character + 1} (TS${d.code}): ${msg}${snippet}`);
       } else {
         errors.push(`TypeScript error in ${rel} (TS${d.code}): ${msg}`);
       }
@@ -643,7 +663,10 @@ async function validateStagedFiles(
     } catch (err) {
       hasSyntaxError = true;
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`Syntax/compile error in ${relPath}: ${msg}`);
+      const lineMatch = msg.match(/:(\d+):\d+:/);
+      const lineNum = lineMatch ? Number(lineMatch[1]) : 0;
+      const snippet = lineNum > 0 ? formatLineContext(content, lineNum, 5) : "";
+      errors.push(`Syntax/compile error in ${relPath}: ${msg}${snippet}`);
       continue;
     }
 
