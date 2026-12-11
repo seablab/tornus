@@ -1178,14 +1178,16 @@ export class TornusSession {
           });
 
           let contentChars = 0;
-          // Keep full 32,768 max_tokens so healthy 14K-think + 4K-code builds never clip mid-file;
-          // SubQ batches ~8 reasoning tokens per redacted SSE heartbeat chunk, so 2,800-3,200 chunks (~22K-25K tokens) catches 32K spirals cleanly!
+          // Keep full 32,768 max_tokens so healthy 14K-think + 5K-code builds never clip mid-file;
+          // Empirically SubQ emits ~3-4 reasoning tokens per redacted SSE heartbeat step, and healthy Turn-1 complex
+          // builds legitimately use 10.5K-14K reasoning tokens (~3,500-4,600 steps, 165-270s). Setting 4,800-5,500 steps
+          // (~18K-22K tokens) lets healthy Turn-1 builds finish while still catching true 32K infinite spirals well before 10m.
           const stageMaxTokens = 32_768;
           const stageReasoningCap = isMultiStage
-            ? 2_800
+            ? 4_800
             : snapRoute?.scope === "quick_tweak"
-              ? 1_200
-              : 3_200;
+              ? 2_400
+              : 5_500;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
               const label =
@@ -1222,7 +1224,7 @@ export class TornusSession {
               runName: `tornus_mut_${stageTurnId}${isMultiStage ? `_s${item.stageIndex}` : ""}`,
               maxTokens: stageMaxTokens,
               maxReasoningTokens: stageReasoningCap,
-              timeoutMs: 360_000,
+              timeoutMs: 450_000,
               signal,
               callbacks: makeCallbacks(),
             });
@@ -1232,23 +1234,23 @@ export class TornusSession {
               streamErr.code === "reasoning_budget_exceeded" &&
               !signal?.aborted
             ) {
-              // Runaway reasoning circuit breaker tripped (~2m instead of 10m+!): retry cleanly with an ultra-direct concise prompt!
+              // Runaway reasoning circuit breaker tripped: retry cleanly with a direct concise emit while preserving Co-Creation context
               onEvent?.({
                 type: "phase",
                 phase: "repairing",
-                message: `${stageTag}Reasoning loop breaker tripped (${stageReasoningCap.toLocaleString()} tok) — retrying with direct concise emit...`,
-                estimatedMs: 65_000,
-                estimatedMinMs: 30_000,
-                estimatedMaxMs: 130_000,
+                message: `${stageTag}Reasoning loop breaker tripped (${stageReasoningCap.toLocaleString()} steps) — retrying with direct concise emit...`,
+                estimatedMs: 90_000,
+                estimatedMinMs: 35_000,
+                estimatedMaxMs: 180_000,
               });
               this.messages.pop();
               const compactGoal =
                 isMultiStage && item.stage
-                  ? `Stage ${item.stageIndex}/${item.totalStages} (${item.stage.title}): ${item.stage.goal}`
-                  : cleanInstruction.slice(0, 420);
+                  ? `Stage ${item.stageIndex}/${item.totalStages} (${item.stage.title}): ${item.stage.brief || item.stage.goal}`
+                  : cleanInstruction.slice(0, 1_200);
               this.messages.push({
                 role: "user",
-                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and concise <<<CREATE/REPLACE ...>>> blocks (~150–280 lines) ending with <<<END>>>.`,
+                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
               });
               await new Promise<void>((r) => setTimeout(r, 3_000));
               contentChars = 0;
@@ -1256,8 +1258,8 @@ export class TornusSession {
                 runName: `tornus_mut_${stageTurnId}_direct`,
                 maxTokens: 32_768,
                 reasoningEffort: "low",
-                maxReasoningTokens: 1_800,
-                timeoutMs: 360_000,
+                maxReasoningTokens: 3_200,
+                timeoutMs: 450_000,
                 signal,
                 callbacks: makeCallbacks(),
               });
@@ -1346,8 +1348,8 @@ export class TornusSession {
                 runName: `tornus_repair_${stageTurnId}_p${repairPass}`,
                 maxTokens: 32_768,
                 ...(repairPass >= 2 ? { reasoningEffort: "low" as const } : {}),
-                maxReasoningTokens: canSurgicalPatchInMemory ? 1_400 : 2_400,
-                timeoutMs: 240_000,
+                maxReasoningTokens: canSurgicalPatchInMemory ? 2_200 : 3_800,
+                timeoutMs: 300_000,
                 signal,
                 callbacks: {
                   onPhase: (phase) => {
@@ -1915,7 +1917,7 @@ export class TornusSession {
         runName: `tornus_discuss_${this.nextCoCreationTurnId}`,
         maxTokens: 2_048,
         reasoningEffort: "low",
-        maxReasoningTokens: 1_200,
+        maxReasoningTokens: 1_800,
         timeoutMs: 180_000,
         signal,
       });

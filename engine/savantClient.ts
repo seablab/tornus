@@ -337,7 +337,7 @@ export class SavantClient {
                 const breakerErr = new SavantApiError(
                   499,
                   "reasoning_budget_exceeded",
-                  `Runaway reasoning circuit breaker tripped after ${liveReasoningChunks.toLocaleString()} reasoning tokens with 0 code tokens emitted (${(nowMs / 1000).toFixed(1)}s).`
+                  `Runaway reasoning circuit breaker tripped after ${liveReasoningChunks.toLocaleString()} reasoning steps with 0 code tokens emitted (${(nowMs / 1000).toFixed(1)}s).`
                 );
                 req.destroy(breakerErr);
                 return;
