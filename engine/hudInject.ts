@@ -437,11 +437,16 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border: none;
         color: #ffffff;
         border-radius: 11px;
-        padding: 9px 16px;
-        font-size: 13px;
-        font-weight: 600;
+        min-width: 36px;
+        height: 36px;
+        padding: 0 11px;
+        font-size: 15px;
+        font-weight: 700;
         cursor: pointer;
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         transition: filter 0.15s ease;
       }
       .send-btn:hover:not(:disabled) { filter: brightness(1.12); }
@@ -785,10 +790,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             <line x1="8" y1="23" x2="16" y2="23"></line>
           </svg>
         </button>
-        <button id="mode-btn" class="mode-btn" title="Switch between Shape (live build) and Discuss (codebase-grounded Co-Creation Fork & asset browser)">Shape</button>
-        <input id="prompt-input" class="prompt-input" type="text" placeholder="Speak or type a live change to this running software..." />
+        <button id="mode-btn" class="mode-btn" title="Mode: Build (edit live app) — click to switch to Chat (Co-Creation Fork & asset browser)">Build ⇄</button>
+        <input id="prompt-input" class="prompt-input" type="text" placeholder="Speak or type a live change..." />
         <button id="clear-input-btn" class="clear-input-btn" title="Clear input text">×</button>
-        <button id="send-btn" class="send-btn">Shape</button>
+        <button id="send-btn" class="send-btn" title="Send (Enter)">↑</button>
       </div>
     </div>
   \`;
@@ -879,13 +884,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   function setHudMode(nextMode) {
     hudMode = nextMode === "discuss" ? "discuss" : "shape";
     const isDiscuss = hudMode === "discuss";
-    modeBtn.textContent = isDiscuss ? "Discuss" : "Shape";
+    modeBtn.textContent = isDiscuss ? "Chat ⇄" : "Build ⇄";
+    modeBtn.title = isDiscuss
+      ? "Mode: Chat (Co-Creation Fork) — click to switch back to Build"
+      : "Mode: Build (edit live app) — click to switch to Chat (Co-Creation Fork)";
     modeBtn.classList.toggle("discuss", isDiscuss);
-    sendBtn.textContent = isDiscuss ? "Ask" : "Shape";
+    sendBtn.textContent = "↑";
+    sendBtn.title = isDiscuss ? "Ask in Co-Creation Fork (Enter)" : "Send live build (Enter)";
     sendBtn.classList.toggle("discuss-mode", isDiscuss);
     promptInput.placeholder = isDiscuss
-      ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
-      : "Speak or type a live change to this running software...";
+      ? "Ask about code, assets, or refine an idea..."
+      : "Speak or type a live change...";
     if (isDiscuss) {
       planCard.classList.remove("open");
       chatCard.classList.add("open");
@@ -1577,7 +1586,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (!isAutoHeal && !opts?.skipPlanReview && !opts?.approvedPlan && planReviewEnabled && lastStatusSnapshot?.autoSpec !== false) {
       try {
         sendBtn.disabled = true;
-        sendBtn.textContent = "Planning...";
+        sendBtn.textContent = "…";
         const pr = await fetch("/api/tornus/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1597,7 +1606,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             planCard.classList.add("open");
             chatCard.classList.remove("open");
             sendBtn.disabled = false;
-            sendBtn.textContent = hudMode === "discuss" ? "Ask" : "Shape";
+            sendBtn.textContent = "↑";
             return;
           }
         }
@@ -1605,7 +1614,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         // Proceed straight to mutation if plan preview fails
       } finally {
         sendBtn.disabled = false;
-        sendBtn.textContent = hudMode === "discuss" ? "Ask" : "Shape";
+        sendBtn.textContent = "↑";
       }
     }
 
