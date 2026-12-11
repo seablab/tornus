@@ -487,7 +487,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .clear-input-btn:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
       .chat-card, .plan-card {
         position: fixed;
-        bottom: 84px;
+        bottom: ${mode === "wrap" ? "142px" : "92px"};
         left: 50%;
         transform: translateX(-50%);
         width: min(680px, calc(100vw - 32px));
