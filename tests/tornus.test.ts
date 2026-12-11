@@ -823,6 +823,32 @@ test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CR
       "Broken Attempt-1 REPLACE must not replay ahead of repaired REPLACE"
     );
 
+    // Disallowed/typo'd Attempt-1 path (e.g. "excraw-app/..." outside allowed prefix) must be dropped on repair!
+    const repairedTypoPath = mergeSurgicalRepairPlan(
+      {
+        summary: "Attempt 1 with typo path",
+        spokenReply: "Done",
+        operations: [
+          { op: "create", path: "world/src/modules/good.ts", content: "export const ok = 1;\n".repeat(90) },
+          { op: "replace", path: "wrld/src/modules/typo.ts", search: "a", replace: "b" },
+        ],
+      },
+      {
+        summary: "Repair with valid path",
+        spokenReply: "Fixed",
+        operations: [
+          { op: "replace", path: "world/src/modules/damExterior.ts", search: "const title = 'Dam';", replace: "const title = 'Fixed';" },
+        ],
+      },
+      tmpRoot,
+      "world/src/modules/"
+    );
+    assert.ok(
+      repairedTypoPath.operations.every((o) => o.path.startsWith("world/src/modules/")),
+      "Disallowed/typo'd Attempt-1 path must be dropped during surgical self-repair"
+    );
+    assert.equal(repairedTypoPath.operations.length, 2);
+
     await assert.rejects(
       () =>
         applyMutationPlan(tmpRoot, "world/src/modules/", {
@@ -989,7 +1015,8 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   assert.equal(shouldExpandIntent({ instruction: "Move the Tornus prompt bar to the top", enabled: true, snapRoute: hudRoute }), false);
   assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: false, snapRoute: multiRoute }), false);
   assert.equal(shouldExpandIntent({ instruction: "Recreate the Dam level from GoldenEye", enabled: true, isAutoHeal: true, snapRoute: multiRoute }), false);
-  assert.equal(shouldExpandIntent({ instruction: "x".repeat(450), enabled: true, snapRoute: multiRoute }), false);
+  assert.equal(shouldExpandIntent({ instruction: "x".repeat(600), enabled: true, snapRoute: multiRoute }), true, "Rich spoken multi-system prompts up to 1200 chars must still decompose into progressive stages");
+  assert.equal(shouldExpandIntent({ instruction: "x".repeat(1300), enabled: true, snapRoute: multiRoute }), false);
 
   // Parser valid multi-stage plan + backward-compatible single brief + failing controls
   const staged = parseExpandedSpecJson(
@@ -1174,6 +1201,60 @@ test("startProxyWrapServer injects HUD HTML, serves Tornus APIs, parses proxy ma
   } finally {
     if (proxySrv) await proxySrv.close();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});
+
+test("Pre-commit TypeScript semantic verifier resolves newly staged multi-file subdirectories in memory", async () => {
+  const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-vdir-ts-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpApp, "tsconfig.json"),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+          },
+          include: ["src"],
+        },
+        null,
+        2
+      ),
+      "utf-8"
+    );
+    fs.mkdirSync(path.join(tmpApp, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpApp, "src/main.ts"), "export const boot = () => 1;\n", "utf-8");
+
+    const applied = await applyMutationPlan(tmpApp, "src/", {
+      summary: "Create multi-file nested feature folder",
+      spokenReply: "Added nested module.",
+      operations: [
+        {
+          op: "create",
+          path: "src/features/FabricLab/sim.ts",
+          content: "export function stepCloth(x: number): number { return x * 0.99; }\n",
+        },
+        {
+          op: "create",
+          path: "src/features/FabricLab/index.ts",
+          content: "export { stepCloth } from './sim';\n",
+        },
+        {
+          op: "replace",
+          path: "src/main.ts",
+          search: "export const boot = () => 1;",
+          replace: "import { stepCloth } from './features/FabricLab';\nexport const boot = () => stepCloth(10);",
+        },
+      ],
+    });
+    assert.equal(applied.filesChanged.length, 3);
+    assert.ok(fs.existsSync(path.join(tmpApp, "src/features/FabricLab/sim.ts")));
+  } finally {
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });

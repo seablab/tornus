@@ -159,9 +159,22 @@ export function parseMutationPlan(rawText: string): ParsedMutationPlan {
 export function mergeSurgicalRepairPlan(
   originalPlan: ParsedMutationPlan,
   repairPlan: ParsedMutationPlan,
-  rootDir?: string
+  rootDir?: string,
+  allowedPrefix = "",
+  policy?: PatchPolicy
 ): ParsedMutationPlan {
-  const ops: PatchOp[] = originalPlan.operations.map((o) => ({ ...o }));
+  // Drop any Attempt-1 ops targeting disallowed/typo'd paths so a corrected repair path never replays a broken path.
+  const ops: PatchOp[] = originalPlan.operations
+    .filter((o) => {
+      if (!rootDir || (!policy && !allowedPrefix)) return true;
+      try {
+        assertSafePath(rootDir, allowedPrefix, o.path, policy);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .map((o) => ({ ...o }));
 
   for (const rop of repairPlan.operations) {
     if (rop.op === "create") {
@@ -436,11 +449,32 @@ function runTypeScriptSemanticCheck(
   if (!fs.existsSync(tsconfigPath)) return [];
 
   const stagedTsAbs = new Map<string, string | null>();
+  const stagedAllAbs = new Map<string, string | null>();
+  const virtualDirs = new Set<string>();
+  const virtualChildDirs = new Map<string, Set<string>>();
   let hasNonDeletedTs = false;
   for (const [relPath, content] of staged.entries()) {
+    const abs = path.resolve(absRoot, relPath);
+    stagedAllAbs.set(abs, content);
+    if (content !== null) {
+      let curDir = path.dirname(abs);
+      while (curDir.startsWith(absRoot) && !virtualDirs.has(curDir)) {
+        virtualDirs.add(curDir);
+        const parent = path.dirname(curDir);
+        if (parent !== curDir && parent.startsWith(absRoot)) {
+          let children = virtualChildDirs.get(parent);
+          if (!children) {
+            children = new Set<string>();
+            virtualChildDirs.set(parent, children);
+          }
+          children.add(path.basename(curDir));
+        }
+        if (curDir === absRoot) break;
+        curDir = parent;
+      }
+    }
     const ext = path.extname(relPath).toLowerCase();
     if (ext === ".ts" || ext === ".tsx") {
-      const abs = path.resolve(absRoot, relPath);
       stagedTsAbs.set(abs, content);
       if (content !== null) hasNonDeletedTs = true;
     }
@@ -471,21 +505,42 @@ function runTypeScriptSemanticCheck(
     },
     fileExists(fileName: string): boolean {
       const abs = path.resolve(fileName);
-      if (stagedTsAbs.has(abs)) return stagedTsAbs.get(abs) !== null;
+      if (stagedAllAbs.has(abs)) return stagedAllAbs.get(abs) !== null;
       return baseHost.fileExists(fileName);
+    },
+    directoryExists(dirName: string): boolean {
+      const abs = path.resolve(dirName);
+      if (virtualDirs.has(abs)) return true;
+      return baseHost.directoryExists ? baseHost.directoryExists(dirName) : fs.existsSync(abs);
+    },
+    getDirectories(dirPath: string): string[] {
+      const abs = path.resolve(dirPath);
+      const out = new Set<string>(
+        baseHost.getDirectories && fs.existsSync(abs) ? baseHost.getDirectories(dirPath) : []
+      );
+      const extra = virtualChildDirs.get(abs);
+      if (extra) {
+        for (const child of extra) out.add(child);
+      }
+      return Array.from(out);
+    },
+    realpath(fileName: string): string {
+      const abs = path.resolve(fileName);
+      if (stagedAllAbs.has(abs) || virtualDirs.has(abs)) return abs;
+      return baseHost.realpath ? baseHost.realpath(fileName) : abs;
     },
     readFile(fileName: string): string | undefined {
       const abs = path.resolve(fileName);
-      if (stagedTsAbs.has(abs)) {
-        const c = stagedTsAbs.get(abs);
+      if (stagedAllAbs.has(abs)) {
+        const c = stagedAllAbs.get(abs);
         return c === null ? undefined : c;
       }
       return baseHost.readFile(fileName);
     },
     getSourceFile(fileName: string, languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions): ts.SourceFile | undefined {
       const abs = path.resolve(fileName);
-      if (stagedTsAbs.has(abs)) {
-        const c = stagedTsAbs.get(abs);
+      if (stagedAllAbs.has(abs)) {
+        const c = stagedAllAbs.get(abs);
         if (c === null || c === undefined) return undefined;
         return ts.createSourceFile(fileName, c, languageVersionOrOptions, true);
       }
@@ -506,9 +561,10 @@ function runTypeScriptSemanticCheck(
     },
   };
 
-  const oldProgram = tsProgramCache.get(absRoot);
+  // Avoid reusing oldProgram when new virtual subdirectories are staged so module resolution stays fresh
+  const hasNewVirtualDir = Array.from(virtualDirs).some((d) => !fs.existsSync(d));
+  const oldProgram = hasNewVirtualDir ? undefined : tsProgramCache.get(absRoot);
   const program = ts.createProgram(rootNames, options, host, oldProgram);
-  tsProgramCache.set(absRoot, program);
 
   const errors: string[] = [];
   for (const [abs, content] of stagedTsAbs.entries()) {
@@ -529,6 +585,9 @@ function runTypeScriptSemanticCheck(
       if (errors.length >= 12) return errors;
     }
   }
+  if (errors.length === 0 && !hasNewVirtualDir) {
+    tsProgramCache.set(absRoot, program);
+  }
   return errors;
 }
 
@@ -542,6 +601,7 @@ async function validateStagedFiles(
   staged: Map<string, string | null>
 ): Promise<string[]> {
   const errors: string[] = [];
+  let hasSyntaxError = false;
 
   for (const [relPath, content] of staged.entries()) {
     if (content === null) continue;
@@ -565,6 +625,7 @@ async function validateStagedFiles(
         target: "es2022",
       });
     } catch (err) {
+      hasSyntaxError = true;
       const msg = err instanceof Error ? err.message : String(err);
       errors.push(`Syntax/compile error in ${relPath}: ${msg}`);
       continue;
@@ -603,8 +664,8 @@ async function validateStagedFiles(
     }
   }
 
-  // Only run full TS semantic check if esbuild syntax + relative imports passed
-  if (errors.length === 0) {
+  // Run full TS semantic check whenever syntax parsed cleanly so Savant gets import + TS diagnostics together in 1 repair turn!
+  if (!hasSyntaxError) {
     errors.push(...runTypeScriptSemanticCheck(rootDir, staged));
   }
 

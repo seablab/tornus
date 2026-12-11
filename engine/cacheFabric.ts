@@ -194,26 +194,57 @@ export class KvCacheFabric {
   }
 
   /**
-   * Prime all attached specialist banks, respecting SubQ's empirical concurrent-input ceiling:
-   * - If combined estTokens <= 4.2M, primes cleanly in parallel.
-   * - Otherwise primes sequentially to avoid tripping HTTP 429 concurrent-input caps.
+   * Prime all attached specialist banks while obeying SubQ's empirical rolling 60s ITPM ceiling:
+   * - Accounts for already-consumed rolling 60s tokens (e.g. Brain A prime) and ~1.25x code token density.
+   * - If the combined estimated real tokens fit comfortably inside remaining 60s headroom, primes in parallel.
+   * - Otherwise primes sequentially and waits cleanly for the rolling 60s TPM window to clear between banks.
    */
   async primeAll(signal?: AbortSignal): Promise<SpecialistStatus[]> {
     const list = Array.from(this.banks.values());
     if (list.length === 0) return [];
-    const totalEst = list.reduce((s, b) => s + b.brain.getStatus().estTokens, 0);
-    if (list.length > 1 && totalEst <= 4_200_000) {
-      const results = await Promise.all(list.map((b) => b.brain.prime(signal)));
-      for (const r of results) this.recordTokenUsage(r.lastMeasuredPromptTokens);
-      return results;
+    const unprimed = list.filter((b) => !b.brain.getStatus().primed);
+    if (unprimed.length === 0) return list.map((b) => b.brain.getStatus());
+
+    const totalUnprimedRealEst = unprimed.reduce(
+      (s, b) => s + Math.round(b.brain.getStatus().estTokens * 1.25),
+      0
+    );
+    const rollingNow = this.getRolling60sInputTokens();
+    const safeCap = Math.round(this.tpmLimitPerMin * 0.88);
+    if (unprimed.length > 1 && rollingNow + totalUnprimedRealEst <= safeCap) {
+      await Promise.all(
+        unprimed.map(async (b) => {
+          const st = await b.brain.prime(signal);
+          this.recordTokenUsage(st.lastMeasuredPromptTokens);
+        })
+      );
+      return list.map((b) => b.brain.getStatus());
     }
-    const results: SpecialistStatus[] = [];
-    for (const b of list) {
+
+    for (const b of unprimed) {
+      const bankRealEst = Math.round(b.brain.getStatus().estTokens * 1.25);
+      // If priming this bank would exceed the rolling 60s ITPM cap, pause cleanly until older entries age out.
+      while (!signal?.aborted) {
+        const rolling = this.getRolling60sInputTokens();
+        if (rolling === 0 || rolling + bankRealEst <= safeCap) break;
+        const oldestAt = this.tpmLedger[0]?.at ?? Date.now();
+        const waitMs = Math.max(1_500, Math.min(62_000, oldestAt + 61_000 - Date.now()));
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, waitMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t);
+              reject(new Error("Fabric priming cancelled."));
+            },
+            { once: true }
+          );
+        });
+      }
       const st = await b.brain.prime(signal);
       this.recordTokenUsage(st.lastMeasuredPromptTokens);
-      results.push(st);
     }
-    return results;
+    return list.map((b) => b.brain.getStatus());
   }
 
   async consult(question: string, bankId?: string, signal?: AbortSignal): Promise<SpecialistConsultResult & { bankId: string }> {

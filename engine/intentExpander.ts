@@ -36,7 +36,7 @@ export function shouldExpandIntent(params: {
 }): boolean {
   if (!params.enabled || params.isAutoHeal) return false;
   const clean = params.instruction.trim();
-  if (clean.length < 10 || clean.length > 420) return false;
+  if (clean.length < 10 || clean.length > 1200) return false;
   if (params.snapRoute?.surface === "hud_ui") return false;
   if (params.snapRoute?.scope === "quick_tweak") return false;
   if (!params.snapRoute && clean.length < 70 && TINY_TWEAK_RE.test(clean)) return false;

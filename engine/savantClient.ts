@@ -140,10 +140,16 @@ export class SavantClient {
         if (!isTransient || attempt > maxRetries) {
           throw apiErr;
         }
+        const isTpmRateLimit =
+          apiErr.status === 429 ||
+          apiErr.message.toLowerCase().includes("tokens per minute") ||
+          apiErr.message.toLowerCase().includes("rate limit");
         const waitMs =
           apiErr.retryAfterSec !== undefined
-            ? Math.min(apiErr.retryAfterSec * 1000, 35_000)
-            : Math.min(2000 * 2 ** (attempt - 1), 25_000) + Math.floor(Math.random() * 800);
+            ? Math.min(apiErr.retryAfterSec * 1000, 65_000)
+            : isTpmRateLimit
+              ? Math.min(20_000 + (attempt - 1) * 14_000, 62_000) + Math.floor(Math.random() * 1_500)
+              : Math.min(2000 * 2 ** (attempt - 1), 25_000) + Math.floor(Math.random() * 800);
         opts?.callbacks?.onRetry?.(attempt, apiErr.message, waitMs);
         await sleep(waitMs);
       }

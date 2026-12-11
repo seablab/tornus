@@ -745,7 +745,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; }";
     const scale = Math.min(1.75, Math.max(0.7, Number(theme.donutScale || 1)));
     const compactCss = theme.compact
-      ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: clamp(280px, calc(100vw - 260px), 540px); } .input-row { padding: 6px 8px; border-radius: 13px; } .mic-btn { width: 32px; height: 32px; } .send-btn { padding: 7px 13px; font-size: 12px; }"
+      ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: clamp(260px, calc(100vw - 380px), 500px); } .input-row { padding: 6px 8px; border-radius: 13px; } .mic-btn { width: 32px; height: 32px; } .send-btn { padding: 7px 13px; font-size: 12px; }"
       : "";
     const accent = theme.accentColor || "#63b3ed";
     const bg = theme.panelBg || "rgba(11, 15, 23, 0.82)";
@@ -961,7 +961,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           } else if (evt.type === "reasoning_progress") {
             if (!reasoningBuf) {
               const sec = ((evt.elapsedMs || 0) / 1000).toFixed(0);
-              thoughtStream.textContent = "Savant thinking over full 1.7M context (" + Number(evt.tokens || 0).toLocaleString() + " thinking steps · " + sec + "s)...";
+              const ctxTok = lastStatusSnapshot ? (lastStatusSnapshot.lastMeasuredPromptTokens || lastStatusSnapshot.estContextTokens || 0) : 0;
+              const ctxLabel = ctxTok >= 100_000 ? (ctxTok / 1_000_000).toFixed(2) + "M" : "full";
+              thoughtStream.textContent = "Savant thinking over " + ctxLabel + " context (" + Number(evt.tokens || 0).toLocaleString() + " thinking steps · " + sec + "s)...";
             }
           } else if (evt.type === "content") {
             const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);

@@ -117,7 +117,10 @@ export class SpecialistBrain {
     this.sources = corpusPaths.map((p) => path.resolve(p));
     this.label = opts?.label?.trim() || corpusPaths.map((p) => path.basename(p)).join(" + ") || "Specialist Corpus";
 
-    const maxTok = opts?.maxTokens ?? 3_600_000;
+    // Dense JS/TS SDK source tokenizes at ~2.7-2.9 chars/tok (~1.3x denser than estimateCodeTokens's 3.65 chars/tok);
+    // capping estTokens at 2.10M reliably lands around ~2.6-2.8M real measured tokens, staying safely below Savant's 4M window
+    // and leaving rolling 60s ITPM headroom alongside Brain A's keep-warm traffic.
+    const maxTok = opts?.maxTokens ?? 2_100_000;
     const files = walkCorpusFiles(this.sources, maxTok, opts?.maxFileBytes ?? 1_600_000);
     const seqTag = (i: number) => `S${String(i + 1).padStart(4, "0")}`;
 

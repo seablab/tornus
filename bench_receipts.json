@@ -492,6 +492,85 @@
           "packages/excalidraw/components/FlowPulse.tsx",
           "packages/excalidraw/components/LayerUI.tsx"
         ]
+      },
+      "sixShowcaseExcalidrawStressTest": {
+        "totalShowcases": 6,
+        "totalLiveMutations": 36,
+        "totalGeneratedLines": 8245,
+        "totalLiveMutationUsd": 1.1164,
+        "avgUsdPerLiveTurn": 0.031,
+        "browserPageErrorsAcrossAllShowcases": 0,
+        "showcases": [
+          {
+            "name": "Showcase 0: Flow Pulse Animated Diagram Visualizer",
+            "branch": "showcase/excalidraw-flow-pulse",
+            "turns": 1,
+            "generatedLines": 303,
+            "filesChangedCount": 2,
+            "cachePctRange": [99.753, 99.753],
+            "totalUsd": 0.0382,
+            "verified": "Live animated signal pulses along diagram arrows with Play/Pause; 0 page errors."
+          },
+          {
+            "name": "Showcase 1: Continuum 2D Verlet Fabric Physics Lab",
+            "branch": "showcase/excalidraw-fabric-physics",
+            "turns": 9,
+            "generatedLines": 1388,
+            "filesChangedCount": 5,
+            "cachePctRange": [99.636, 99.951],
+            "totalUsd": 0.2224,
+            "verified": "21x14 triangulated Verlet cloth with pinned anchors, drag/stretch/tear, Silk/Denim/Rubber presets, thickness/weight/shear/wind/tear sliders, and blue->gold->crimson strain heatmap; 0 page errors."
+          },
+          {
+            "name": "Showcase 2: Hydraulic Plumbing & Pressure-Network Simulator",
+            "branch": "showcase/excalidraw-plumbing-pressure",
+            "turns": 5,
+            "generatedLines": 1278,
+            "filesChangedCount": 4,
+            "cachePctRange": [99.531, 99.992],
+            "totalUsd": 0.1307,
+            "verified": "Iterative conductance/head-loss nodal PSI & GPM solver, pressure-tinted edge-clipped pipes, flow particles, clickable valves (closing V2 shifts Manifold 47->91 PSI and drops V2 flow 3.0->0.0 GPM); 0 page errors."
+          },
+          {
+            "name": "Showcase 3: Circuit Board & Logic-Gate Electricity Lab",
+            "branch": "showcase/excalidraw-circuit-lab",
+            "turns": 8,
+            "generatedLines": 2132,
+            "filesChangedCount": 12,
+            "warmCachePctRange": [99.754, 99.945],
+            "totalUsd": 0.3336,
+            "verified": "5V digital logic + Ohm's-law DC solver (2V LED forward drop, 13.64 mA through 220-ohm resistor, 40.91 mW), glowing emerald wires, animated electrons, lit SUM/CARRY LED halos, and live scrolling CLK/SUM/CARRY mini oscilloscope; 0 page errors."
+          },
+          {
+            "name": "Showcase 4: 2D Rigid-Body Sketch Physics Sandbox",
+            "branch": "showcase/excalidraw-sketch-physics",
+            "turns": 8,
+            "generatedLines": 1669,
+            "filesChangedCount": 9,
+            "cachePctRange": [99.606, 99.933],
+            "totalUsd": 0.2172,
+            "verified": "Animates actual hand-drawn Excalidraw ellipses & domino rectangles via excalidrawAPI.updateScene down angled static ramps onto a static catch-basin with fading motion trails, collision sparks, 145.72 J / 670 px/s telemetry, and lossless Reset; 0 page errors."
+          },
+          {
+            "name": "Showcase 5: 3-Brain Staged Prefix Fusion — Modular Web Audio Synth Patcher",
+            "branch": "showcase/excalidraw-staged-prefix-fusion",
+            "turns": 5,
+            "generatedLines": 1475,
+            "filesChangedCount": 6,
+            "combinedSimultaneousHotTokens": 5224087,
+            "peakCombinedContextPoolTokens": 5249000,
+            "brains": [
+              { "id": "brain_a_excalidraw", "measuredTokens": 1528533, "primeElapsedMs": 12296, "primeUsd": 0.01541 },
+              { "id": "excalidraw_docs_tests", "measuredTokens": 749761, "cachePct": 99.991, "primeUsd": 0.00751 },
+              { "id": "audio_webgl_sdks", "measuredTokens": 2945793, "files": 1143, "consult1ElapsedMs": 28323, "consult1CachePct": 99.99, "consult1Usd": 0.03032, "consult2ElapsedMs": 18645, "consult2CachePct": 99.967, "consult2Usd": 0.02997 }
+            ],
+            "snapDispatchLatencyMs": [148, 348],
+            "snapSpecialistConfidence": 0.9985,
+            "brainACachePctRange": [99.716, 99.909],
+            "totalLiveMutationAndConsultUsd": 0.1743,
+            "verified": "Live 3-brain Staged Prefix Fusion (>5.22M real simultaneous hot tokens across Excalidraw + docs/tests + Tone.js/Three.js SDKs) building a native Web Audio ADSR/Biquad/LFO/Delay arpeggio synth inside Excalidraw with glowing curved Eurorack cables, live scrolling FFT spectrogram, and green sawtooth oscilloscope; 0 page errors."
+          }
+        ]
       }
     }
   }
