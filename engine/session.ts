@@ -473,6 +473,8 @@ export class TornusSession {
     this.keepWarmAbort = ctrl;
 
     const run = (async () => {
+      const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
+      const reservation = this.cacheFabric?.reserveInFlightTokens(brainATok);
       try {
         const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
         const res = await this.client.chatStream(pingMsgs, {
@@ -483,12 +485,14 @@ export class TornusSession {
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted) {
+          reservation?.settle(undefined);
           return { pinged: false, cachePct: this.lastCachePct, elapsedMs: res.elapsedMs, usd: 0 };
         }
         this.lastMeasuredPromptTokens = res.usage.promptTokens;
         this.lastCachePct = res.usage.cachePct;
         this.lastCacheTouchAt = Date.now();
-        this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
+        if (reservation) reservation.settle(res.usage.promptTokens);
+        else this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
         this.totalUsd += res.usage.estimatedUsd;
         this.logReceipt({
           kind: "keepwarm",
@@ -501,6 +505,7 @@ export class TornusSession {
         });
         return { pinged: true, cachePct: res.usage.cachePct, elapsedMs: res.elapsedMs, usd: res.usage.estimatedUsd };
       } catch {
+        reservation?.settle(undefined);
         return { pinged: false, cachePct: this.lastCachePct, elapsedMs: 0, usd: 0 };
       } finally {
         signal?.removeEventListener("abort", onExternalAbort);
@@ -526,6 +531,8 @@ export class TornusSession {
     if (this.autoKeepWarm) {
       this.keepWarmTimer = setInterval(() => {
         if (!this.autoKeepWarm) return;
+        // Never race with an active SPxF staircase prime; primeAll owns the single-writer TPM pacer while priming.
+        if (this.cacheFabric?.isPriming()) return;
         const idleUserMs = Date.now() - this.lastUserActivityAt;
         if (idleUserMs > 25 * 60_000) {
           this.setAutoKeepWarm(false);
@@ -536,8 +543,10 @@ export class TornusSession {
         if (this.primed && !this.busy) {
           const sinceTouchMs = this.lastCacheTouchAt ? now - this.lastCacheTouchAt : Infinity;
           const sinceTurnEndedMs = this.lastTurnEndedAt ? now - this.lastTurnEndedAt : Infinity;
+          const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
+          const tpmOk = !this.cacheFabric || this.cacheFabric.canFitInTpmBudget(brainATok, 0.85);
           // Avoid firing right on the heels of a fresh turn (<35s), unless a long turn (>4m) pushed cache near TTL
-          if (sinceTouchMs >= 200_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 245_000)) {
+          if (tpmOk && sinceTouchMs >= 200_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 245_000)) {
             brainADispatched = true;
             void this.keepWarmPing().catch(() => {});
           }
@@ -761,35 +770,44 @@ export class TornusSession {
           'Warmup handshake: respond ONLY with {"summary":"Cache primed","spoken_reply":"Ready.","operations":[]}',
       };
       this.messages.push(primeUserMsg);
+      const primeReservation = this.cacheFabric?.reserveInFlightTokens(
+        this.lastMeasuredPromptTokens || this.packed.estTokens
+      );
 
-      const res = await this.client.chatStream(this.messages, {
-        runName: `tornus_prime_${this.packed.mode}`,
-        maxTokens: 4096,
-        timeoutMs: 180_000,
-        signal,
-        callbacks: {
-          onPhase: (phase) => {
-            const label =
-              phase === "reasoning"
-                ? "Savant warming Turn-1 cache (reasoning)..."
-                : phase === "streaming"
-                  ? "Finishing cache warmup..."
-                  : phase === "prefilling"
-                    ? `Prefilling ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix...`
-                    : "Connecting to SubQ Savant...";
-            onEvent?.({
-              type: "phase",
-              phase,
-              message: label,
-              estimatedMs: est.midMs,
-              estimatedMinMs: est.minMs,
-              estimatedMaxMs: est.maxMs,
-            });
+      let res;
+      try {
+        res = await this.client.chatStream(this.messages, {
+          runName: `tornus_prime_${this.packed.mode}`,
+          maxTokens: 4096,
+          timeoutMs: 180_000,
+          signal,
+          callbacks: {
+            onPhase: (phase) => {
+              const label =
+                phase === "reasoning"
+                  ? "Savant warming Turn-1 cache (reasoning)..."
+                  : phase === "streaming"
+                    ? "Finishing cache warmup..."
+                    : phase === "prefilling"
+                      ? `Prefilling ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix...`
+                      : "Connecting to SubQ Savant...";
+              onEvent?.({
+                type: "phase",
+                phase,
+                message: label,
+                estimatedMs: est.midMs,
+                estimatedMinMs: est.minMs,
+                estimatedMaxMs: est.maxMs,
+              });
+            },
+            onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
+            onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
           },
-          onReasoningDelta: (text, elapsedMs) => onEvent?.({ type: "reasoning", text, elapsedMs }),
-          onRetry: (attempt, reason, waitMs) => onEvent?.({ type: "retry", attempt, reason, waitMs }),
-        },
-      });
+        });
+      } catch (primeErr) {
+        primeReservation?.settle(undefined);
+        throw primeErr;
+      }
 
       this.messages.push({
         role: "assistant",
@@ -801,7 +819,8 @@ export class TornusSession {
       this.lastCachePct = res.usage.cachePct;
       this.lastCacheTouchAt = primeStartedAt + Math.min(res.elapsedMs, res.ttftMs ?? res.elapsedMs);
       this.lastTurnEndedAt = Date.now();
-      this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
+      if (primeReservation) primeReservation.settle(res.usage.promptTokens);
+      else this.cacheFabric?.recordTokenUsage(res.usage.promptTokens);
       this.lastPrimeMs = res.elapsedMs;
       this.totalUsd += res.usage.estimatedUsd;
 

@@ -1455,11 +1455,25 @@ test("Staged Prefix Fusion (SPxF) manifest schema, byte-0 bank framing, standby/
     assert.doesNotMatch(js, /KV Cache Fabric|Context Pool/, "HUD must not display retired pre-audit naming");
   }
 
-  // 5. Independent disjoint frozen-bank keep-warm is decoupled from Brain A's busy lock
+  // 5. Independent disjoint frozen-bank keep-warm is decoupled from Brain A's busy lock & guarded during priming
   const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(
     sessionSrc,
     /Disjoint frozen SPxF prefix banks are independent of Brain A's busy lock/,
     "Auto keep-warm must keep disjoint frozen SPxF banks alive even while Brain A is busy"
   );
+  assert.match(
+    sessionSrc,
+    /this\.cacheFabric\?\.isPriming\(\)/,
+    "Background keep-warm timer must yield while primeAll owns the TPM pacer"
+  );
+
+  // 6. In-flight TPM token reservation immediately counts against the rolling 60s ceiling and settles cleanly
+  const tpmFabric = new KvCacheFabric(cfg, specs, { persistTpmLedger: false });
+  assert.equal(tpmFabric.getStatus(0).tpmLimitTokensPerMin, 4_000_000, "Conservative default must respect SubQ's 4.0M ITPM floor");
+  const rsv = tpmFabric.reserveInFlightTokens(2_100_000);
+  assert.equal(tpmFabric.getRolling60sInputTokens(), 2_100_000);
+  assert.equal(tpmFabric.canFitInTpmBudget(2_100_000, 0.88), false, "Two 2.1M banks must never overlap inside 60s window");
+  rsv.settle(2_200_000);
+  assert.equal(tpmFabric.getRolling60sInputTokens(), 2_200_000);
 });

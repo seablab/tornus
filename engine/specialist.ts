@@ -215,7 +215,11 @@ export class SpecialistBrain {
     };
   }
 
-  async prime(signal?: AbortSignal, forceRewarm = false): Promise<SpecialistStatus> {
+  async prime(
+    signal?: AbortSignal,
+    forceRewarm = false,
+    onRetry?: (attempt: number, reason: string, waitMs: number) => void
+  ): Promise<SpecialistStatus> {
     if (this.primed && !forceRewarm && !this.keepwarmHalted) return this.getStatus();
     if (this.busy) throw new Error(`SPxF prefix bank "${this.label}" is currently busy.`);
     this.busy = true;
@@ -228,6 +232,7 @@ export class SpecialistBrain {
         maxTokens: 1024,
         timeoutMs: 300_000,
         signal,
+        callbacks: onRetry ? { onRetry } : undefined,
       });
       this.primed = true;
       this.keepwarmHalted = false;

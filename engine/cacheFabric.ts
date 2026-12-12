@@ -1,3 +1,7 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { TornusConfig } from "./config";
 import { SpecialistBrain, type SpecialistConsultResult, type SpecialistStatus } from "./specialist";
 
@@ -62,18 +66,20 @@ export interface CacheFabricStatus {
 interface TpmSample {
   at: number;
   tokens: number;
+  inFlight?: boolean;
 }
 
 /**
- * First-Class Software-Layer KV Cache Fabric / Context Pool (`C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)`).
+ * First-Class Software-Layer Staged Prefix Fusion (SPxF) Coordinator (`C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)`).
  * Manages 1..N independent cached SpecialistBrain streams alongside Brain A (the live codebase),
- * enforces rolling-60s Input TPM awareness (empirically measured 4M–5M tok/min at alpha = 1.0 on subq-savant-1.4),
+ * enforces rolling-60s Input TPM awareness with in-flight token reservation & cross-restart persistence,
  * and exposes multi-bank Snap System-1 routing targets + preemptible keep-warm scheduling.
  */
 export class KvCacheFabric {
   private readonly banks = new Map<string, { id: string; brain: SpecialistBrain }>();
   private readonly tpmLedger: TpmSample[] = [];
   private readonly tpmLimitPerMin: number;
+  private readonly ledgerFilePath: string | null;
   private readonly safeKeepWarmMin = 4.25; // Safely inside empirically measured <= 5.0m deterministic survival zone
   private readonly alpha = 1.0; // Empirically verified cached-token TPM weight on subq-savant-1.4
   private readonly reserveWorkFraction = 0.35;
@@ -84,10 +90,19 @@ export class KvCacheFabric {
   constructor(
     cfg: TornusConfig,
     specsOrBrains: Array<FabricBankSpec | { id?: string; brain: SpecialistBrain }>,
-    opts?: { tpmLimitPerMin?: number; active?: boolean }
+    opts?: { tpmLimitPerMin?: number; active?: boolean; persistTpmLedger?: boolean }
   ) {
-    this.tpmLimitPerMin = opts?.tpmLimitPerMin ?? 4_500_000;
+    // Conservative default matching SubQ's empirically measured [3.91M, 5.22M) ITPM floor so back-to-back 2M+ banks never collide.
+    this.tpmLimitPerMin = opts?.tpmLimitPerMin ?? 4_000_000;
     this.active = Boolean(opts?.active);
+    const shouldPersist = opts?.persistTpmLedger ?? Boolean(cfg.apiKey && !process.env.NODE_TEST_CONTEXT);
+    if (shouldPersist && cfg.apiKey) {
+      const keyTag = crypto.createHash("sha256").update(cfg.apiKey).digest("hex").slice(0, 12);
+      this.ledgerFilePath = path.join(os.tmpdir(), `tornus-spxf-tpm-${keyTag}.json`);
+      this.loadPersistedLedger();
+    } else {
+      this.ledgerFilePath = null;
+    }
     specsOrBrains.forEach((item, idx) => {
       if ("brain" in item) {
         const id = sanitizeBankId(item.id || `bank_${idx + 1}`);
@@ -109,6 +124,10 @@ export class KvCacheFabric {
 
   isActive(): boolean {
     return this.active && this.banks.size > 0;
+  }
+
+  isPriming(): boolean {
+    return this.primingNow;
   }
 
   setActive(next: boolean): void {
@@ -175,17 +194,78 @@ export class KvCacheFabric {
     return this.banks.get(id)?.brain ?? null;
   }
 
+  private loadPersistedLedger(): void {
+    if (!this.ledgerFilePath) return;
+    try {
+      if (!fs.existsSync(this.ledgerFilePath)) return;
+      const raw = JSON.parse(fs.readFileSync(this.ledgerFilePath, "utf-8"));
+      if (!Array.isArray(raw)) return;
+      const cutoff = Date.now() - 62_000;
+      for (const item of raw) {
+        if (item && typeof item.at === "number" && typeof item.tokens === "number" && item.at >= cutoff && item.tokens > 0) {
+          this.tpmLedger.push({ at: item.at, tokens: Math.round(item.tokens) });
+        }
+      }
+      this.tpmLedger.sort((a, b) => a.at - b.at);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private persistLedger(): void {
+    if (!this.ledgerFilePath) return;
+    try {
+      const recent = this.tpmLedger
+        .filter((s) => !s.inFlight && s.tokens > 0)
+        .map((s) => ({ at: s.at, tokens: s.tokens }));
+      fs.writeFileSync(this.ledgerFilePath, JSON.stringify(recent), "utf-8");
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  /**
+   * Reserve estimated tokens at request START so concurrent keep-warm timers or multi-bank primes
+   * see in-flight consumption immediately instead of double-booking SubQ's 60s rolling ITPM window.
+   */
+  reserveInFlightTokens(estTokens: number): { settle: (actualTokens?: number) => void } {
+    const sample: TpmSample = { at: Date.now(), tokens: Math.max(0, Math.round(estTokens)), inFlight: true };
+    if (sample.tokens > 0) {
+      this.tpmLedger.push(sample);
+      this.pruneLedger();
+    }
+    let settled = false;
+    return {
+      settle: (actualTokens?: number) => {
+        if (settled) return;
+        settled = true;
+        sample.inFlight = false;
+        if (typeof actualTokens === "number" && actualTokens > 0) {
+          sample.tokens = Math.round(actualTokens);
+          sample.at = Date.now();
+        } else {
+          // Failed before completing — keep brief conservative timestamp if aborted late, or drop if 0
+          const idx = this.tpmLedger.indexOf(sample);
+          if (idx >= 0) this.tpmLedger.splice(idx, 1);
+        }
+        this.pruneLedger();
+        this.persistLedger();
+      },
+    };
+  }
+
   recordTokenUsage(tokens: number): void {
     const n = Math.max(0, Math.round(tokens));
     if (n <= 0) return;
     const now = Date.now();
     this.tpmLedger.push({ at: now, tokens: n });
     this.pruneLedger(now);
+    this.persistLedger();
   }
 
   private pruneLedger(now = Date.now()): void {
-    const cutoff = now - 60_000;
-    while (this.tpmLedger.length > 0 && this.tpmLedger[0].at < cutoff) {
+    const cutoff = now - 62_000;
+    while (this.tpmLedger.length > 0 && !this.tpmLedger[0].inFlight && this.tpmLedger[0].at < cutoff) {
       this.tpmLedger.shift();
     }
   }
@@ -313,6 +393,8 @@ export class KvCacheFabric {
     const primeSingle = async (b: { id: string; brain: SpecialistBrain }) => {
       const st0 = b.brain.getStatus();
       const t0 = Date.now();
+      const estReal = st0.lastMeasuredPromptTokens || Math.round(st0.estTokens * 1.15);
+      const reservation = this.reserveInFlightTokens(estReal);
       this.liveStates.set(b.id, "priming");
       onEvent?.({
         type: "bank_state",
@@ -321,13 +403,60 @@ export class KvCacheFabric {
         state: "priming",
         estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
       });
+      let retryCountdown: ReturnType<typeof setInterval> | null = null;
+      const clearRetryCountdown = () => {
+        if (retryCountdown) {
+          clearInterval(retryCountdown);
+          retryCountdown = null;
+        }
+      };
+      const onRetry = (_attempt: number, _reason: string, waitMs: number) => {
+        clearRetryCountdown();
+        const totalSec = Math.max(1, Math.ceil(waitMs / 1000));
+        let remSec = totalSec;
+        this.liveStates.set(b.id, "pacing");
+        onEvent?.({
+          type: "pace_tick",
+          bankId: b.id,
+          label: st0.label,
+          state: "pacing",
+          estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+          paceWaitSec: remSec,
+          paceTotalSec: totalSec,
+        });
+        retryCountdown = setInterval(() => {
+          remSec = Math.max(0, remSec - 1);
+          if (remSec <= 0) {
+            clearRetryCountdown();
+            this.liveStates.set(b.id, "priming");
+            onEvent?.({
+              type: "bank_state",
+              bankId: b.id,
+              label: st0.label,
+              state: "priming",
+              estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+            });
+            return;
+          }
+          onEvent?.({
+            type: "pace_tick",
+            bankId: b.id,
+            label: st0.label,
+            state: "pacing",
+            estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+            paceWaitSec: remSec,
+            paceTotalSec: totalSec,
+          });
+        }, 1_000);
+      };
       try {
         const st =
           st0.primed && !forceRewarm && !st0.keepwarmHalted
             ? (await b.brain.keepWarmPing(signal), b.brain.getStatus())
-            : await b.brain.prime(signal, true);
+            : await b.brain.prime(signal, true, onRetry);
+        clearRetryCountdown();
         const measured = st.lastMeasuredPromptTokens || st.estTokens;
-        this.recordTokenUsage(measured);
+        reservation.settle(measured);
         this.liveStates.set(b.id, "warm");
         onEvent?.({
           type: "bank_state",
@@ -340,6 +469,8 @@ export class KvCacheFabric {
           elapsedMs: Date.now() - t0,
         });
       } catch (err) {
+        clearRetryCountdown();
+        reservation.settle(undefined);
         if (signal?.aborted) {
           this.liveStates.set(b.id, st0.primed ? "warm" : "standby");
           throw err;
@@ -359,7 +490,7 @@ export class KvCacheFabric {
 
     try {
       const totalUnprimedRealEst = targets.reduce(
-        (s, b) => s + Math.round((b.brain.getStatus().lastMeasuredPromptTokens || b.brain.getStatus().estTokens) * 1.25),
+        (s, b) => s + (b.brain.getStatus().lastMeasuredPromptTokens || Math.round(b.brain.getStatus().estTokens * 1.15)),
         0
       );
       const rollingNow = this.getRolling60sInputTokens();
@@ -372,14 +503,14 @@ export class KvCacheFabric {
       for (const b of targets) {
         if (signal?.aborted) throw new Error("SPxF priming cancelled.");
         const st0 = b.brain.getStatus();
-        const bankRealEst = Math.round((st0.lastMeasuredPromptTokens || st0.estTokens) * 1.25);
+        const bankRealEst = st0.lastMeasuredPromptTokens || Math.round(st0.estTokens * 1.15);
         // If priming this bank would exceed the rolling 60s ITPM cap, pause cleanly with 1s live countdown ticks.
         let initialPaceTotalSec = 0;
         while (!signal?.aborted) {
           const rolling = this.getRolling60sInputTokens();
           if (rolling === 0 || rolling + bankRealEst <= safeCap) break;
           const oldestAt = this.tpmLedger[0]?.at ?? Date.now();
-          const remainingMs = Math.max(1_000, Math.min(62_000, oldestAt + 61_000 - Date.now()));
+          const remainingMs = Math.max(1_000, Math.min(63_000, oldestAt + 62_500 - Date.now()));
           const paceWaitSec = Math.ceil(remainingMs / 1000);
           if (initialPaceTotalSec === 0) initialPaceTotalSec = paceWaitSec;
           this.liveStates.set(b.id, "pacing");
@@ -406,10 +537,10 @@ export class KvCacheFabric {
           });
         }
         await primeSingle(b);
-        // SPxF interleaved staircase keep-warm: if an earlier already-warm bank crossed 3.75m idle
+        // SPxF interleaved staircase keep-warm: if an earlier already-warm bank crossed 3m05s idle
         // during multi-bank cold priming, refresh it before moving on so zero banks evict mid-staircase.
         if (!signal?.aborted) {
-          await this.keepWarmStalestBank(signal).catch(() => {});
+          await this.keepWarmStalestBank(signal, true).catch(() => {});
         }
       }
       return list.map((b) => b.brain.getStatus());
@@ -438,10 +569,13 @@ export class KvCacheFabric {
 
   /**
    * TPM-aware keep-warm sweep: refreshes at most ONE stale primed bank per tick if rolling 60s TPM
-   * has headroom, with Abort-on-Zero-Cache halting if a bank unexpectedly evicts.
+   * has headroom, with in-flight token reservation and Abort-on-Zero-Cache halting if a bank unexpectedly evicts.
    */
-  async keepWarmStalestBank(signal?: AbortSignal): Promise<{ bankId: string; cachePct: number; halted: boolean; elapsedMs: number; usd: number } | null> {
-    if (!this.active) return null;
+  async keepWarmStalestBank(
+    signal?: AbortSignal,
+    allowDuringPrime = false
+  ): Promise<{ bankId: string; cachePct: number; halted: boolean; elapsedMs: number; usd: number } | null> {
+    if (!this.active || (this.primingNow && !allowDuringPrime)) return null;
     const now = Date.now();
     let stalest: { id: string; brain: SpecialistBrain; idleMs: number; tok: number } | null = null;
     for (const { id, brain } of this.banks.values()) {
@@ -455,15 +589,21 @@ export class KvCacheFabric {
       }
     }
     if (!stalest) return null;
-    if (!this.canFitInTpmBudget(stalest.tok, 0.80)) {
+    if (!this.canFitInTpmBudget(stalest.tok, 0.82)) {
       return null; // Wait for rolling TPM window to clear instead of tripping 429
     }
-    const ping = await stalest.brain.keepWarmPing(signal);
-    this.recordTokenUsage(stalest.tok);
-    if (ping.halted) {
-      this.liveStates.set(stalest.id, "cooled");
+    const reservation = this.reserveInFlightTokens(stalest.tok);
+    try {
+      const ping = await stalest.brain.keepWarmPing(signal);
+      reservation.settle(stalest.tok);
+      if (ping.halted) {
+        this.liveStates.set(stalest.id, "cooled");
+      }
+      return { bankId: stalest.id, ...ping };
+    } catch (err) {
+      reservation.settle(undefined);
+      throw err;
     }
-    return { bankId: stalest.id, ...ping };
   }
 }
 
