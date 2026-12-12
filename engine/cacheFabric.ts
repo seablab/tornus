@@ -448,14 +448,14 @@ export class KvCacheFabric {
       const st = brain.getStatus();
       if (!st.primed || st.busy || st.keepwarmHalted || !st.lastCacheTouchAt) continue;
       const idleMs = now - st.lastCacheTouchAt;
-      if (idleMs < 210_000) continue; // Only refresh after 3.5 minutes idle
+      if (idleMs < 185_000) continue; // Refresh after ~3m05s idle so banks never drift past 5m TTL during builds
       const tok = st.lastMeasuredPromptTokens || st.estTokens;
       if (!stalest || idleMs > stalest.idleMs) {
         stalest = { id, brain, idleMs, tok };
       }
     }
     if (!stalest) return null;
-    if (!this.canFitInTpmBudget(stalest.tok, 0.85)) {
+    if (!this.canFitInTpmBudget(stalest.tok, 0.80)) {
       return null; // Wait for rolling TPM window to clear instead of tripping 429
     }
     const ping = await stalest.brain.keepWarmPing(signal);

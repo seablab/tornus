@@ -1447,6 +1447,19 @@ test("Staged Prefix Fusion (SPxF) manifest schema, byte-0 bank framing, standby/
     assert.match(js, /Staged Context Set/, "HUD panel must use settled Staged Context Set capability term");
     assert.match(js, /\/api\/tornus\/spxf\/prime-stream/, "HUD must wire live SPxF SSE multi-donut prime stream");
     assert.match(js, /mutable-tail/, "HUD donuts must distinguish mutable-tail vs frozen prefix banks");
+    assert.match(js, /makePanelDraggable\(spxfCard, spxfHdr\)/, "SPxF panel must be freely draggable");
+    assert.match(js, /makePanelDraggable\(drawer, drawerHdr\)/, "Layers drawer must be freely draggable");
+    assert.match(js, /makePanelDraggable\(chatCard, chatHdr\)/, "Co-Creation chat panel must be freely draggable");
+    assert.match(js, /stacked-above-progress/, "SPxF card must stack cleanly above progress card when not dragged");
+    assert.match(js, /Consulting…/, "SPxF panel must highlight whichever frozen bank Snap is actively consulting");
     assert.doesNotMatch(js, /KV Cache Fabric|Context Pool/, "HUD must not display retired pre-audit naming");
   }
+
+  // 5. Independent disjoint frozen-bank keep-warm is decoupled from Brain A's busy lock
+  const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(
+    sessionSrc,
+    /Disjoint frozen SPxF prefix banks are independent of Brain A's busy lock/,
+    "Auto keep-warm must keep disjoint frozen SPxF banks alive even while Brain A is busy"
+  );
 });

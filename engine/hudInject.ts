@@ -751,6 +751,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border-color: rgba(56, 189, 248, 0.6);
         background: rgba(56, 189, 248, 0.09);
       }
+      .spxf-bank.consulting {
+        border-color: rgba(167, 139, 250, 0.85);
+        background: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(56, 189, 248, 0.14));
+        box-shadow: 0 0 18px rgba(139, 92, 246, 0.36);
+      }
       .spxf-bank.pacing {
         border-color: rgba(246, 173, 85, 0.52);
         background: rgba(246, 173, 85, 0.07);
@@ -758,6 +763,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .spxf-bank.error {
         border-color: rgba(252, 129, 129, 0.55);
         background: rgba(229, 62, 62, 0.09);
+      }
+      .spxf-card.stacked-above-progress:not([data-dragged="1"]) {
+        bottom: 266px !important;
+      }
+      .drag-handle {
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
+      }
+      .drag-handle.dragging {
+        cursor: grabbing !important;
+      }
+      .pill.clickable {
+        cursor: pointer;
+      }
+      .pill.clickable:hover {
+        filter: brightness(1.15);
       }
       @keyframes spxfPopIn {
         from { opacity: 0; transform: scale(0.84) translateY(8px); }
@@ -793,6 +815,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         transition: stroke-dashoffset 0.3s ease, stroke 0.25s ease;
       }
       .spxf-ring-fg.warm { stroke: #48bb78; }
+      .spxf-ring-fg.consulting { stroke: #a78bfa; }
       .spxf-ring-fg.pacing { stroke: #f6ad55; }
       .spxf-ring-fg.queued { stroke: rgba(148, 163, 184, 0.45); stroke-dasharray: 6 5; }
       .spxf-ring-fg.error { stroke: #fc8181; }
@@ -867,6 +890,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     <button id="hud-pill-restore" class="btn-sm interactive" style="display:none;position:fixed;bottom:14px;right:64px;background:rgba(11,15,23,0.88);backdrop-filter:blur(14px);border:1px solid rgba(99,179,237,0.45);border-radius:999px;padding:6px 12px;box-shadow:0 8px 24px rgba(0,0,0,0.4);" title="Expand Tornus HUD">⚡ Tornus</button>
 
     <div id="drawer" class="drawer interactive">
+      <div id="drawer-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
+        <strong style="font-size:13px;color:#bee3f8;">Layers &amp; Session</strong>
+        <button id="drawer-close-btn" class="btn-sm" title="Hide Layers">×</button>
+      </div>
       <div>
         <h3>Stratified Context Architecture</h3>
         <div id="layers-content" class="layer-card"></div>
@@ -887,14 +914,14 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     </div>
 
     <div id="spxf-card" class="spxf-card interactive">
-      <div class="card-hdr">
+      <div id="spxf-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:13px;color:#e0f2fe;">Staged Prefix Fusion (SPxF)</strong>
           <span id="spxf-total-pill" class="pill spxf-hot" style="font-size:11px;">Staged Context Set</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
           <button id="spxf-cancel-btn" class="btn-sm" style="display:none;border-color:rgba(252,129,129,0.55);color:#feb2b2;" title="Cancel in-flight SPxF bank priming">Cancel</button>
-          <button id="spxf-rewarm-btn" class="btn-sm" title="Warm any cold or cooled SPxF prefix banks">Re-warm</button>
+          <button id="spxf-rewarm-btn" class="btn-sm" title="Re-warm only cooled or cold SPxF prefix banks (Shift+click to force re-warm all)">Re-warm</button>
           <button id="spxf-disable-btn" class="btn-sm" title="Return SPxF prefix banks to standby (single-bank mode)">Standby</button>
           <button id="spxf-close-btn" class="btn-sm" title="Hide SPxF panel (keeps banks hot)">×</button>
         </div>
@@ -918,7 +945,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     </div>
 
     <div id="plan-card" class="plan-card interactive">
-      <div class="card-hdr">
+      <div id="plan-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong id="plan-card-title" style="font-size:13px;color:#bee3f8;">Stage Plan Review</strong>
           <span id="plan-card-meta" class="pill" style="font-size:10.5px;"></span>
@@ -936,7 +963,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     </div>
 
     <div id="chat-card" class="chat-card interactive">
-      <div class="card-hdr">
+      <div id="chat-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:13px;color:#e9d8fd;">Co-Creation Fork</strong>
           <span id="chat-rebase-pill" class="pill" style="font-size:10.5px;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.35);">Rebased on live code</span>
@@ -963,7 +990,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div id="donut-center" class="donut-center">0s</div>
       </div>
       <div class="progress-body">
-        <div class="progress-title">
+        <div id="progress-hdr" class="progress-title drag-handle" title="Drag to move · Double-click to reset position">
           <span id="progress-phase">Working...</span>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="snap-route-pill" class="pill" style="display:none;color:#c4b5fd;background:rgba(139,92,246,0.2);border:1px solid rgba(167,139,250,0.4);"></span>
@@ -1009,6 +1036,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const tierBtn = $("tier-btn");
   const spxfBtn = $("spxf-btn");
   const spxfCard = $("spxf-card");
+  const spxfHdr = $("spxf-hdr");
   const spxfTotalPill = $("spxf-total-pill");
   const spxfCancelBtn = $("spxf-cancel-btn");
   const spxfRewarmBtn = $("spxf-rewarm-btn");
@@ -1016,6 +1044,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const spxfCloseBtn = $("spxf-close-btn");
   const spxfDonutsEl = $("spxf-donuts");
   const spxfFooterEl = $("spxf-footer");
+  const drawerHdr = $("drawer-hdr");
+  const drawerCloseBtn = $("drawer-close-btn");
+  const planHdr = $("plan-hdr");
+  const chatHdr = $("chat-hdr");
+  const progressHdr = $("progress-hdr");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const chatToggleBtn = $("chat-toggle-btn");
@@ -1091,7 +1124,81 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let spxfPriming = false;
   let spxfAbortController = null;
   let spxfTickTimer = null;
+  let activeConsultingBankId = null;
+  let topPanelZ = 2147483010;
   const spxfLiveMap = new Map(); // bankId -> { bankId, label, slotType, state, estTokens, measuredTokens, cachePct, startedAt, paceWaitSec, paceTotalSec, error }
+
+  function makePanelDraggable(panelEl, handleEl) {
+    if (!panelEl || !handleEl) return;
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    handleEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest("button, input, textarea, select, a")) return;
+      const rect = panelEl.getBoundingClientRect();
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      panelEl.dataset.dragged = "1";
+      panelEl.style.left = rect.left + "px";
+      panelEl.style.top = rect.top + "px";
+      panelEl.style.right = "auto";
+      panelEl.style.bottom = "auto";
+      panelEl.style.transform = "none";
+      panelEl.style.zIndex = String(++topPanelZ);
+      handleEl.classList.add("dragging");
+      try { handleEl.setPointerCapture(e.pointerId); } catch {}
+      e.preventDefault();
+    });
+
+    handleEl.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const rect = panelEl.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+      const nextLeft = Math.min(maxLeft, Math.max(8, origLeft + (e.clientX - startX)));
+      const nextTop = Math.min(maxTop, Math.max(8, origTop + (e.clientY - startY)));
+      panelEl.style.left = nextLeft + "px";
+      panelEl.style.top = nextTop + "px";
+    });
+
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      handleEl.classList.remove("dragging");
+      try { if (handleEl.hasPointerCapture(e.pointerId)) handleEl.releasePointerCapture(e.pointerId); } catch {}
+    };
+    handleEl.addEventListener("pointerup", endDrag);
+    handleEl.addEventListener("pointercancel", endDrag);
+
+    handleEl.addEventListener("dblclick", (e) => {
+      if (e.target && e.target.closest && e.target.closest("button, input, textarea, select, a")) return;
+      delete panelEl.dataset.dragged;
+      panelEl.style.left = "";
+      panelEl.style.top = "";
+      panelEl.style.right = "";
+      panelEl.style.bottom = "";
+      panelEl.style.transform = "";
+    });
+  }
+
+  function syncSpxfStack() {
+    const isBottomBar = lastStatusSnapshot?.hudTheme?.barPosition === "bottom-dock" || ${JSON.stringify(mode)} === "wrap";
+    const shouldStack = isBottomBar && progressCard.classList.contains("active");
+    spxfCard.classList.toggle("stacked-above-progress", shouldStack);
+  }
+
+  makePanelDraggable(spxfCard, spxfHdr);
+  makePanelDraggable(drawer, drawerHdr);
+  makePanelDraggable(chatCard, chatHdr);
+  makePanelDraggable(planCard, planHdr);
+  makePanelDraggable(progressCard, progressHdr);
 
   function syncClearBtn() {
     clearInputBtn.classList.toggle("show", Boolean(promptInput.value && promptInput.value.length > 0));
@@ -1222,6 +1329,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     progressEta.textContent = "est ~" + Math.round(progressEstMs / 1000) + "s";
     thoughtStream.textContent = "Sending append-only tail turn to SubQ Savant...";
     progressCard.classList.add("active");
+    syncSpxfStack();
     if (donutTimer) clearInterval(donutTimer);
     donutTimer = setInterval(() => {
       const elapsedMs = performance.now() - progressStart;
@@ -1248,7 +1356,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (detail) thoughtStream.textContent = detail;
     if (ok) {
       setTimeout(() => {
-        if (!busy) progressCard.classList.remove("active");
+        if (!busy) {
+          progressCard.classList.remove("active");
+          syncSpxfStack();
+        }
       }, 6500);
     }
   }
@@ -1412,8 +1523,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     entries.forEach((e) => {
       const tok = e.measuredTokens || e.estTokens || 0;
-      const stName = e.state || "standby";
-      if (stName === "warm") {
+      const isConsulting = Boolean(activeConsultingBankId && e.bankId === activeConsultingBankId);
+      const stName = isConsulting ? "consulting" : (e.state || "standby");
+      if (e.state === "warm") {
         warmCount++;
         hotSum += tok;
       }
@@ -1423,7 +1535,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       let centerTxt = formatTokensM(tok);
       let subTxt = "Standby";
 
-      if (stName === "warm") {
+      if (stName === "consulting") {
+        ringClass = "consulting";
+        spinning = true;
+        dashOffset = SPXF_CIRC * 0.62;
+        centerTxt = formatTokensM(tok);
+        subTxt = "Consulting…";
+      } else if (stName === "warm") {
         ringClass = "warm";
         dashOffset = 0;
         centerTxt = formatTokensM(tok);
@@ -1507,9 +1625,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (spxfPriming) return;
     spxfPriming = true;
     spxfCard.classList.add("open");
-    chatCard.classList.remove("open");
-    planCard.classList.remove("open");
-    drawer.classList.remove("open");
+    spxfCard.style.zIndex = String(++topPanelZ);
+    syncSpxfStack();
+    if (!chatCard.dataset.dragged) chatCard.classList.remove("open");
+    if (!planCard.dataset.dragged) planCard.classList.remove("open");
+    if (!drawer.dataset.dragged) drawer.classList.remove("open");
     spxfBtn.classList.add("active", "priming");
     spxfAbortController = new AbortController();
     if (spxfTickTimer) clearInterval(spxfTickTimer);
@@ -1607,6 +1727,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     spxfBtn.style.display = hasSpxf ? "" : "none";
     spxfBtn.classList.toggle("active", spxfActive);
     spxfBtn.classList.toggle("priming", spxfPriming || Boolean(st.fabric?.priming));
+    tokensPill.classList.toggle("clickable", hasSpxf);
+    tokensPill.title = hasSpxf ? "Click to open/hide Staged Prefix Fusion (SPxF) prefix banks" : "";
     primeFabricBtn.style.display = hasSpxf ? "" : "none";
     if (hasSpxf && spxfCard.classList.contains("open")) {
       renderSpxfPanel(st);
@@ -1784,6 +1906,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           } else if (evt.type === "phase") {
             donutFg.classList.remove("warn");
             progressPhase.textContent = evt.message || evt.phase;
+            const prevConsult = activeConsultingBankId;
+            activeConsultingBankId = evt.phase === "specialist" && evt.bankId ? evt.bankId : null;
+            if (prevConsult !== activeConsultingBankId && spxfCard.classList.contains("open")) {
+              renderSpxfPanel(lastStatusSnapshot);
+            }
             if (evt.estimatedMs) {
               progressEstMs = evt.estimatedMs;
               progressEta.textContent = fmtEtaRange(evt.estimatedMinMs, evt.estimatedMaxMs, evt.estimatedMs);
@@ -1811,6 +1938,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             donutFg.classList.add("warn");
             thoughtStream.textContent = "Verifier caught: " + String(evt.error || "validation issue").slice(0, 240);
           } else if (evt.type === "done") {
+            activeConsultingBankId = null;
             finishedOk = true;
             for (const s of activePlanStages) s.done = true;
             renderStageStrip();
@@ -1824,6 +1952,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               armPostHmrWatch(rec.filesChanged);
             }
           } else if (evt.type === "error") {
+            activeConsultingBankId = null;
             throw new Error(evt.message || "Mutation failed");
           }
         }
@@ -2589,32 +2718,36 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   });
 
-  spxfBtn.addEventListener("click", () => {
+  function toggleSpxfPanel() {
     const fab = lastStatusSnapshot?.fabric;
     if (!fab || !fab.specialistBanksCount) return;
-    if (spxfPriming) {
-      spxfCard.classList.toggle("open");
-      return;
-    }
-    const allWarm = fab.active && fab.primedBanksCount >= fab.specialistBanksCount && lastStatusSnapshot?.primed;
-    if (allWarm) {
+    if (spxfPriming || fab.active) {
       const opening = !spxfCard.classList.contains("open");
       spxfCard.classList.toggle("open", opening);
       if (opening) {
-        chatCard.classList.remove("open");
-        planCard.classList.remove("open");
-        drawer.classList.remove("open");
+        spxfCard.style.zIndex = String(++topPanelZ);
+        syncSpxfStack();
+        if (!chatCard.dataset.dragged) chatCard.classList.remove("open");
+        if (!planCard.dataset.dragged) planCard.classList.remove("open");
+        if (!drawer.dataset.dragged) drawer.classList.remove("open");
         renderSpxfPanel(lastStatusSnapshot);
+        void refreshStatus();
       }
       return;
     }
     void startSpxfPrime(false);
+  }
+  spxfBtn.addEventListener("click", toggleSpxfPanel);
+  tokensPill.addEventListener("click", () => {
+    if (lastStatusSnapshot?.fabric?.specialistBanksCount) toggleSpxfPanel();
   });
+  drawerCloseBtn.addEventListener("click", () => drawer.classList.remove("open"));
   spxfCloseBtn.addEventListener("click", () => spxfCard.classList.remove("open"));
   spxfCancelBtn.addEventListener("click", () => {
     if (spxfAbortController) spxfAbortController.abort();
   });
-  spxfRewarmBtn.addEventListener("click", () => void startSpxfPrime(true));
+  // Default Re-warm refreshes ONLY cooled/cold banks; Shift+click forces full re-warm of all banks
+  spxfRewarmBtn.addEventListener("click", (ev) => void startSpxfPrime(Boolean(ev.shiftKey)));
   spxfDisableBtn.addEventListener("click", async () => {
     if (spxfPriming) return;
     try {
@@ -2630,6 +2763,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     } catch {}
   });
+
+  // Live 10s status refresh while SPxF panel is open so background keep-warm pings update donuts live
+  setInterval(() => {
+    if (spxfCard.classList.contains("open") && !spxfPriming) {
+      void refreshStatus();
+    }
+  }, 10_000);
 
   primeFabricBtn.addEventListener("click", () => {
     drawer.classList.remove("open");
@@ -2856,6 +2996,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   closeProgressBtn.addEventListener("click", () => {
     progressCard.classList.remove("active");
+    syncSpxfStack();
   });
 
   void refreshStatus();

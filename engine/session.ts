@@ -95,7 +95,7 @@ export interface SessionStatus {
 }
 
 export type StreamEvent =
-  | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number }
+  | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number; bankId?: string }
   | { type: "snap_route"; route: SnapRouteDecision }
   | { type: "spec_expanded"; title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number }
   | {
@@ -525,22 +525,29 @@ export class TornusSession {
     }
     if (this.autoKeepWarm) {
       this.keepWarmTimer = setInterval(() => {
-        if (!this.autoKeepWarm || !this.primed || this.busy) return;
+        if (!this.autoKeepWarm) return;
         const idleUserMs = Date.now() - this.lastUserActivityAt;
         if (idleUserMs > 25 * 60_000) {
           this.setAutoKeepWarm(false);
           return;
         }
         const now = Date.now();
-        const sinceTouchMs = this.lastCacheTouchAt ? now - this.lastCacheTouchAt : Infinity;
-        const sinceTurnEndedMs = this.lastTurnEndedAt ? now - this.lastTurnEndedAt : Infinity;
-        // Avoid firing right on the heels of a fresh turn (<35s), unless a long turn (>4m) pushed cache near TTL
-        if (sinceTouchMs >= 210_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 255_000)) {
-          void this.keepWarmPing().catch(() => {});
-        } else if (this.cacheFabric && this.cacheFabric.isActive()) {
+        let brainADispatched = false;
+        if (this.primed && !this.busy) {
+          const sinceTouchMs = this.lastCacheTouchAt ? now - this.lastCacheTouchAt : Infinity;
+          const sinceTurnEndedMs = this.lastTurnEndedAt ? now - this.lastTurnEndedAt : Infinity;
+          // Avoid firing right on the heels of a fresh turn (<35s), unless a long turn (>4m) pushed cache near TTL
+          if (sinceTouchMs >= 200_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 245_000)) {
+            brainADispatched = true;
+            void this.keepWarmPing().catch(() => {});
+          }
+        }
+        // Disjoint frozen SPxF prefix banks are independent of Brain A's busy lock — keep them warm
+        // even while Brain A is streaming a multi-minute build, safely paced inside the rolling 60s ITPM budget.
+        if (!brainADispatched && this.cacheFabric && this.cacheFabric.isActive()) {
           void this.cacheFabric.keepWarmStalestBank().catch(() => {});
         }
-      }, 30_000);
+      }, 15_000);
       this.keepWarmTimer.unref?.();
     }
     return this.getStatus();
@@ -1040,6 +1047,7 @@ export class TornusSession {
         onEvent?.({
           type: "phase",
           phase: "specialist",
+          bankId: targetDesc?.id ?? targetBankId,
           message: `SPxF consulting frozen prefix bank "${targetDesc?.label ?? "Specialist"}"...`,
           estimatedMs: est.midMs,
           estimatedMinMs: est.minMs,
