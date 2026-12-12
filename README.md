@@ -1,6 +1,6 @@
 # Tornus
 
-**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled to 5.36M live tokens in Dual-Savant and 12.94M simultaneous hot tokens via a KV Cache Fabric) and SubQ Snap System-1 routing.**
+**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled live to `8.72M` simultaneous hot tokens across 5 Prefix Banks in Excalidraw and `12.94M` verified hot tokens via Staged Prefix Fusion (`SPxF`)) and SubQ Snap System-1 routing.**
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
@@ -46,28 +46,31 @@ npm run connect -- examples/python-tui
 
 ---
 
-## Architecture: Dual-Process System-1/System-2 + Dual-Savant Multi-Brain
+## Architecture: Dual-Process System-1/System-2 + Staged Prefix Fusion (`SPxF`)
 
 ```mermaid
 flowchart LR
   User["User Voice / Text Inside Running Software"] --> Snap["SubQ Snap System-1 Router (~120ms, $0.000003)"]
   Snap -- "surface=hud_ui" --> HudTheme["Safe Malleable HUD (~0.9s, Undo/Reset, Recovery Plane Frozen)"]
-  Snap -- "consultSpecialist=yes" --> BrainB["Brain B: Independent Savant Specialist (up to 3.66M tok, 99.996% cached)"]
-  BrainB -- "Cited [S####] Brief" --> Session["Tornus Append-Only Delta Tape + Latency Governor"]
+  Snap -- "consultSpecialist=yes" --> FrozenBanks["SPxF Frozen Prefix Banks (up to 12.94M Staged Context Set, 99.99% cached)"]
+  FrozenBanks -- "Cited [S####] FUSION_PACKET" --> Session["Tornus Mutable-Tail Tape + Latency Governor"]
+  User --> Ground["Pre-Build Grounding Bridge (Wikipedia Blueprints + CC0/Wikimedia Pre-Fetch + Scene Intent)"]
+  Ground --> PlanReview["Interactive Stage Plan Review & Rebased Companion Fork (Co-Creation Chat)"]
+  PlanReview --> Session
   Snap -- "scope: quick_tweak / single_feature / multi_system" --> Session
   subgraph Turn1["Frozen Turn-1 Prefix (99.6%–99.996% KV Cached · Sequential [L1-####] / [L2-###] Tags)"]
-    L1["Layer 1: Frozen Engine, SDKs, Safety Rails, --knowledge (~1.69M tok)"]
+    L1["Layer 1: Frozen Engine, SDKs, Safety Rails, --knowledge (~1.58M–1.70M tok)"]
     L2B["Layer 2B: Systems & Mechanics (Live Toggle, Zero Cache Bust)"]
     L2A["Layer 2A: Content, Tuning & UI (Always Open)"]
   end
   Turn1 --> Session
-  Session --> BrainA["Brain A: SubQ Savant Code Architect (subq-savant-1.4, 4M Context)"]
+  Session --> BrainA["Brain A: SubQ Savant Mutable-Tail Architect (subq-savant-1.4, 4M Context)"]
   BrainA --> Gate["Pre-Commit Verifier (esbuild + In-Memory tsc --noEmit / Adapter verify.command)"]
-  Gate -- "Error -> 1-Turn Warm Repair" --> Session
-  Gate -- "Pass -> Atomic Write" --> Adapter["Runtime-Agnostic HostAdapter (ViteBrowserAdapter / HttpHostAdapter)"]
+  Gate -- "Error -> Surgical In-Memory Repair" --> Session
+  Gate -- "Pass -> Atomic Write" --> Adapter["Runtime-Agnostic HostAdapter (ViteBrowserAdapter / Proxy / HttpHostAdapter)"]
   Adapter --> Runtime["Running App / 3D World / Python TUI (State-Preserving Hot-Reload)"]
   Runtime -- "Live Snapshot + Post-HMR Auto-Heal" --> Session
-  Runtime <--> NpcSnap["SubQ Snap NPC Cortex (~150ms) + Wikipedia + OpenStreetMap"]
+  Runtime <--> NpcSnap["SubQ Snap NPC Cortex (~150ms) + Wikipedia + OpenStreetMap + Asset Bridge"]
 ```
 
 ---
@@ -77,15 +80,16 @@ flowchart LR
 ### 1. SubQ Snap as System-1 Router, Latency Governor, Intent Clarifier & Progressive Staged Planner (`engine/snapRouter.ts`, `engine/intentClarifier.ts`, `engine/intentExpander.ts`, `engine/session.ts`)
 Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v1/systemone`)** in **`112–223ms`** for **`$0.000003–$0.000004`** (one multi-question call):
 - **Surface Routing:** Classifies `content_2a`, `systems_2b`, or `hud_ui` (`99.96%` confidence on HUD requests, routing straight to Tornus's `0.94s` Safe Malleable HUD without touching the 1.70M-token code tape).
-- **Multi-Bank KV Cache Fabric Dispatch:** Routes across `1..N` named Specialist banks (`none | bank_1 | bank_2 | ...`) — verified `3/3` at **`99.2%–99.8%` confidence in `178–213ms`**.
+- **Multi-Bank `SPxF` Prefix Bank Dispatch:** Routes across `1..N` named `frozen` Prefix Banks (`none | bank_1 | bank_2 | ...`) — verified `3/3` at **`99.2%–99.8%` confidence in `178–213ms`**.
 - **Smart Clarify Ambiguity Gate (opt-in):** Classifies `clear` vs `ambiguous` (`4/4` verified at `95%–100%` confidence across both World and Wrap modes). Broad prompts (`"Make this an RPG"`, `"Add analytics to my app"`) surface **3 clickable architectural options in `~3.2s` (`$0.0002`)** before writing code.
-- **Universal Progressive Staged Builder (`Auto-Spec: On`):** Expands concise high-concept requests across *any* app (`"Recreate the Dam level from GoldenEye faithfully"` in 3D World, or `"Make this feel like Linear"` in a wrapped 2D React Kanban in `4.1s` / `$0.00031`) into **1–3 ordered, isolated, independently runnable stages** (`Foundation` → `Core Interaction` → `Polish/Finale`) that hot-swap live piece by piece while naturally refreshing the 5-minute KV cache clock.
-- **System-1 Latency Governor & Live Redacted-Reasoning Heartbeat:** Calibrates Savant's planning budget to task scope (`quick_tweak` -> `8.5s`; `single_feature` -> `44.1s`; controlled spaceship A/B -> **`-86.3%` reasoning tokens**), tracks SubQ's redacted `{"delta":{"reasoning":null}}` SSE heartbeats live in the HUD, and enforces a client-side runaway-reasoning circuit breaker.
+- **Universal Progressive Staged Builder & Stage Plan Review (`Auto-Spec: On`):** Expands concise high-concept requests across *any* app into **1–3 ordered, isolated, independently runnable stages** (`Foundation` → `Core Interaction` → `Polish/Finale`) shown inside a draggable **Stage Plan Review** card where users can inspect grounded references & cached asset thumbnails, toggle `Replace Starter (Undo restores)` vs `Additive`, edit stages, or jump into the **Rebased Companion Fork (`Chat`)** before clicking **Approve & Build**.
+- **System-1 Latency Governor & Live Redacted-Reasoning Heartbeat:** Calibrates Savant's planning budget to task scope (`quick_tweak` -> `8.5s`; `single_feature` -> `44.1s`; controlled spaceship A/B -> **`-86.3%` reasoning tokens**), tracks SubQ's redacted `{"delta":{"reasoning":null}}` SSE heartbeats live in the HUD with bank attribution, and enforces a calibrated runaway-reasoning circuit breaker.
 
-### 2. KV Cache Fabric & Parallel Prefix Caching — Scaling Past 5.36M (and Verified to 12.94M Live Hot Tokens) (`engine/specialist.ts`)
-Why stop at a single 4M context window? SubQ's prefix cache is hash-indexed across independent prefixes (**Parallel Prefix Caching**). Tornus wraps multiple isolated Savant prefix streams in a software-managed **KV Cache Fabric** delivering one addressable **Context Pool** routed in `~120ms` by SubQ Snap:
-- **Dual-Savant Live Code + SDK Pipeline (`5.36M` tokens):** Pairs **Brain A** (`1,694,480` tok live codebase) with **Brain B** (`3,661,618` tok external SDK corpus across `2,995` files, tagged `[S0001]..[S2995]`). Snap routed in `117ms`, Brain B answered from **`3.66M` tokens in `21.2s` at `99.996%` cached**, and Brain A integrated the cited brief across **`1.69M` tokens at `99.947%` cached** to emit `0`-error verified TypeScript (`crystalChime.ts`).
-- **4-Stream KV Cache Fabric Proof (`12.94M` simultaneous hot tokens):** Four 100%-disjoint `3.1M–3.4M`-token Savant streams stayed simultaneously cached at **`99.996%` aggregate hit rate** (`12,939,392 / 12,939,888` tokens), retrieving **`4/4` midpoint needles in `10.0s–13.2s`** (`$0.031–$0.034`/hop) with **zero capacity eviction**.
+### 2. Staged Prefix Fusion (`SPxF`) & Disjoint Prefix Residency — Scaling Live to `8.72M` (and Verified to `12.94M` Simultaneous Hot Tokens) (`engine/cacheFabric.ts`, `engine/specialist.ts`)
+Why stop at a single 4M context window? SubQ's prefix cache is hash-indexed across independent prefixes (**Disjoint Prefix Residency**). Tornus orchestrates multiple isolated Savant **Prefix Banks** (`1` `mutable-tail` bank + `N` byte-0 framed `frozen` banks) into a unified **Staged Context Set** routed in `~120ms` by SubQ Snap and activated on demand via a single **`SPxF`** HUD pill with live per-bank circular loading donuts:
+- **Live 5-Bank `SPxF` inside Excalidraw (`8.72M` hot tokens):** One click on **`SPxF`** climbs Excalidraw live from `1.58M` (`mutable-tail`) to **`8.72M` hot tokens across `5/5` Prefix Banks** (`Excalidraw Docs & Tests`, `Web Platform & React`, `DOM, SVG & Font Specs`, `ESLint, Vite & Prettier`), paced by in-flight `4.0M` ITPM reservation, cross-restart TPM ledgering, `135s` multi-bank keep-warm scheduling, and `awaitKeepWarmGracefully()`. Built a live 60fps WebGL2 chromatic-dispersion **Shader Lens** (`Glass` / `Thermal` / `CRT` / `Emboss`) citing verified frozen-bank symbols (`[S0106]` = `lib/lib.webworker.d.ts`, `[S0014]` = `lib/lib.dom.iterable.d.ts`) from the `1.98M` `Web Platform & React` bank (`99.984%` / `99.995%` cached, `$0.021`/hop) despite `node_modules/` occupying `0` tokens in Brain A.
+- **Dual-Savant Live Code + SDK Pipeline (`5.36M` tokens):** Pairs **Brain A** (`1,694,480` tok live codebase) with **Brain B** (`3,661,618` tok external SDK corpus across `2,995` files, tagged `[S0001]..[S2995]`). Snap routed in `117ms`, Brain B answered from **`3.66M` tokens in `21.2s` at `99.996%` cached**, and Brain A integrated the typed `FUSION_PACKET` across **`1.69M` tokens at `99.947%` cached** to emit `0`-error verified TypeScript (`crystalChime.ts`).
+- **4-Stream `SPxF` Proof (`12.94M` simultaneous hot tokens):** Four 100%-disjoint `3.1M–3.4M`-token Savant Prefix Banks stayed simultaneously cached at **`99.996%` aggregate hit rate** (`12,939,392 / 12,939,888` tokens), retrieving **`4/4` midpoint needles in `10.0s–13.2s`** (`$0.031–$0.034`/hop) with **zero capacity eviction**.
 - **Empirically Parameterized Scaling Law:** Separate single-stream probes verified **`12/12` disjoint prefix slots** surviving at `99.96%–99.99%` (`K_max >= 12`), deterministic survival up to `5.0` min (`3m/4m/5m` HIT, probabilistic cluster-LRU `6m–10m` with an `8m` `99.991%` HIT), and per-key Input TPM of **`4M–5M` tok/min** where cached hits currently count at `1.0x` (`alpha = 1.0`). Under `C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)`, reserving `35%` TPM for live queries predicts **`11.1M–13.8M` practical tokens today** (matching our `12.94M` measurement within 4%) — and **`111M–138M` tokens** if cached hits are weighted at their `0.1x` billing rate.
 
 ### 3. Stratified Context & 4-Tier Declarative Layer Manifest (`tornus.json`, `engine/manifest.ts`, `engine/packer.ts`)
@@ -102,7 +106,8 @@ Any app declares four clean malleability tiers in `tornus.json`, stamped with de
 
 ### 5. Bounded Malleability, Layer-1 Asset Bridge & Pre-Commit Safety (`engine/patcher.ts`, `engine/assetBridge.ts`, `engine/adapter.ts`, `world/src/runtime/core.ts`)
 - **Three-layer pre-commit verifier + In-Memory Surgical Self-Repair (`mergeSurgicalRepairPlan`):** `esbuild` syntax check (`<15ms`) + relative import validation + in-memory cached TypeScript semantic check (`tsc --noEmit`, `~410ms`, zero disk writes) OR custom `tornus.json` `verify.command`. When a large `create` candidate (>80 lines) fails verification on 1–2 lines, Tornus keeps it in memory and splices tiny `<<<REPLACE>>>` fixes instead of re-emitting 900+ lines.
-- **Generalizable Layer-1 Asset Bridge (`engine/assetBridge.ts`, `world/src/runtime/assetClient.ts`):** Same-origin, locally cached, zero-CORS host asset proxy mounted in **both `world` and `wrap` modes** (`/api/tornus/assets/{providers,search,resolve,files/*}`), serving **Poly Haven CC0** (`875` PBR texture packs, `1,002` HDRIs, `522` GLTF models with relative `.bin` + texture dependencies) and **Wikimedia Commons** open images (`1.0–4.5ms` warm hits) with strict HTTPS allowlist SSRF protection and path-traversal guards.
+- **Pre-Build Knowledge, Intent & Asset Grounding Bridge (`engine/preBuildGrounding.ts`, `engine/knowledgePipeline.ts`, `engine/assetBridge.ts`, `world/src/runtime/core.ts`):** Before Stage 1 writes a line of code, `PreBuildGrounder` classifies `replace_world` vs `replace_feature` vs `additive`, extracts structural Wikipedia body sections (via MediaWiki `action=parse` section scoring), compiles a concrete fidelity checklist, and pre-fetches verified CC0 **Poly Haven** (`875` PBR texture packs, `1,002` HDRIs, `522` GLTF models) and **Wikimedia Commons** bitmaps/SVGs into local same-origin zero-CORS disk cache (`1.0–4.5ms` warm hits, strict HTTPS allowlist & path-traversal guards). In 3D World mode, `scope.replaceStarterScene(...)` hides the starter courtyard/orb/meadow, removes static pillar physics, relocates spawn/walk bounds, and restores 100% of the starter scene automatically on Undo.
+- **Rebased Companion Fork (Co-Creation Chat) & Draggable Shadow-DOM HUD (`engine/session.ts`, `engine/hudInject.ts`):** Discuss architecture, inspect live Poly Haven/Wikimedia assets, or refine ideas on a lightweight ephemeral fork rebased off Brain A's warm prefix without polluting the Execution Tail; click **`Build from chat →`** to carry design memory cleanly into Stage Plan Review. All floating HUD windows (`SPxF`, `Layers`, `Chat`, `Plan Review`, `Progress`) are freely draggable and keyboard-isolated inside a closed Shadow DOM with editable voice transcripts and first-class `NOOP` cancellation.
 - **Universal Performance Telemetry, `Guardrails: Auto / Lax` & Post-HMR Auto-Heal:** Every turn receives live browser telemetry (`performance`: `fps`, `domNodes`, `canvasCount`, `jsHeapMB`, `budgetStatus`, plus 3D `renderBudget` multi-pass counts, DOM layout overlap warnings, and runtime errors). Users can toggle **`Guardrails: Auto / Lax`** live in the Layers drawer with **zero KV cache bust** (`Auto` protects smooth FPS & watchdog rails; `Lax` lets power users push visual density/scale past FPS caps). A post-HMR watch window automatically heals live browser exceptions — verified live patching a cross-module Tone.js collision across *two* stacked files simultaneously in **`57.1s`** (`99.45%` cached, **`$0.0196`**).
 - **Graceful Keep-Warm Handoff & Layer-1 Interactive Primitives (`world/src/runtime/core.ts`, `audio.ts`):** `awaitKeepWarmGracefully()` avoids TCP-abort `HTTP 429` concurrent-input overlaps; Shadow-DOM-safe input guard (`composedPath()`), auto-disposed `scope.isKeyDown` / `onKeyDown` / `onPointer*` / `onWheel` / `onContextMenu` / `addOverlay` / `onUpdate` / `setInterval` / `onCleanup`, spatial `runtime.screenToWorldRay` / `raycastGround` / `getEntityBounds`, monotonic Tone.js collision scheduling & `audio.speak` real `onStart`/`onEnd` hooks, logarithmic depth buffer, and zero-G EVA. In a controlled Before/After RTS stress test, these universal primitives cut raw manual listeners `5 -> 0`, achieved `9/9` spontaneous adoption, and cut Turn-2 code output `-82%` (`-107.4s` saved, `0` `tsc` errors).
 
@@ -122,8 +127,11 @@ All costs below are computed from verified published SubQ API rates (`subq-savan
 | **Controlled Spaceship A/B (No Governor -> Snap Governor)** | `1,698,508` | **`99.837%`** | `179.6s` -> **`150.9s`** | `$0.0249` -> **`$0.0211`** | **`-86.3%` reasoning** (`11,175 -> 1,528`) |
 | **Autonomous True-Scale Solar System** (zero `camera.far` hints) | `1,700,228` | **`99.706%`** | `375.9s` | **`$0.03331`** | Self-adjusted `camera.far` · 0 `tsc` err |
 | **Dual-Savant >5.3M Proof** (`Brain A` + `Brain B`, `4,086` files) | **`5,357,069`** | **`99.996%` / `99.947%`** | **Brain B `21.2s`** (`117ms` Snap) | `$0.037` + `$0.021` | **+1.36M past 4M cap** · 0 `tsc` err |
-| **KV Cache Fabric 4-Stream Proof** (4 disjoint `3.1–3.4M` brains) | **`12,939,888`** | **`99.996%`** | **`10.0s–13.2s`/hop** | **`$0.031–$0.034`/hop** | **`4/4` midpoint needles · 0 evictions** |
-| **KV Cache Fabric Slot Probe** (`12` disjoint `317K` prefixes) | `3,802,703` | **`99.96%–99.99%`** | **`2.4s–4.3s`/hop** | **`$0.0032`/hop** | **`12/12` slots survived · `12/12` needles** |
+| **`SPxF` 4-Bank Residency Proof** (4 disjoint `3.1–3.4M` banks) | **`12,939,888`** | **`99.996%`** | **`10.0s–13.2s`/hop** | **`$0.031–$0.034`/hop** | **`4/4` midpoint needles · 0 evictions** |
+| **`SPxF` Slot Cap Probe** (`12` disjoint `317K` prefixes) | `3,802,703` | **`99.96%–99.99%`** | **`2.4s–4.3s`/hop** | **`$0.0032`/hop** | **`12/12` slots survived · `12/12` needles** |
+| **Live 5-Bank `SPxF` in Excalidraw** (`ShaderLens` + `SceneXRay`) | **`8,720,000`** (`5/5` banks) | **`99.983%–99.995%`** (frozen) | **`16.5s–44.6s`/hop** | **`$0.008–$0.021`/hop** | **WebGL2 Shader Lens citing `[S0106]`/`[S0014]`** · 0 brain-A `node_modules` |
+| **Pre-Build Grounded GoldenEye Dam + Undo** (`replace_world`) | `1.71M–1.73M` | **`99.65%–99.81%`** | **`5.4m`** (3 stages) | **`$0.1028`** (3 stages) | **`18/18` HTTP 200 Poly Haven HDRI/PBR/GLTF** · 3-step Undo 100% restored · `0` err |
+| **Pre-Build Grounded Excalidraw Solar System** (`wrap`) | `1.54M` | **`99.55%–99.83%`** | **`13.8s`** ground + `6.9m` | **`$0.0694`** (3 stages) | **2 Wiki refs + 4 cached NASA thumbs in Plan Review** · `0` repairs · `12/12` HTTP 200 |
 | **3-Genre AAA Stress Test** (RTS + Street Racer + Action-RPG) | `1,695,694` | **`99.4%–99.97%`** | `120s–437s` | **`$0.022–$0.033`** | **`8/8` 1st-try `tsc` PASS (`655–1,605` lines)** · `9/9` Layer-1 adoption |
 | **Smart Clarify + 3-Brain Fabric Routing** (`subq-snap-1.3`) | `36–95` | — | **`0.18s–0.22s`** (`3.2s` opts) | **`$0.000004` / `$0.0002`** | **`4/4` clarity (`95–100%`) · `3/3` bank routes (`99.2–99.8%`)** |
 | **Layer-1 Asset Bridge (Plain-English PBR+HDRI+GLTF+Art)** | `1,703,118` | **`99.980%`** | `225.5s` (`1–4.5ms` asset hits) | **`$0.02363`** | **1st-try pass** · 4/4 loaders · `0` console err · `40/40` HTTP 200 |
@@ -175,7 +183,7 @@ npm run connect -- examples/python-tui
 npm run inspect
 npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
-npm test            # 22 unit tests covering packer, manifest, patcher, surgical repair, tsc gate, Snap, KvCacheFabric, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, HUD, HttpHostAdapter, Layer-1 primitives
+npm test            # 28 unit tests covering packer, manifest, patcher, surgical repair, tsc gate, Snap, SPxF prefix banks, PreBuildGrounding, reversible replaceStarterScene, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, Co-Creation Fork, HUD, HttpHostAdapter, Layer-1 primitives
 npm run typecheck   # 0 TypeScript errors
 npm run bench -- --live
 npm run playtest

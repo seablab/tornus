@@ -571,6 +571,102 @@
             "verified": "Live 3-brain Staged Prefix Fusion (>5.22M real simultaneous hot tokens across Excalidraw + docs/tests + Tone.js/Three.js SDKs) building a native Web Audio ADSR/Biquad/LFO/Delay arpeggio synth inside Excalidraw with glowing curved Eurorack cables, live scrolling FFT spectrogram, and green sawtooth oscilloscope; 0 page errors."
           }
         ]
+      },
+      "spxfFiveBank8_72MExcalidrawLive": {
+        "date": "2026-12-12",
+        "branch": "showcase/excalidraw-spxf-shader-ballistics-fabric",
+        "prefixBanks": 5,
+        "peakSimultaneousHotTokens": 8720000,
+        "bankBreakdown": [
+          { "id": "brain_a", "slotType": "mutable-tail", "measuredTokens": 1586413, "label": "excalidraw-tornus-wrap" },
+          { "id": "excalidraw_docs", "slotType": "frozen", "measuredTokens": 790000, "label": "Excalidraw Docs & Tests" },
+          { "id": "web_ts_react", "slotType": "frozen", "measuredTokens": 1980000, "label": "Web Platform & React" },
+          { "id": "dom_svg_fonts", "slotType": "frozen", "measuredTokens": 2140000, "label": "DOM, SVG & Font Specs" },
+          { "id": "eslint_vite_prettier", "slotType": "frozen", "measuredTokens": 2200000, "label": "ESLint, Vite & Prettier" }
+        ],
+        "sceneXRayConsult": {
+          "bankId": "excalidraw_docs",
+          "consultElapsedMs": 16542,
+          "consultCachePct": 99.983,
+          "consultUsd": 0.00838,
+          "brainACachePct": 99.884,
+          "brainAUsd": 0.0199,
+          "selfRepaired": false
+        },
+        "shaderLensWebGL2Consults": {
+          "bankId": "web_ts_react",
+          "stage1ConsultElapsedMs": 34159,
+          "stage1ConsultCachePct": 99.984,
+          "stage1ConsultUsd": 0.02071,
+          "stage1BrainACachePct": 99.88,
+          "stage1BrainAUsd": 0.02662,
+          "stage2ConsultElapsedMs": 44631,
+          "stage2ConsultCachePct": 99.995,
+          "stage2ConsultUsd": 0.02097,
+          "stage2BrainACachePct": 99.887,
+          "stage2BrainAUsd": 0.02534,
+          "selfRepaired": false,
+          "verifiedCrossBankCitations": ["[S0106] lib/lib.webworker.d.ts", "[S0014] lib/lib.dom.iterable.d.ts"],
+          "verified": "Live 60fps draggable WebGL2 chromatic-dispersion lens (Glass/Thermal/CRT/Emboss) inside Excalidraw citing frozen-bank TypeScript DOM/WebGL specs absent from Brain A."
+        }
+      },
+      "roadmapItems1to3GroundedExcalidrawSolarSystem": {
+        "date": "2026-12-12",
+        "branch": "showcase/excalidraw-grounded-solar-system",
+        "prompt": "Add an authentic Solar System scale explorer panel with real NASA planet images and accurate orbital data that lets me stamp planets onto my Excalidraw canvas",
+        "groundingElapsedMs": 13845,
+        "groundingUsd": 0.00043,
+        "wikipediaReferences": ["Solar System", "Orbital elements"],
+        "prefetchedAssets": [
+          "image:438c44770b2260e5 (Earth Eastern Hemisphere)",
+          "image:59f4e03c8e6f3ee5 (NASA Mars Rover)",
+          "image:5ec79d29b2458ad9 (PIA21972 Jupiter Blues)",
+          "image:cfd0791815cd8697 (Cassini Rings of Saturn)"
+        ],
+        "planReviewThumbnailsVerified": "4/4",
+        "stagesExecuted": 3,
+        "selfRepairs": 0,
+        "tscErrors": 0,
+        "totalGeneratedLines": 1260,
+        "totalStageUsd": 0.06942,
+        "cachePctRange": [99.554, 99.827],
+        "browserAssetHttp200": "12/12",
+        "verified": "Stage Plan Review displayed 2 Wikipedia refs + 4 cached NASA thumbnails + fidelity checklist; 3-stage build shipped native Heliocentric Gallery panel with JPL orbital elements, True/Exaggerated scale toggle, and live Excalidraw canvas image stamping."
+      }
+    },
+    "roadmapItems1to3GroundedGoldenEyeDam": {
+      "date": "2026-12-12",
+      "branch": "session/2026-12-12-goldeneye-dam-grounded",
+      "prompt": "Recreate the Dam level from GoldenEye 007 faithfully",
+      "sceneIntent": "replace_world",
+      "wikipediaReferences": ["GoldenEye 007 (2010 video game)"],
+      "prefetchedAssets": [
+        "hdri:fouriesburg_mountain_cloudy",
+        "texture:concrete",
+        "texture:rusty_metal_sheet",
+        "model:Barrel_01"
+      ],
+      "stagesExecuted": 3,
+      "totalGeneratedLines": 1426,
+      "files": [
+        "world/src/modules/goldeneyeDam.ts",
+        "world/src/modules/damStealth.ts",
+        "world/src/modules/damFacility.ts"
+      ],
+      "stageMetrics": [
+        { "stage": 1, "elapsedMs": 83825, "cachePct": 99.807, "usd": 0.02149, "selfRepaired": false },
+        { "stage": 2, "elapsedMs": 111689, "cachePct": 99.656, "usd": 0.0402, "selfRepaired": true },
+        { "stage": 3, "elapsedMs": 133926, "cachePct": 99.646, "usd": 0.04109, "selfRepaired": true }
+      ],
+      "totalStageElapsedMs": 329440,
+      "totalStageUsd": 0.10278,
+      "browserAssetHttp200": "18/18",
+      "browserConsoleErrors": 0,
+      "reversibleUndoVerified": {
+        "clicks": 3,
+        "restoredStarterCourtyard": true,
+        "consoleErrors": 0,
+        "networkErrors": 0
       }
     }
   }

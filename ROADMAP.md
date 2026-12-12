@@ -1,31 +1,55 @@
 # Tornus Engineering Roadmap & Architectural Notes
 
-Recorded **2026-12-10** after the live 3-stage GoldenEye Dam stress test (`session/2026-12-10-goldeneye-dam-3stage`: `1,251` generated TypeScript lines across 3 stages, `3/3` first-try compiles with `0` self-repairs, `99.69%–99.999%` KV cache hits, `$0.0655` total).
+Originally recorded **2026-12-10** after the first 3-stage GoldenEye Dam stress test (`session/2026-12-10-goldeneye-dam-3stage`), and updated **2026-12-12** after implementing, rigorously stress-testing, and live-verifying all three architectural upgrades plus live 5-bank **Staged Prefix Fusion (`SPxF`)**.
 
 ## Core Thesis
 
-Tornus is not a 3D object generator. Its real value is **live runtime malleability inside rich, existing software**—wrapping real web apps (`tornus wrap`), local runtimes (`tornus connect`), or complex game/simulation worlds so a user can reshape subsystems, mechanics, and workflows while the program keeps running, powered by SubQ Savant + Snap and multi-brain **Staged Prefix Fusion** (`KvCacheFabric`).
+Tornus is not a 3D object generator. Its real value is **live runtime malleability inside rich, existing software**—wrapping real web apps (`tornus wrap`), local runtimes (`tornus connect`), or interactive 3D worlds (`tornus world`) so a user can reshape subsystems, mechanics, and workflows while the program keeps running, powered by **SubQ Savant + Snap** and multi-bank **Staged Prefix Fusion (`SPxF`)** over a **Staged Context Set**.
 
 ---
 
-## Three Architectural Gaps Exposed by the 3-Stage Stress Test
+## Three Architectural Gaps — Implemented & Live-Verified (2026-12-12)
 
-### 1. Pre-Build Knowledge & Reference Grounding Bridge
-- **Observation:** [engine/intentExpander.ts](engine/intentExpander.ts) expanded *"Recreate the Dam level from GoldenEye faithfully"* purely from LLM memory. Meanwhile, [engine/knowledgePipeline.ts](engine/knowledgePipeline.ts) currently only fetches Wikipedia digests *at runtime* when a running World module explicitly calls `runtime.ai.fetchKnowledge(...)`. Without external design/spatial grounding, the model improvised generic tropes instead of matching the real level's layout, spawn point, and progression.
-- **Upgrade:** Upgrade the Knowledge/Reference Bridge so `Auto-Spec` (or an upstream reference pass before Stage 1) pulls concrete domain blueprints—walkthroughs, spatial layouts, architecture docs, or target-app UI/API references—whenever a user asks for fidelity to an existing work or system, across both `world` and `wrap` modes.
+### 1. Pre-Build Knowledge & Reference Grounding Bridge — **SHIPPED & VERIFIED**
+- **Previous Gap:** `engine/intentExpander.ts` expanded prompts like *"Recreate the Dam level from GoldenEye faithfully"* purely from LLM memory, while `engine/knowledgePipeline.ts` only ran *at runtime* when a World module explicitly called `runtime.ai.fetchKnowledge(...)`.
+- **What Shipped:**
+  - Upgraded `KnowledgePipeline.fetchReferenceBlueprint(topic, focus)` in [engine/knowledgePipeline.ts](engine/knowledgePipeline.ts) to query MediaWiki `action=parse&prop=sections`, score the top 2 domain/structural body sections (e.g., `[Gameplay]`, `[Design]`, `[Inner Solar System]`, `[Common orbital elements]`), fetch them cleanly via `action=parse&section=N&prop=text`, and strip wiki HTML/TOC noise—bypassing MediaWiki's silent ~1,200-char `prop=extracts` lead-only clamp.
+  - Built `PreBuildGrounder` in [engine/preBuildGrounding.ts](engine/preBuildGrounding.ts) to run once before Stage 1 (cached in `TornusSession` for `0ms` reuse between Stage Plan Review and execution), emitting structured `sceneIntent`, a concrete `fidelityChecklist` (2–5 recognizable landmark/vantage/data invariants), Wikipedia blueprints, and pre-fetched visual assets in parallel with per-item timeouts.
+  - Surfaced the grounding strip live inside the **Stage Plan Review** card (`#plan-card` in [engine/hudInject.ts](engine/hudInject.ts)) with Wikipedia reference chips, local cached asset thumbnails, and fidelity anchors before the user clicks **Approve & Build**.
 
-### 2. Intent-Aware World Replacement vs. Additive Mutation
-- **Observation:** [engine/session.ts](engine/session.ts) instructs Stage 1 to create one new additive module, leaving existing starter modules (`courtyardCenterpiece.ts`, `environment.ts`) and player spawn intact. Unless the user explicitly asks to wipe the starter scene, additive bias blends new mechanics into the starter courtyard.
-- **Upgrade:** Teach `IntentExpander` + `TornusSession` to distinguish **additive feature drops** (keep existing state) from **full-scene / full-app conversions** (cleanly disable or replace starter environment/content modules and relocate spawn/camera/root state to match user intent, while preserving 1-click Undo and git checkpoint recovery).
+### 2. Intent-Aware World Replacement vs. Additive Mutation — **SHIPPED & VERIFIED**
+- **Previous Gap:** Additive stage rules left the starter courtyard, 8 pillars, floating orb, starter meadow, and spawn intact unless explicitly wiped—making full-level recreations feel bolted onto the starter room.
+- **What Shipped:**
+  - Added `scope.replaceStarterScene({ hideCourtyard, hideMeadow, hideSky, spawn, lookAt, walkRadius, getTerrainHeight })` in [world/src/runtime/core.ts](world/src/runtime/core.ts) and [world/src/runtime/types.ts](world/src/runtime/types.ts), coordinated with [world/src/modules/environment.ts](world/src/modules/environment.ts) (`starterSceneReplaced` + `__tornusCustomHdriBg`).
+  - Cleanly hides the starter courtyard/orb/meadow, removes the 8 static pillar Cannon-es physics bodies, expands walk bounds & Zero-G thresholds (`Math.max(85, activeWalkRadius + 25)`), teleports the player to the exact vantage point, and **automatically restores 100% of starter geometry, physics, sky dome, and spawn on Undo** (`scope.onCleanup`).
+  - Added a 1-click **`Mode: Replace Starter (Undo restores)` ↔ `Mode: Additive on Scene`** toggle in Stage Plan Review so the user always retains final override control, plus an additive-HDRI safeguard so additive prompts never overwrite the sky unless requested.
+  - **Live Undo Proof:** Built all 3 GoldenEye Dam stages (`replace_world`), then clicked **Undo** 3 times in Chrome (`Save (3) → Save (2) → Save (1) → Save`) — 100% of Dam meshes/overlays tore down and the starter courtyard, 8 pillars, floating orb, green hills, sky dome, and original spawn restored with `0` console errors and `0` network errors.
 
-### 3. External Module & Asset Ingestion Beyond Raw Primitives
-- **Observation:** Even with perfect spatial blueprints, generating complex characters, weapons, and domain visuals purely from raw Three.js `BoxGeometry` / procedural code hits an artificial fidelity wall.
-- **Upgrade:** Expand [engine/assetBridge.ts](engine/assetBridge.ts) and `--knowledge` / `--specialist` ingestion so Tornus can pull richer pre-built open-source modules, rigged/low-poly 3D meshes, UI component packages, and target-ecosystem libraries directly into the runtime rather than re-synthesizing everything from bare primitives.
+### 3. External Asset & Module Ingestion Beyond Raw Primitives — **SHIPPED & VERIFIED**
+- **Previous Gap:** Generating complex environments, textured materials, props, and visual boards purely from raw untextured primitives hit an artificial fidelity ceiling.
+- **What Shipped:**
+  - Added parallel `AssetBridge.preFetch()` with per-asset timeouts (`15s`), same-origin local preview thumbnails, Wikimedia SVG/vector support, and clean Wikimedia display-name sanitization in [engine/assetBridge.ts](engine/assetBridge.ts).
+  - Upgraded [world/src/runtime/assetClient.ts](world/src/runtime/assetClient.ts) with exact-ID fast lookup (`resolveQueryOrId`) and automatic `starter_sky_dome` hide/restore when `loadHDRI({ setBackground: true })` runs.
+  - Pre-fetched assets are downloaded to local same-origin disk cache **before Stage 1 starts coding**, and injected with exact IDs and zero-CORS `/api/tornus/assets/files/...` URLs into both Stage Planner and Brain A.
 
 ---
 
-## Immediate Competition Sprint (Through December 15, 2026)
+## Live Verification Summary (2026-12-12)
 
-1. **Non-3D `tornus wrap` Showcase:** Wrap a widely recognized, open-source non-3D application with rich baseline functionality and shape new live subsystems on top of it.
-2. **Multi-Brain Staged Prefix Fusion Showcase:** Demonstrate **Disjoint Prefix Residency + Context Pool** (`KvCacheFabric` / `--specialist` + Snap dispatch) live across multiple multi-million-token streams.
-3. **Demo Video & Public Submission:** Record live end-to-end footage across Modes 1–3, finalize docs/receipts, and publish cleanly.
+1. **Mode 1 (`world`) Grounded GoldenEye Dam (`session/2026-12-12-goldeneye-dam-grounded`):**
+   - `1,426` lines across 3 stages (`goldeneyeDam.ts`, `damStealth.ts`, `damFacility.ts`) in `5.4 min` total, `99.65%–99.81%` cached, **`$0.1028`** total build cost (`$0.276` incl. cold prime), `0` console/network errors.
+   - Spawned player directly on the textured concrete dam crest overlooking the spillway towers, alpine mountains, watchtower, patrolling guards, and facility gate — loading **`18/18` HTTP 200** real Poly Haven CC0 files (`fouriesburg_mountain_cloudy` HDRI, `concrete` 4-map PBR, `rusty_metal_sheet` 4-map PBR, `Barrel_01` GLTF + `.bin` + PBR maps).
+2. **Mode 2 (`wrap` on Excalidraw) Grounded Solar System Explorer (`showcase/excalidraw-grounded-solar-system`):**
+   - `13.8s` Pre-Build Grounding (`$0.00043`) surfaced `2` Wikipedia blueprints (`Solar System`, `Orbital elements`) + `4` cached NASA Wikimedia images (`Earth`, `Mars`, `Jupiter`, `Saturn`) with live thumbnails in Stage Plan Review.
+   - `1,260` lines across 3 stages in `6.9 min`, `99.55%–99.83%` cached, **`$0.0694`** build cost, `0` self-repairs, `0` `tsc` errors, `12/12` HTTP 200 local Wikimedia image loads, stamping real Cassini/Juno/NASA imagery directly onto the live Excalidraw canvas.
+3. **Mode 2 Live 5-Bank `SPxF` on Excalidraw (`showcase/excalidraw-spxf-shader-ballistics-fabric`):**
+   - One-click **`SPxF`** button warmed **`8.72M` simultaneous hot tokens** across `5/5` Prefix Banks (`1.58M` `mutable-tail` + `0.79M`, `1.98M`, `2.14M`, `2.20M` `frozen`) with real-time circular loading donuts, in-flight `4.0M` ITPM reservation, `135s` multi-bank keep-warm pacing, and graceful keep-warm handoff (`awaitKeepWarmGracefully()`).
+   - Built a 60fps WebGL2 chromatic-dispersion **Shader Lens** (`Glass` / `Thermal` / `CRT` / `Emboss`) consulting the `1.98M` `Web Platform & React` frozen bank (`99.984%` / `99.995%` cached, `$0.021`/hop) and rendering verified cross-bank citations (`[S0106]`, `[S0014]`) despite `node_modules/` occupying `0` tokens in Brain A.
+
+---
+
+## Next / Stretch Opportunities
+
+1. **Dynamic Multi-Bank `SPxF` Orchestration:** Expose a declarative `SPxF` bank-routing contract so external hosts can attach task-specific frozen reference/asset/spec banks on demand without editing `tornus.json`.
+2. **Rich Open 3D Character/Rig Library Integration:** Extend `AssetBridge` beyond Poly Haven CC0 props/textures/HDRIs to curated CC0 rigged character/vehicle packs (e.g., Kenney / Quaternius GLB catalogs) for instant skinned NPCs and vehicles.
+3. **Demo Video & Public Submission:** Record live end-to-end footage across Modes 1–3 (`world` Grounded Dam + Undo, `wrap` Excalidraw + 1-click `8.72M` `SPxF` climb + Shader Lens / Fabric Lab / Solar System, `connect` Python TUI) and publish cleanly.
