@@ -577,12 +577,19 @@ export class KvCacheFabric {
   ): Promise<{ bankId: string; cachePct: number; halted: boolean; elapsedMs: number; usd: number } | null> {
     if (!this.active || (this.primingNow && !allowDuringPrime)) return null;
     const now = Date.now();
+    // Queuing-theory pacing: with 3+ frozen banks sharing a 4M ITPM window, a full keep-warm cycle takes ~2.5-3m.
+    // Starting eligibility at 135s (~2m15s) keeps even the 4th bank in queue safely inside SubQ's 300s survival window.
+    let primedCount = 0;
+    for (const { brain } of this.banks.values()) {
+      if (brain.getStatus().primed) primedCount++;
+    }
+    const minIdleMs = primedCount >= 3 ? 135_000 : 185_000;
     let stalest: { id: string; brain: SpecialistBrain; idleMs: number; tok: number } | null = null;
     for (const { id, brain } of this.banks.values()) {
       const st = brain.getStatus();
       if (!st.primed || st.busy || st.keepwarmHalted || !st.lastCacheTouchAt) continue;
       const idleMs = now - st.lastCacheTouchAt;
-      if (idleMs < 185_000) continue; // Refresh after ~3m05s idle so banks never drift past 5m TTL during builds
+      if (idleMs < minIdleMs) continue;
       const tok = st.lastMeasuredPromptTokens || st.estTokens;
       if (!stalest || idleMs > stalest.idleMs) {
         stalest = { id, brain, idleMs, tok };
