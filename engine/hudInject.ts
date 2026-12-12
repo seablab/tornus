@@ -670,10 +670,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border: 1px solid rgba(125, 211, 252, 0.35);
         color: #e0f2fe;
         font-size: 10.5px;
-        max-width: 240px;
+        max-width: 260px;
+      }
+      .grounding-chip-label {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        min-width: 0;
       }
       .grounding-chip img {
         width: 18px;
@@ -1425,7 +1428,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: 132px; }";
     const barPosCss =
       theme.barPosition === "bottom-dock"
-        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 142px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 144px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 142px; }" : "")
+        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 142px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 144px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 142px; }" : "")
         : theme.barPosition === "top-left"
           ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; } .spxf-card { top: 66px; left: 16px; right: auto; bottom: auto; transform: none; }"
           : theme.barPosition === "bottom-right"
@@ -2430,7 +2433,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       for (const r of refs) {
         const tip = (r.keyFacts && r.keyFacts[0]) || r.summary || r.title;
         chips.push(
-          '<span class="grounding-chip" title="' + escapeHtml(tip) + '">📖 ' + escapeHtml(r.title) + "</span>"
+          '<span class="grounding-chip" title="' + escapeHtml(tip) + '"><span class="grounding-chip-label">📖 ' + escapeHtml(r.title) + "</span></span>"
         );
       }
       for (const a of assets) {
@@ -2441,7 +2444,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         chips.push(
           '<span class="grounding-chip" title="' + escapeHtml(a.purpose + " (" + a.provider + "/" + a.kind + ": " + a.id + ")") + '">' +
             thumb +
-            escapeHtml(a.kind.toUpperCase() + ": " + (a.name || a.id)) +
+            '<span class="grounding-chip-label">' + escapeHtml(a.kind.toUpperCase() + ": " + (a.name || a.id)) + "</span>" +
             "</span>"
         );
       }

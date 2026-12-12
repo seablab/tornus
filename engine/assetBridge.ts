@@ -757,11 +757,25 @@ export class AssetBridge {
     const relPath = `wikimedia/image/${hash}${ext}`;
     const dl = await this.downloadToCache(targetUrl, relPath);
 
+    const rawBase = hit?.name ?? path.basename(parsed.pathname);
+    let cleanName = rawBase;
+    try {
+      cleanName = decodeURIComponent(rawBase);
+    } catch {
+      cleanName = rawBase;
+    }
+    cleanName = cleanName
+      .replace(/^\d+px-/i, "")
+      .replace(/\.[a-z0-9]{2,5}$/i, "")
+      .replace(/[_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
     return {
       id: hash,
       provider: "wikimedia",
       kind: "image",
-      name: hit?.name ?? path.basename(parsed.pathname),
+      name: cleanName || rawBase,
       resolution: "1k",
       license: hit?.license ?? "CC / Public Domain",
       attribution: hit?.attribution ?? "Wikimedia Commons",
@@ -815,6 +829,7 @@ export class AssetBridge {
             const localPreview = bundle.urls.image || bundle.urls.diffuse || top.thumbnailUrl;
             return {
               ...bundle,
+              name: top.name || bundle.name,
               purpose: req.purpose || top.name,
               thumbnailUrl: localPreview,
               query: req.query,
