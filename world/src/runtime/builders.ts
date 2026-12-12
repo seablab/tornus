@@ -223,3 +223,112 @@ export function extrudeFootprint(
   return geo;
 }
 
+/**
+ * Create a color-accurate, fog-immune procedural cloudy sky dome (`SRGBColorSpace`, `toneMapped: false`)
+ * so brooding twilight, overcast alpine, sunset, or stormy skies always render at their true target palette
+ * without raw-ShaderMaterial linear-vs-sRGB blackout bugs. Follow camera via `dome.position.copy(runtime.camera.position)`.
+ */
+export function createCloudySkyDome(opts?: {
+  topColor?: string;
+  horizonColor?: string;
+  bottomColor?: string;
+  cloudColor?: string;
+  cloudOpacity?: number;
+  radius?: number;
+}): THREE.Mesh {
+  const top = opts?.topColor ?? "#263f66";
+  const horizon = opts?.horizonColor ?? "#4e6785";
+  const bottom = opts?.bottomColor ?? "#1d2a3a";
+  const cloud = opts?.cloudColor ?? "#9ab0c9";
+  const cloudOpacity = opts?.cloudOpacity ?? 0.34;
+  const radius = opts?.radius ?? 880;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0.0, top);
+  grad.addColorStop(0.46, horizon);
+  grad.addColorStop(0.54, horizon);
+  grad.addColorStop(1.0, bottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Soft layered atmospheric cloud streaks in upper hemisphere
+  ctx.save();
+  ctx.globalAlpha = cloudOpacity;
+  for (let i = 0; i < 64; i++) {
+    const cx = ((i * 197) % 1024);
+    const cy = 28 + ((i * 83) % 210);
+    const rx = 70 + ((i * 53) % 165);
+    const ry = 10 + ((i * 29) % 26);
+    const rg = ctx.createRadialGradient(cx, cy, ry * 0.15, cx, cy, rx);
+    rg.addColorStop(0, cloud);
+    rg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, ((i % 5) - 2) * 0.04, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 20), mat);
+  mesh.name = "tornus_cloudy_sky_dome";
+  mesh.renderOrder = -10;
+  return mesh;
+}
+
+/**
+ * Create crisp industrial hazard-stripe texture (red/white or yellow/black diagonal stripes)
+ * for concrete checkpoints, bunkers, doors, and barriers.
+ */
+export function createHazardStripeTexture(opts?: {
+  primary?: string;
+  secondary?: string;
+  stripes?: number;
+  repeat?: number;
+}): THREE.CanvasTexture {
+  const primary = opts?.primary ?? "#9e3333";
+  const secondary = opts?.secondary ?? "#b8bcbf";
+  const stripes = opts?.stripes ?? 6;
+  return createProceduralTexture(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = secondary;
+      ctx.fillRect(0, 0, s, s);
+      ctx.fillStyle = primary;
+      const step = s / stripes;
+      for (let i = -stripes; i < stripes * 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * step, 0);
+        ctx.lineTo((i + 0.48) * step, 0);
+        ctx.lineTo((i - 0.52) * step, s);
+        ctx.lineTo((i - 1.0) * step, s);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Subtle weathered concrete grime overlay
+      ctx.fillStyle = "rgba(25, 28, 32, 0.22)";
+      for (let k = 0; k < 220; k++) {
+        ctx.fillRect((k * 73) % s, (k * 137) % s, 3, 2);
+      }
+    },
+    opts?.repeat ?? 1
+  );
+}
+

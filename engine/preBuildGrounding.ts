@@ -259,6 +259,15 @@ export function formatGroundingForExpander(
   return parts.join("\n\n");
 }
 
+function liftHexColor(hex: string, factor: number, minVal = 48): string {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!m) return hex;
+  const ch = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)].map((v) =>
+    Math.max(minVal, Math.min(235, Math.round(v * factor)))
+  );
+  return "#" + ch.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
 export function formatGroundingForExecutor(
   bundle: PreBuildGroundingBundle | null | undefined,
   mode: "world" | "wrap"
@@ -284,14 +293,18 @@ export function formatGroundingForExecutor(
 
   if (bundle.visualPalette && mode === "world") {
     const vp = bundle.visualPalette;
+    const skyTopLifted = vp.mood === "dark_moody" ? liftHexColor(vp.skyTop, 1.35, 36) : vp.skyTop;
+    const horizonLifted = vp.mood === "dark_moody" ? liftHexColor(vp.horizonMid, 1.45, 42) : vp.horizonMid;
+    const pbrWallTint = vp.mood === "dark_moody" ? liftHexColor(vp.structureLower, 2.3, 98) : vp.structureLower;
+    const pbrGroundTint = vp.mood === "dark_moody" ? liftHexColor(vp.groundBottom, 2.0, 82) : vp.groundBottom;
     parts.push(
       `MEASURED REFERENCE VISUAL PALETTE & LIGHTING (sampled directly from ${vp.sampledImages} real reference screenshot(s) — MATCH THIS LOOK!):\n` +
         `- Mood: ${vp.mood} (mean luminance ${vp.meanLuminance})\n` +
-        `- Sky Top: ${vp.skyTop} | Far Horizon / Mountains: ${vp.horizonMid} | Structures / Concrete / Walls: ${vp.structureLower} | Road / Ground: ${vp.groundBottom}\n` +
+        `- Measured Reference Hexes -> Sky Top: ${vp.skyTop} | Horizon/Mountains: ${vp.horizonMid} | Walls/Concrete: ${vp.structureLower} | Road/Ground: ${vp.groundBottom}\n` +
         (vp.mood === "dark_moody" || vp.mood === "overcast_cool"
-          ? `- LIGHTING DIRECTIVE: Build a brooding, high-contrast sky dome / gradient from ${vp.skyTop} down to ${vp.horizonMid} with matching dark atmospheric fog (${vp.horizonMid}), cool directional light + low ambient, and NEVER set a bright daytime HDRI as \`setBackground: true\` (use HDRI only as subtle \`setEnvironment: true, setBackground: false\` with low \`envMapIntensity: 0.35\`).\n` +
-            `- SURFACE TINTING DIRECTIVE: Pass \`color\` tint into \`runtime.assets.loadPBRMaterial(id, { repeat, color })\` (e.g., \`color: "${vp.structureLower}"\` or \`"${vp.groundBottom}"\`, slightly lifted ~1.25x for PBR albedo readability) so Poly Haven normal/roughness/AO maps look dark, gritty, and faithful instead of bleached white!`
-          : `- LIGHTING DIRECTIVE: Tune sky, fog, directional light, and \`loadPBRMaterial\` color tints to match the measured reference palette (${vp.skyTop} / ${vp.horizonMid} / ${vp.structureLower} / ${vp.groundBottom}).`)
+          ? `- SKY & FOG DIRECTIVE (CRITICAL — NEVER USE RAW UN-ENCODED DARK ShaderMaterial OR BLACK SKY!): Use Layer-1 \`const skyDome = createCloudySkyDome({ topColor: "${skyTopLifted}", horizonColor: "${horizonLifted}", bottomColor: "${vp.horizonMid}", cloudColor: "#9eb3cc", cloudOpacity: 0.36 }); scope.addObject(skyDome);\` (update \`skyDome.position.copy(runtime.camera.position)\` in \`scope.onUpdate\`) + \`runtime.scene.background = new THREE.Color("${horizonLifted}")\` + \`runtime.scene.fog = new THREE.FogExp2("${horizonLifted}", 0.0045)\` + cool crisp directional light (\`intensity: 1.15\`) + hemisphere light (\`intensity: 0.72\`) so architecture and characters stay crisply legible against a brooding moody overcast sky! Use HDRI ONLY as subtle \`setEnvironment: true, setBackground: false\` (\`envMapIntensity: 0.45\`).\n` +
+            `- PBR SURFACE TINTING & ARCHITECTURAL CRAFT: Pass calibrated PBR albedo tints into \`runtime.assets.loadPBRMaterial(id, { repeat, color: "${pbrWallTint}", envMapIntensity: 0.45 })\` for concrete/walls and \`color: "${pbrGroundTint}"\` for dark asphalt roadways (NEVER multiply a dark texture by #2c2c2c which turns it pitch black!). Use \`createHazardStripeTexture()\` from \`../runtime/builders\` on checkpoint walls/bunker aprons, keep any terrain mesh strictly BELOW road/deck surfaces (\`y <= deckY - 1.5\`) so terrain NEVER bleeds through roadways, and sculpt jagged slate-blue rocky cliff/mountain silhouettes around the horizon rather than flat white snow sheets!`
+          : `- LIGHTING DIRECTIVE: Use \`createCloudySkyDome({ topColor: "${vp.skyTop}", horizonColor: "${vp.horizonMid}" })\` from \`../runtime/builders\` and tune fog, lighting, and \`loadPBRMaterial\` tints to match the measured reference palette.`)
     );
   }
 
@@ -322,7 +335,8 @@ export function formatGroundingForExecutor(
             : `- [HDRI · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: true }); scope.onCleanup(() => hdri.dispose());\``;
         }
         if (a.kind === "texture") {
-          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4]${isMoody ? `, color: "${bundle.visualPalette!.structureLower}", envMapIntensity: 0.38` : ""} });\``;
+          const pbrTint = isMoody ? liftHexColor(bundle.visualPalette!.structureLower, 2.3, 98) : "";
+          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4]${isMoody ? `, color: "${pbrTint}", envMapIntensity: 0.45` : ""} });\``;
         }
         if (a.kind === "model") {
           return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const m = await runtime.assets.loadModel("${a.id}", { targetHeight: 1.4 }); scope.addObject(m.group);\``;

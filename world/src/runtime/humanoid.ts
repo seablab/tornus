@@ -514,11 +514,16 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
   const leftArm = buildArm(-0.235);
   const rightArm = buildArm(0.235);
 
-  // Attach held weapon/equipment to right hand socket
+  // Attach held weapon/equipment to right hand socket.
+  // Wrap in a mount rotated +PI/2 on X so when the arm bends forward (totalX = -PI/2),
+  // the weapon's +Z barrel axis points DEAD HORIZONTAL FORWARD (+Z), never straight up at the sky!
   const equip = buildEquipmentMesh(weaponKind);
+  const weaponMount = new THREE.Group();
+  weaponMount.rotation.x = Math.PI / 2;
+  weaponMount.position.set(-0.02, -0.04, 0.02);
+  rightArm.hand.add(weaponMount);
   if (equip) {
-    equip.group.position.set(-0.02, -0.02, 0.04);
-    rightArm.hand.add(equip.group);
+    weaponMount.add(equip.group);
   }
 
   const scale = opts.scale ?? 1.0;
@@ -650,38 +655,44 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
     head.rotation.x = THREE.MathUtils.lerp(head.rotation.x, -targetPitch * 0.4, safeDt * 7);
 
     // 3. Articulated arms & two-handed weapon stance
+    // Coordinate reminder: leftArm is at x = -0.235, rightArm is at x = +0.235.
+    // Negative X rotation swings arm forward (+Z). With weaponMount.rotation.x = +PI/2,
+    // shoulder.x + elbow.x = -PI/2 (-1.57) points the rifle DEAD HORIZONTAL FORWARD (+Z)!
+    // For leftArm (x < 0), POSITIVE Z (+0.35) & POSITIVE Y (+0.45) pull the arm INWARD across the chest to support the handguard.
     if (hasTwoHanded) {
-      // Relaxed patrol carry across chest vs raised shoulder-aim firing pose
-      const rShoulderX = THREE.MathUtils.lerp(-0.52, -1.28 - targetPitch, aimBlend) - recoil * 0.16;
-      const rShoulderY = THREE.MathUtils.lerp(0.32, 0.12, aimBlend);
-      const rElbowX = THREE.MathUtils.lerp(-0.95, -0.34, aimBlend) + recoil * 0.12;
+      // Relaxed two-handed patrol carry angled slightly downward/across chest vs level shoulder-aim firing pose
+      const rShoulderX = THREE.MathUtils.lerp(-0.42, -1.18 - targetPitch, aimBlend) - recoil * 0.14;
+      const rShoulderY = THREE.MathUtils.lerp(-0.18, -0.06, aimBlend);
+      const rShoulderZ = THREE.MathUtils.lerp(-0.08, -0.04, aimBlend);
+      const rElbowX = THREE.MathUtils.lerp(-0.92, -0.38, aimBlend) + recoil * 0.1;
 
-      const lShoulderX = THREE.MathUtils.lerp(-0.68, -1.22 - targetPitch, aimBlend) - recoil * 0.12;
-      const lShoulderY = THREE.MathUtils.lerp(-0.48, -0.42, aimBlend);
-      const lShoulderZ = THREE.MathUtils.lerp(-0.18, -0.12, aimBlend);
-      const lElbowX = THREE.MathUtils.lerp(-0.85, -0.58, aimBlend);
+      const lShoulderX = THREE.MathUtils.lerp(-0.56, -1.12 - targetPitch, aimBlend) - recoil * 0.1;
+      const lShoulderY = THREE.MathUtils.lerp(0.46, 0.36, aimBlend);
+      const lShoulderZ = THREE.MathUtils.lerp(0.24, 0.16, aimBlend);
+      const lElbowX = THREE.MathUtils.lerp(-0.82, -0.44, aimBlend);
 
-      rightArm.shoulder.rotation.set(rShoulderX, rShoulderY, 0.05);
+      rightArm.shoulder.rotation.set(rShoulderX, rShoulderY, rShoulderZ);
       rightArm.elbow.rotation.set(rElbowX, 0, 0);
       leftArm.shoulder.rotation.set(lShoulderX, lShoulderY, lShoulderZ);
       leftArm.elbow.rotation.set(lElbowX, 0, 0);
       if (equip) {
+        // Patrol: angled slightly across chest (-0.42 Y, slight down pitch); Aim: straight forward at target!
         equip.group.rotation.set(
-          THREE.MathUtils.lerp(0.35, 0.04, aimBlend),
-          THREE.MathUtils.lerp(-0.55, -0.08, aimBlend),
+          THREE.MathUtils.lerp(0.18, 0.0, aimBlend),
+          THREE.MathUtils.lerp(-0.48, -0.04, aimBlend),
           0
         );
       }
     } else if (weaponKind !== "none") {
-      // One-handed pistol/flashlight/sword carry + raised aim
-      const swing = isMoving ? Math.sin(walkPhase) * 0.35 * (1 - aimBlend) : 0;
+      // One-handed pistol/flashlight/sword carry + raised horizontal aim
+      const swing = isMoving ? Math.sin(walkPhase) * 0.32 * (1 - aimBlend) : 0;
       rightArm.shoulder.rotation.set(
-        THREE.MathUtils.lerp(-0.28 + swing, -1.48 - targetPitch, aimBlend) - recoil * 0.22,
+        THREE.MathUtils.lerp(-0.3 + swing, -1.35 - targetPitch, aimBlend) - recoil * 0.2,
         0,
-        0.04
+        -0.04
       );
-      rightArm.elbow.rotation.set(THREE.MathUtils.lerp(-0.48, -0.14, aimBlend), 0, 0);
-      leftArm.shoulder.rotation.set(-swing - aimBlend * 0.35, 0, -0.05);
+      rightArm.elbow.rotation.set(THREE.MathUtils.lerp(-0.65, -0.22, aimBlend), 0, 0);
+      leftArm.shoulder.rotation.set(-swing - aimBlend * 0.35, aimBlend * 0.2, aimBlend * 0.12);
       leftArm.elbow.rotation.set(-0.25 - aimBlend * 0.45, 0, 0);
     } else {
       const swing = isMoving ? Math.sin(walkPhase) * 0.45 : 0;
@@ -761,9 +772,13 @@ export function createFirstPersonWeapon(
   const sleeveMat = makeMat(opts.sleeveColor ?? 0x1b2028, 0.78, 0.08);
   const cuffMat = makeMat(0xe2e6eb, 0.75, 0.05);
   const handMat = makeMat(opts.handColor ?? 0xcfa07e, 0.72, 0.02);
-  const darkSteel = makeMat(opts.accentColor ?? 0x181b20, 0.28, 0.86);
-  const gunmetal = makeMat(0x282c34, 0.36, 0.78);
-  const woodMat = makeMat(0x5b3720, 0.72, 0.06);
+  const darkSteel = makeMat(opts.accentColor ?? 0x262c35, 0.24, 0.88, {
+    emissive: 0x0b0e14,
+    emissiveIntensity: 0.4,
+  });
+  const gunmetal = makeMat(0x363d48, 0.34, 0.8);
+  const brightEdge = makeMat(0x636e7d, 0.22, 0.92);
+  const woodMat = makeMat(0x6b4125, 0.72, 0.06);
 
   const muzzle = new THREE.Object3D();
   const flashMat = new THREE.MeshBasicMaterial({
@@ -798,9 +813,16 @@ export function createFirstPersonWeapon(
     frame.position.set(0, -0.008, -0.05);
     weaponRig.add(frame);
 
-    slideMesh = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.032, 0.19), darkSteel);
+    slideMesh = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.032, 0.195), darkSteel);
     slideMesh.position.set(0, 0.02, -0.055);
     weaponRig.add(slideMesh);
+    // Crisp specular top rib + hammer + trigger guard for recognizable pistol silhouette
+    const topRib = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.006, 0.185), brightEdge);
+    topRib.position.set(0, 0.037, -0.055);
+    weaponRig.add(topRib);
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.028, 0.048), gunmetal);
+    guard.position.set(0, -0.032, -0.036);
+    weaponRig.add(guard);
 
     const rearSightL = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.009, 0.01), darkSteel);
     rearSightL.position.set(-0.011, 0.04, 0.03);
@@ -870,10 +892,10 @@ export function createFirstPersonWeapon(
     }
   });
 
-  const hipPos = new THREE.Vector3(0.21, -0.21, -0.36);
-  const adsPos = new THREE.Vector3(0.0, -0.145, -0.32);
+  const hipPos = new THREE.Vector3(0.165, -0.155, -0.39);
+  const adsPos = new THREE.Vector3(0.0, -0.125, -0.34);
   pivot.position.copy(hipPos);
-  pivot.rotation.set(0.02, 0.08, 0);
+  pivot.rotation.set(0.04, 0.15, -0.04);
   camera.add(pivot);
 
   let bobPhase = 0;
@@ -910,9 +932,9 @@ export function createFirstPersonWeapon(
 
     pivot.position.set(targetX, targetY, targetZ);
     pivot.rotation.set(
-      THREE.MathUtils.lerp(0.02, 0.0, aimBlend) + recoil * 0.16 - (reloadTimer > 0 ? Math.sin((reloadTimer / reloadDur) * Math.PI) * 0.45 : 0),
-      THREE.MathUtils.lerp(0.08, 0.0, aimBlend),
-      reloadTimer > 0 ? Math.sin((reloadTimer / reloadDur) * Math.PI) * 0.35 : 0
+      THREE.MathUtils.lerp(0.04, 0.0, aimBlend) + recoil * 0.18 - (reloadTimer > 0 ? Math.sin((reloadTimer / reloadDur) * Math.PI) * 0.45 : 0),
+      THREE.MathUtils.lerp(0.15, 0.0, aimBlend),
+      THREE.MathUtils.lerp(-0.04, 0.0, aimBlend) + (reloadTimer > 0 ? Math.sin((reloadTimer / reloadDur) * Math.PI) * 0.35 : 0)
     );
 
     if (slideMesh) {

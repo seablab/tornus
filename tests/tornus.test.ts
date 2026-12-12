@@ -1688,7 +1688,8 @@ test("Multi-Wiki Blueprints (StrategyWiki/Fandom SSRF allowlist), Pixel Visual P
   );
   assert.match(execMoody, /MEASURED REFERENCE VISUAL PALETTE/);
   assert.match(execMoody, /setBackground: false/);
-  assert.match(execMoody, /color: "#313234"/);
+  assert.match(execMoody, /createCloudySkyDome/);
+  assert.match(execMoody, /color: "#717378"/);
   assert.match(execMoody, /runtime\.createHumanoid/);
   assert.match(execMoody, /runtime\.createFirstPersonWeapon/);
 

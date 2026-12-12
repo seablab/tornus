@@ -210,17 +210,21 @@ export const environmentModule: WorldModule = {
   },
 
   update(_dt: number, elapsed: number, runtime: TornusRuntime) {
-    if (motes) {
-      motes.rotation.y = elapsed * 0.02;
-      motes.position.y = Math.sin(elapsed * 0.45) * 0.12;
-    }
-
-    // Seamless atmosphere-to-deep-space transition based on camera distance from courtyard (no snowglobe!)
     const replaced = runtime.shared.get("starterSceneReplaced") as
       | { hideCourtyard?: boolean; hideMeadow?: boolean; hideSky?: boolean }
       | undefined;
+
+    if (motes) {
+      motes.visible = !replaced?.hideCourtyard;
+      if (motes.visible) {
+        motes.rotation.y = elapsed * 0.02;
+        motes.position.y = Math.sin(elapsed * 0.45) * 0.12;
+      }
+    }
+
+    // Seamless atmosphere-to-deep-space transition based on camera distance from courtyard (disabled when a full-world replacement owns atmosphere)
     const dist = runtime.camera.position.length();
-    const spaceBlend = THREE.MathUtils.smoothstep(dist, 75, 340);
+    const spaceBlend = replaced ? 0 : THREE.MathUtils.smoothstep(dist, 75, 340);
     runtime.shared.set("spaceBlend", spaceBlend);
     const customSky = Boolean(
       replaced?.hideSky ||
