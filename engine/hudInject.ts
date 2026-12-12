@@ -1801,7 +1801,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               <span>\${h.filesChanged.length} file(s)</span>
               \${h.snapRoute ? '<span style="color:#c4b5fd;">SNAP ' + h.snapRoute.latencyMs + 'ms: ' + escapeHtml(h.snapRoute.scope) + '</span>' : ''}
               \${h.specExpanded ? '<span style="color:#90cdf4;">Auto-Spec ' + (h.specExpanded.elapsedMs/1000).toFixed(1) + 's</span>' : ''}
-              \${h.specialistConsulted ? '<span style="color:#7dd3fc;">Brain B ' + h.specialistConsulted.cachePct.toFixed(0) + '%</span>' : ''}
+              \${h.specialistConsulted ? '<span style="color:#7dd3fc;">SPxF ' + escapeHtml(h.specialistConsulted.label || "Bank") + ' ' + h.specialistConsulted.cachePct.toFixed(0) + '%</span>' : ''}
               \${h.selfRepaired ? '<span style="color:#fbd38d;">pre-commit repaired</span>' : ''}
               \${h.autoHealed ? '<span style="color:#9ae6b4;">runtime auto-healed</span>' : ''}
             </div>
@@ -1836,6 +1836,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     snapRoutePill.style.display = "none";
 
     let reasoningBuf = "";
+    let turnConsultedBank = null;
     activeAbortController = new AbortController();
     try {
       const resp = await fetch(url, {
@@ -1908,6 +1909,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             progressPhase.textContent = evt.message || evt.phase;
             const prevConsult = activeConsultingBankId;
             activeConsultingBankId = evt.phase === "specialist" && evt.bankId ? evt.bankId : null;
+            if (activeConsultingBankId) {
+              const liveB = spxfLiveMap.get(activeConsultingBankId);
+              const snapB = lastStatusSnapshot?.fabric?.banks?.find((b) => b.id === activeConsultingBankId);
+              turnConsultedBank = {
+                id: activeConsultingBankId,
+                label: liveB?.label || snapB?.label || activeConsultingBankId,
+                tokens:
+                  liveB?.measuredTokens ||
+                  snapB?.status?.lastMeasuredPromptTokens ||
+                  liveB?.estTokens ||
+                  snapB?.status?.estTokens ||
+                  0,
+              };
+            }
             if (prevConsult !== activeConsultingBankId && spxfCard.classList.contains("open")) {
               renderSpxfPanel(lastStatusSnapshot);
             }
@@ -1928,7 +1943,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               const sec = ((evt.elapsedMs || 0) / 1000).toFixed(0);
               const ctxTok = lastStatusSnapshot ? (lastStatusSnapshot.lastMeasuredPromptTokens || lastStatusSnapshot.estContextTokens || 0) : 0;
               const ctxLabel = ctxTok >= 100_000 ? (ctxTok / 1_000_000).toFixed(2) + "M" : "full";
-              thoughtStream.textContent = "Savant thinking over " + ctxLabel + " context (" + Number(evt.tokens || 0).toLocaleString() + " thinking steps · " + sec + "s)...";
+              const steps = Number(evt.tokens || 0).toLocaleString();
+              if (turnConsultedBank) {
+                const bTok = turnConsultedBank.tokens >= 100_000 ? " (" + (turnConsultedBank.tokens / 1_000_000).toFixed(2) + "M)" : "";
+                thoughtStream.textContent =
+                  "Brain A (" + ctxLabel + ") fusing SpecialistBrief from " + turnConsultedBank.label + bTok + " (" + steps + " steps · " + sec + "s)...";
+              } else if (lastStatusSnapshot?.fabric?.active && (lastStatusSnapshot.fabric.activeBrains || 1) > 1) {
+                const hotLabel = ((lastStatusSnapshot.hotContextTokens || 0) / 1_000_000).toFixed(2) + "M";
+                thoughtStream.textContent =
+                  "Brain A thinking over " + ctxLabel + " live code (" + hotLabel + " SPxF set warm · " + steps + " steps · " + sec + "s)...";
+              } else {
+                thoughtStream.textContent = "Savant thinking over " + ctxLabel + " context (" + steps + " thinking steps · " + sec + "s)...";
+              }
             }
           } else if (evt.type === "content") {
             const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);

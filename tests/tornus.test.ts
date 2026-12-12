@@ -1452,6 +1452,7 @@ test("Staged Prefix Fusion (SPxF) manifest schema, byte-0 bank framing, standby/
     assert.match(js, /makePanelDraggable\(chatCard, chatHdr\)/, "Co-Creation chat panel must be freely draggable");
     assert.match(js, /stacked-above-progress/, "SPxF card must stack cleanly above progress card when not dragged");
     assert.match(js, /Consulting…/, "SPxF panel must highlight whichever frozen bank Snap is actively consulting");
+    assert.match(js, /fusing SpecialistBrief from/, "Reasoning status line must honestly attribute Brain A + consulted SPxF bank");
     assert.doesNotMatch(js, /KV Cache Fabric|Context Pool/, "HUD must not display retired pre-audit naming");
   }
 
