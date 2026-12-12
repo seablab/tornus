@@ -2322,13 +2322,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
 
     if (!isAutoHeal && !opts?.skipPlanReview && !opts?.approvedPlan && planReviewEnabled && lastStatusSnapshot?.autoSpec !== false) {
+      const planAbort = new AbortController();
+      activeAbortController = planAbort;
       try {
+        busy = true;
         sendBtn.disabled = true;
         sendBtn.textContent = "…";
+        startProgress("Grounding references, caching CC0/open assets & drafting stages...", 16000);
+        thoughtStream.textContent = "Checking scene intent, fetching external reference blueprints & pre-caching visual assets...";
         const pr = await fetch("/api/tornus/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ instruction: clean }),
+          signal: planAbort.signal,
         });
         if (pr.ok) {
           const data = await pr.json();
@@ -2343,16 +2349,36 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               sceneIntent: plan.grounding?.sceneIntent || "additive",
             };
             renderPlanReviewCard();
+            finishProgress(true, "Plan ready for review");
+            progressCard.classList.remove("active");
+            syncSpxfStack();
             planCard.classList.add("open");
             chatCard.classList.remove("open");
+            busy = false;
+            activeAbortController = null;
             sendBtn.disabled = false;
             sendBtn.textContent = "↑";
             return;
           }
         }
-      } catch {
-        // Proceed straight to mutation if plan preview fails
+        finishProgress(true, "Starting build...");
+        progressCard.classList.remove("active");
+        syncSpxfStack();
+      } catch (err) {
+        finishProgress(false, "Plan preview cancelled");
+        progressCard.classList.remove("active");
+        syncSpxfStack();
+        if (planAbort.signal.aborted) {
+          busy = false;
+          activeAbortController = null;
+          sendBtn.disabled = false;
+          sendBtn.textContent = "↑";
+          return;
+        }
+        // Proceed straight to mutation if plan preview fails for non-cancel reason
       } finally {
+        busy = false;
+        activeAbortController = null;
         sendBtn.disabled = false;
         sendBtn.textContent = "↑";
       }

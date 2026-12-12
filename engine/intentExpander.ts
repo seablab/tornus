@@ -198,21 +198,26 @@ export class IntentExpander {
         ],
         {
           runName: "tornus_intent_plan",
-          maxTokens: 1600,
+          // SubQ Savant counts reasoning tokens inside max_tokens; give ample headroom when GROUNDING_CONTEXT is present
+          maxTokens: 2_800,
           reasoningEffort: "low",
-          timeoutMs: 32_000,
+          timeoutMs: 42_000,
           maxRetries: 1,
           signal: params.signal,
         }
       );
       const elapsedMs = Math.round(performance.now() - t0);
       const parsed = parseExpandedSpecJson(res.content, clean);
+      if (!parsed.expanded && res.content.trim().length > 20 && !/"expand"\s*:\s*false/.test(res.content)) {
+        console.warn("[Tornus IntentExpander] Failed to parse staged plan JSON (len=" + res.content.length + ")");
+      }
       return {
         ...parsed,
         elapsedMs,
         estimatedUsd: res.usage.estimatedUsd,
       };
-    } catch {
+    } catch (err) {
+      console.warn("[Tornus IntentExpander] Plan call error:", err instanceof Error ? err.message : String(err));
       return {
         expanded: false,
         title: "",
