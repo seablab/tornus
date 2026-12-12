@@ -1497,15 +1497,26 @@ test("Roadmap Items 1-3: PreBuildGrounding intent/reference/asset formatting, re
     "additive"
   );
 
-  // Explicit user additive override beats LLM replace_world suggestion
+  // Explicit user additive override beats LLM replace_world suggestion and drops unrequested HDRI sky overwrite
   const probeOverride = parseGroundingProbeJson(
-    '{"sceneIntent":"replace_world","sceneIntentReason":"Big build","referenceQueries":[{"topic":"GoldenEye 007","focus":"Dam mission layout"},{"topic":"Contra Dam","focus":"height and spillway"},{"topic":"Third ignored","focus":"x"}],"assetQueries":[{"query":"concrete","kind":"texture","purpose":"dam wall"},{"query":"overcast mountain","kind":"hdri","purpose":"sky"},{"query":"metal barrel","kind":"model","purpose":"guard post"}]}',
+    '{"sceneIntent":"replace_world","sceneIntentReason":"Big build","fidelityChecklist":["Tunnel approach overlooking guard post","Three spillway towers across dam crest"],"referenceQueries":[{"topic":"GoldenEye 007","focus":"Dam mission layout"},{"topic":"Contra Dam","focus":"height and spillway"},{"topic":"Third ignored","focus":"x"}],"assetQueries":[{"query":"concrete","kind":"texture","purpose":"dam wall"},{"query":"overcast mountain","kind":"hdri","purpose":"sky"},{"query":"metal barrel","kind":"model","purpose":"guard post"}]}',
     "Keep the courtyard and add a small dam diorama next to the orb",
     "world"
   );
   assert.equal(probeOverride.sceneIntent, "additive", "Explicit user additive phrase must override replace_world");
   assert.equal(probeOverride.referenceQueries.length, 2, "Reference queries must cap cleanly at 2");
-  assert.equal(probeOverride.assetQueries.length, 3);
+  assert.equal(probeOverride.assetQueries.length, 2, "Unrequested HDRI must be stripped on additive prompts without sky request");
+  assert.equal(probeOverride.assetQueries.some((q) => q.kind === "hdri"), false);
+  assert.equal(probeOverride.fidelityChecklist.length, 2);
+
+  // Full-world replacement preserves HDRI sky + fidelity checklist
+  const probeReplace = parseGroundingProbeJson(
+    '{"sceneIntent":"replace_world","sceneIntentReason":"Full recreation","fidelityChecklist":["Start at tunnel overlook","Spillway towers and bungee platform"],"referenceQueries":[{"topic":"GoldenEye 007","focus":"Dam mission"}],"assetQueries":[{"query":"concrete","kind":"texture","purpose":"dam wall"},{"query":"overcast mountain","kind":"hdri","purpose":"moody mountain sky"}]}',
+    "Recreate the Dam level from GoldenEye 007 faithfully",
+    "world"
+  );
+  assert.equal(probeReplace.sceneIntent, "replace_world");
+  assert.equal(probeReplace.assetQueries.some((q) => q.kind === "hdri"), true, "replace_world prompts must retain HDRI sky assets");
 
   // Wrap mode normalizes replace_world -> replace_feature and restricts non-3D wrap asset kinds
   const wrapProbe = parseGroundingProbeJson(

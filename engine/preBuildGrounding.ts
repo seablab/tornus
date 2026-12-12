@@ -20,6 +20,8 @@ export interface GroundingAssetQuery {
 export interface GroundingPlanProbe {
   sceneIntent: SceneIntent;
   sceneIntentReason: string;
+  /** 2-5 concrete fidelity/layout invariants so the build hits the exact landmarks, vantage, and mechanics the user expects. */
+  fidelityChecklist: string[];
   referenceQueries: GroundingReferenceQuery[];
   assetQueries: GroundingAssetQuery[];
 }
@@ -51,6 +53,7 @@ export interface GroundedAsset {
 export interface PreBuildGroundingBundle {
   sceneIntent: SceneIntent;
   sceneIntentReason: string;
+  fidelityChecklist?: string[];
   references: GroundedReference[];
   assets: GroundedAsset[];
   elapsedMs: number;
@@ -93,6 +96,7 @@ export function parseGroundingProbeJson(
   const fallback: GroundingPlanProbe = {
     sceneIntent: explicit?.intent ?? "additive",
     sceneIntentReason: explicit?.reason ?? "Default additive mutation.",
+    fidelityChecklist: [],
     referenceQueries: [],
     assetQueries: [],
   };
@@ -110,6 +114,7 @@ export function parseGroundingProbeJson(
     const obj = JSON.parse(trimmed.slice(start, end + 1)) as {
       sceneIntent?: string;
       sceneIntentReason?: string;
+      fidelityChecklist?: unknown[];
       referenceQueries?: Array<{ topic?: string; focus?: string }>;
       assetQueries?: Array<{ query?: string; kind?: string; purpose?: string }>;
     };
@@ -142,10 +147,22 @@ export function parseGroundingProbeJson(
           .slice(0, 2)
       : [];
 
+    const fidelityChecklist: string[] = Array.isArray(obj.fidelityChecklist)
+      ? obj.fidelityChecklist
+          .map((item) => String(item ?? "").trim().slice(0, 140))
+          .filter((item) => item.length >= 6)
+          .slice(0, 5)
+      : [];
+
+    const wantsSkyChange = /\b(sky|hdri|sunset|sunrise|night|storm|overcast|fog|mood|atmosphere|lighting|weather|dawn|dusk|space|orbit)\b/i.test(
+      instruction
+    );
     const wants3dInWrap = /\b(3d|webgl|three\.?js|hdri|gltf|pbr|shader)\b/i.test(instruction);
     const allowedKinds = new Set<AssetKind>(
       mode === "world" || wants3dInWrap
-        ? ["hdri", "texture", "model", "image"]
+        ? sceneIntent === "replace_world" || wantsSkyChange
+          ? ["hdri", "texture", "model", "image"]
+          : ["texture", "model", "image"]
         : ["image", "texture"]
     );
 
@@ -169,7 +186,7 @@ export function parseGroundingProbeJson(
           .slice(0, 4)
       : [];
 
-    return { sceneIntent, sceneIntentReason, referenceQueries, assetQueries };
+    return { sceneIntent, sceneIntentReason, fidelityChecklist, referenceQueries, assetQueries };
   } catch {
     return fallback;
   }
@@ -188,6 +205,13 @@ export function formatGroundingForExpander(
     );
   } else if (bundle.sceneIntent === "replace_feature") {
     parts.push(`SCENE_INTENT: replace_feature (${bundle.sceneIntentReason}) — replace/redesign the target feature cleanly rather than duplicating it.`);
+  }
+
+  if (bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+    parts.push(
+      `FIDELITY & SPATIAL CHECKLIST (make sure the stages deliver these recognizable landmarks, vantage points, and mechanics faithfully):\n` +
+        bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
+    );
   }
 
   if (bundle.references.length > 0) {
@@ -219,6 +243,13 @@ export function formatGroundingForExecutor(
       `FULL-SCENE REPLACEMENT DIRECTIVE (${bundle.sceneIntentReason}):\n` +
         `- At the start of mount(), call \`scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if setting custom HDRI/sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: <e.g. 240>, getTerrainHeight: (x, z) => <ground elevation> })\`.\n` +
         `- This cleanly hides the starter stone courtyard, 8 pillars, floating blue orb, and starter meadow, places the player at the exact intended starting vantage point facing the focal architecture, and automatically restores everything on 1-click Undo! NEVER leave the starter courtyard or floating orb visible inside a full-scene replacement.`
+    );
+  }
+
+  if (bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+    parts.push(
+      `FIDELITY & LAYOUT INVARIANTS (deliver these specific recognizable spatial/visual/mechanical anchors faithfully):\n` +
+        bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
     );
   }
 
@@ -303,20 +334,21 @@ export class PreBuildGrounder {
 
     const assetHint =
       params.mode === "world"
-        ? `For 3D scenes, request up to 4 concrete CC0 Poly Haven assets when visuals matter: 1 "hdri" (sky/mood, e.g. "overcast mountain" or "night city"), 1-2 "texture" (concrete, stone, asphalt, metal, wood, snow), and 1-2 "model" (real props like "barrel", "crate", "lamp post", "tree", "bench", "rock"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names like "GoldenEye soldier" in Poly Haven!).`
-        : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs, e.g. "solar system diagram svg", "Saturn planet NASA", "Eiffel Tower blueprint") or "texture" if the user's request genuinely benefits from real external visual media/diagrams. Return [] for pure code/UI/physics/data tools!`;
+        ? `For 3D scenes, request up to 4 concrete CC0 Poly Haven assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (concrete, stone, asphalt, metal, wood, snow), and 1-2 "model" (real props like "barrel", "crate", "lamp post", "tree", "bench", "rock"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names like "GoldenEye soldier" in Poly Haven!).`
+        : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs) or "texture" if the user's request genuinely benefits from real external visual media/diagrams. When the user asks for a multi-item visual set (e.g. multiple planets, landmarks, instruments, or diagrams), emit 3-4 DISTINCT specific queries (e.g. "Earth globe NASA", "Mars planet NASA", "Jupiter planet NASA", "Saturn planet NASA") instead of one generic query! Return [] for pure code/UI/physics/data tools.`;
 
     const sys = [
       "You are Tornus's universal Pre-Build Grounding & Intent Analyzer for runtime-malleable software.",
-      "Given USER_REQUEST and APP_MODE, decide three things in ONE tiny JSON object (no markdown fences):",
-      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","referenceQueries":[{"topic":"<Wikipedia article/subject>","focus":"<layout, progression, architecture, physics, specs>"}],"assetQueries":[{"query":"<simple 1-3 word CC0 search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
+      "Given USER_REQUEST and APP_MODE, decide four things in ONE tiny JSON object (no markdown fences):",
+      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","fidelityChecklist":["<concrete landmark, starting vantage point, proportion, or signature mechanic the user expects>"],"referenceQueries":[{"topic":"<Wikipedia article/subject>","focus":"<layout, progression, architecture, physics, specs>"}],"assetQueries":[{"query":"<simple 1-3 word CC0/Wikimedia search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
       "Rules:",
-      "- Keep internal reasoning tiny (<40 words) and emit JSON immediately.",
+      "- Keep internal reasoning tiny (<45 words) and emit JSON immediately.",
       "- sceneIntent:",
       '  * "replace_world" (ONLY in world mode): user wants a distinct full scene, recreated game level, real-world landmark/environment, or complete world conversion where the starter stone courtyard & floating orb should be cleanly hidden (Undo restores it).',
       '  * "replace_feature": user asks to redesign/replace a specific existing component or subsystem.',
       '  * "additive": user wants to add a feature, tool, prop, NPC, vehicle, or panel onto the existing app/world.',
-      "- referenceQueries (0-2 items): ONLY add when the request references a real game level, real landmark/place, historical subject, real vehicle/aircraft/weapon specs, or scientific/engineering system where concrete external facts improve fidelity (e.g., for GoldenEye Dam -> GoldenEye 007 + Contra Dam; for solar system -> Solar System). Return [] for generic UI/abstract prompts.",
+      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable starting vantage point, spatial sequence, landmarks, or data invariants so the build feels truly faithful rather than generic!",
+      "- referenceQueries (0-2 items): ONLY add when the request references a real game level, real landmark/place, historical subject, real vehicle/aircraft/weapon specs, or scientific/engineering system where concrete external facts improve fidelity. Return [] for generic UI/abstract prompts.",
       `- assetQueries (0-4 items): ${assetHint}`,
     ].join("\n");
 
@@ -351,6 +383,7 @@ export class PreBuildGrounder {
       probe = {
         sceneIntent: explicit?.intent ?? "additive",
         sceneIntentReason: explicit?.reason ?? "Fallback additive intent.",
+        fidelityChecklist: [],
         referenceQueries: [],
         assetQueries: [],
       };
@@ -360,6 +393,7 @@ export class PreBuildGrounder {
       return {
         sceneIntent: probe.sceneIntent,
         sceneIntentReason: probe.sceneIntentReason,
+        fidelityChecklist: probe.fidelityChecklist,
         references: [],
         assets: [],
         elapsedMs: Math.round(performance.now() - t0),
@@ -428,6 +462,7 @@ export class PreBuildGrounder {
     return {
       sceneIntent: probe.sceneIntent,
       sceneIntentReason: probe.sceneIntentReason,
+      fidelityChecklist: probe.fidelityChecklist,
       references,
       assets,
       elapsedMs: Math.round(performance.now() - t0),

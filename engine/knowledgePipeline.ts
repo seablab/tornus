@@ -33,69 +33,61 @@ const STRUCTURAL_KEYWORDS = [
   "dam", "tower", "tunnel", "bridge", "orbit", "scale", "physics", "formula",
 ];
 
-function extractFocusedBlueprint(fullExtract: string, summary: string, focus: string, maxChars = 1850): string {
-  const cleanFull = fullExtract.trim();
-  if (!cleanFull) return summary.slice(0, maxChars);
+function stripWikiHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<table[\s\S]*?<\/table>/gi, " ")
+    .replace(/<div[^>]*id=["']toc["'][^>]*>[\s\S]*?<\/div>/gi, " ")
+    .replace(/<div[^>]*class=["'][^"']*(?:mw-heading|toc|hatnote|shortdescription|thumb|navbox)[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, " ")
+    .replace(/<sup[^>]*>[\s\S]*?<\/sup>/gi, "")
+    .replace(/<span[^>]*class=["'][^"']*mw-editsection[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, "")
+    .replace(/<\/(?:p|li|h[1-6]|div|br)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\[?\s*edit(?:\s*\|\s*edit source)?\s*\]/gi, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#\d+;/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
 
-  const focusTokens = focus
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 3);
-
-  // Split MediaWiki plain-text extract into == Section == chunks
-  const rawSections = cleanFull.split(/\n(?===\s*[^=]+?\s*==)/);
-  const scored: Array<{ heading: string; body: string; score: number; order: number }> = [];
-
-  rawSections.forEach((chunk, idx) => {
-    const lines = chunk.trim().split("\n");
-    const first = lines[0]?.trim() ?? "";
-    const headingMatch = first.match(/^=+\s*(.+?)\s*=+$/);
-    const heading = headingMatch ? headingMatch[1].trim() : idx === 0 ? "Overview" : "Details";
-    const body = (headingMatch ? lines.slice(1).join("\n") : chunk).replace(/\n{3,}/g, "\n\n").trim();
-    if (body.length < 40) return;
-
-    const headLow = heading.toLowerCase();
-    // Skip low-value bibliography/reference/reception sections when looking for concrete design/layout
-    if (/^(references|external links|see also|notes|bibliography|further reading|awards|reception|sales|legacy|soundtrack|cast)$/.test(headLow)) {
-      return;
-    }
-
-    const combinedLow = `${headLow} ${body.toLowerCase()}`;
-    let score = idx === 0 ? 18 : 4;
-    for (const ft of focusTokens) {
-      if (headLow.includes(ft)) score += 28;
-      const matches = combinedLow.split(ft).length - 1;
-      if (matches > 0) score += Math.min(20, matches * 5);
-    }
-    for (const kw of STRUCTURAL_KEYWORDS) {
-      if (headLow.includes(kw)) score += 16;
-      else if (combinedLow.includes(kw)) score += 2;
-    }
-    scored.push({ heading, body, score, order: idx });
-  });
-
-  if (scored.length === 0) return (summary || cleanFull).slice(0, maxChars);
-
-  // Keep intro + highest-scoring structural sections in original reading order
-  const picked = scored
-    .sort((a, b) => b.score - a.score || a.order - b.order)
-    .slice(0, 4)
-    .sort((a, b) => a.order - b.order);
-
-  const outParts: string[] = [];
+function buildBlueprintFromParts(
+  summary: string,
+  sections: Array<{ heading: string; body: string }>,
+  maxChars = 2000
+): string {
+  const out: string[] = [];
   let used = 0;
-  for (const sec of picked) {
+  const cleanSummary = summary.replace(/\s+/g, " ").trim();
+  if (cleanSummary) {
+    const cap = sections.length > 0 ? 480 : maxChars;
+    const lead =
+      cleanSummary.length <= cap
+        ? cleanSummary
+        : `${cleanSummary.slice(0, cap - 3).replace(/\s+\S*$/, "")}...`;
+    out.push(`[Overview] ${lead}`);
+    used += out[0].length + 2;
+  }
+  for (const sec of sections) {
     const remaining = maxChars - used;
-    if (remaining < 160) break;
+    if (remaining < 140) break;
+    const body = sec.body.replace(/\s+/g, " ").trim();
+    if (body.length < 30) continue;
     const prefix = `[${sec.heading}] `;
-    const slice = sec.body.length + prefix.length <= remaining
-      ? sec.body
-      : `${sec.body.slice(0, Math.max(80, remaining - prefix.length - 3)).replace(/\s+\S*$/, "")}...`;
-    outParts.push(`${prefix}${slice}`);
+    const slice =
+      body.length + prefix.length <= remaining
+        ? body
+        : `${body.slice(0, Math.max(80, remaining - prefix.length - 3)).replace(/\s+\S*$/, "")}...`;
+    out.push(`${prefix}${slice}`);
     used += prefix.length + slice.length + 2;
   }
-  return outParts.join("\n\n").slice(0, maxChars);
+  return out.join("\n\n").slice(0, maxChars);
 }
 
 function slugify(text: string): string {
@@ -288,21 +280,21 @@ export class KnowledgePipeline {
       // Fall back to cleanTopic
     }
 
-    // 2. Fetch summary + deep 16K plain-text extract in parallel
+    // 2. Fetch concise summary + full MediaWiki section table in parallel (avoids exchars=1200 truncation!)
     let summary = "";
     let sourceUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(resolvedTitle.replace(/ /g, "_"))}`;
-    let fullExtract = "";
+    let sectionsMeta: Array<{ index: string; line: string; toclevel?: number }> = [];
 
-    const [sumRes, extRes] = await Promise.allSettled([
+    const [sumRes, secRes] = await Promise.allSettled([
       fetch(
         `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(resolvedTitle.replace(/ /g, "_"))}`,
         { headers, signal: AbortSignal.timeout(6_000) }
       ).then((r) => (r.ok ? r.json() : null)),
       fetch(
-        `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=16000&titles=${encodeURIComponent(
+        `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(
           resolvedTitle
-        )}&format=json&redirects=1`,
-        { headers, signal: AbortSignal.timeout(7_500) }
+        )}&prop=sections&redirects=1&format=json`,
+        { headers, signal: AbortSignal.timeout(6_500) }
       ).then((r) => (r.ok ? r.json() : null)),
     ]);
 
@@ -312,21 +304,73 @@ export class KnowledgePipeline {
       if (typeof sd?.title === "string" && sd.title.trim()) resolvedTitle = sd.title.trim();
       if (typeof sd?.content_urls?.desktop?.page === "string") sourceUrl = sd.content_urls.desktop.page;
     }
-    if (extRes.status === "fulfilled" && extRes.value) {
-      const pages = (extRes.value as any)?.query?.pages ?? {};
-      const firstPage = Object.values(pages)[0] as any;
-      if (typeof firstPage?.extract === "string" && firstPage.extract.trim()) {
-        fullExtract = firstPage.extract.trim();
-      }
-      if (typeof firstPage?.title === "string" && firstPage.title.trim()) {
-        resolvedTitle = firstPage.title.trim();
+    if (secRes.status === "fulfilled" && secRes.value) {
+      const parsed = (secRes.value as any)?.parse;
+      if (typeof parsed?.title === "string" && parsed.title.trim()) resolvedTitle = parsed.title.trim();
+      if (Array.isArray(parsed?.sections)) {
+        sectionsMeta = parsed.sections
+          .filter((s: any) => s && typeof s.index === "string" && typeof s.line === "string")
+          .map((s: any) => ({
+            index: String(s.index),
+            line: String(s.line).replace(/<[^>]+>/g, "").trim(),
+            toclevel: typeof s.toclevel === "number" ? s.toclevel : 1,
+          }));
       }
     }
 
-    if (!summary && !fullExtract) return null;
-    if (!summary) summary = fullExtract.slice(0, 500);
+    // 3. Score sections against focus + structural/design/gameplay keywords and fetch top 2 sections in parallel
+    const focusTokens = `${cleanFocus} ${cleanTopic}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
 
-    const blueprint = extractFocusedBlueprint(fullExtract || summary, summary, cleanFocus || cleanTopic, 1850);
+    const SKIP_HEADING_RE =
+      /^(references|external links|see also|notes|bibliography|further reading|awards|reception|sales|legacy|soundtrack|cast|development|release|marketing|sequels?|remakes?|ports?)$/i;
+
+    const topSections = sectionsMeta
+      .filter((s) => s.line && !SKIP_HEADING_RE.test(s.line))
+      .map((s) => {
+        const low = s.line.toLowerCase();
+        let score = s.toclevel === 1 ? 6 : 3;
+        for (const ft of focusTokens) {
+          if (low.includes(ft)) score += 24;
+        }
+        for (const kw of STRUCTURAL_KEYWORDS) {
+          if (low.includes(kw)) score += 18;
+        }
+        return { ...s, score };
+      })
+      .filter((s) => s.score >= 12)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2);
+
+    const fetchedSections: Array<{ heading: string; body: string }> = [];
+    if (topSections.length > 0) {
+      const secBodies = await Promise.allSettled(
+        topSections.map((sec) =>
+          fetch(
+            `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(
+              resolvedTitle
+            )}&section=${encodeURIComponent(sec.index)}&prop=text&redirects=1&format=json`,
+            { headers, signal: AbortSignal.timeout(6_500) }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: any) => {
+              const html = d?.parse?.text?.["*"];
+              return typeof html === "string" ? { heading: sec.line, body: stripWikiHtml(html) } : null;
+            })
+        )
+      );
+      for (const r of secBodies) {
+        if (r.status === "fulfilled" && r.value && r.value.body.length >= 35) {
+          fetchedSections.push(r.value);
+        }
+      }
+    }
+
+    if (!summary && fetchedSections.length === 0) return null;
+    const blueprint = buildBlueprintFromParts(summary, fetchedSections, 2000);
     const keyFacts = blueprint
       .replace(/\[[^\]]+\]\s*/g, "")
       .replace(/\s+/g, " ")
@@ -340,7 +384,7 @@ export class KnowledgePipeline {
       focus: cleanFocus,
       title: resolvedTitle,
       sourceUrl,
-      summary: summary.slice(0, 600),
+      summary: (summary || blueprint).slice(0, 600),
       blueprint,
       keyFacts,
       cached: false,
