@@ -109,6 +109,8 @@ export class SpecialistBrain {
   private primed = false;
   private busy = false;
   private keepwarmHalted = false;
+  private keepWarmInFlight: Promise<unknown> | null = null;
+  private keepWarmAbort: AbortController | null = null;
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
   private lastCacheTouchAt: number | null = null;
@@ -215,12 +217,27 @@ export class SpecialistBrain {
     };
   }
 
+  /** Wait gracefully (up to 15s) for a background 1-token keep-warm ping to finish so user queries never hit "currently busy". */
+  private async awaitKeepWarmGracefully(): Promise<void> {
+    if (!this.keepWarmInFlight) return;
+    const inflight = this.keepWarmInFlight;
+    const settled = await Promise.race([
+      inflight.then(() => true).catch(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 15_000)),
+    ]);
+    if (!settled) {
+      this.keepWarmAbort?.abort();
+      await inflight.catch(() => {});
+    }
+  }
+
   async prime(
     signal?: AbortSignal,
     forceRewarm = false,
     onRetry?: (attempt: number, reason: string, waitMs: number) => void
   ): Promise<SpecialistStatus> {
     if (this.primed && !forceRewarm && !this.keepwarmHalted) return this.getStatus();
+    await this.awaitKeepWarmGracefully();
     if (this.busy) throw new Error(`SPxF prefix bank "${this.label}" is currently busy.`);
     this.busy = true;
     const startedAt = Date.now();
@@ -250,6 +267,7 @@ export class SpecialistBrain {
   async consult(question: string, signal?: AbortSignal): Promise<SpecialistConsultResult> {
     const cleanQ = question.trim();
     if (!cleanQ) throw new Error("Specialist question must be non-empty.");
+    await this.awaitKeepWarmGracefully();
     if (this.busy) throw new Error(`SPxF prefix bank "${this.label}" is currently busy.`);
 
     this.busy = true;
@@ -297,49 +315,65 @@ export class SpecialistBrain {
   async keepWarmPing(
     signal?: AbortSignal
   ): Promise<{ cachePct: number; cachedTokens: number; halted: boolean; elapsedMs: number; usd: number }> {
-    if (!this.primed || this.busy || this.keepwarmHalted) {
+    if (!this.primed || this.busy || this.keepwarmHalted || this.keepWarmInFlight) {
       return { cachePct: this.lastCachePct, cachedTokens: 0, halted: this.keepwarmHalted, elapsedMs: 0, usd: 0 };
     }
+    const ctrl = new AbortController();
+    const onExtAbort = () => ctrl.abort();
+    signal?.addEventListener("abort", onExtAbort, { once: true });
+    this.keepWarmAbort = ctrl;
     this.busy = true;
     const startedAt = Date.now();
-    try {
-      const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
-      const res = await this.client.chatStream(pingMsgs, {
-        runName: `tornus_spxf_${this.bankId}_keepwarm`,
-        maxTokens: 128,
-        timeoutMs: 60_000,
-        maxRetries: 1,
-        signal,
-      });
-      this.lastMeasuredPromptTokens = res.usage.promptTokens;
-      this.lastCachePct = res.usage.cachePct;
-      this.totalUsd += res.usage.estimatedUsd;
-      if (res.usage.cachedTokens === 0) {
-        // Abort-on-Zero-Cache circuit breaker (SPxF invariant): halt auto keep-warm on unexpected eviction
-        this.keepwarmHalted = true;
+    const run = (async () => {
+      try {
+        const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
+        const res = await this.client.chatStream(pingMsgs, {
+          runName: `tornus_spxf_${this.bankId}_keepwarm`,
+          maxTokens: 128,
+          timeoutMs: 60_000,
+          maxRetries: 1,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) {
+          return { cachePct: this.lastCachePct, cachedTokens: 0, halted: false, elapsedMs: res.elapsedMs, usd: 0 };
+        }
+        this.lastMeasuredPromptTokens = res.usage.promptTokens;
+        this.lastCachePct = res.usage.cachePct;
+        this.totalUsd += res.usage.estimatedUsd;
+        if (res.usage.cachedTokens === 0) {
+          // Abort-on-Zero-Cache circuit breaker (SPxF invariant): halt auto keep-warm on unexpected eviction
+          this.keepwarmHalted = true;
+          return {
+            cachePct: 0,
+            cachedTokens: 0,
+            halted: true,
+            elapsedMs: res.elapsedMs,
+            usd: res.usage.estimatedUsd,
+          };
+        }
+        this.lastCacheTouchAt = startedAt;
         return {
-          cachePct: 0,
-          cachedTokens: 0,
-          halted: true,
+          cachePct: res.usage.cachePct,
+          cachedTokens: res.usage.cachedTokens,
+          halted: false,
           elapsedMs: res.elapsedMs,
           usd: res.usage.estimatedUsd,
         };
+      } catch (err) {
+        if (!ctrl.signal.aborted && !signal?.aborted) {
+          this.keepwarmHalted = true;
+        }
+        throw err;
+      } finally {
+        signal?.removeEventListener("abort", onExtAbort);
+        if (this.keepWarmAbort === ctrl) {
+          this.keepWarmAbort = null;
+          this.keepWarmInFlight = null;
+        }
+        this.busy = false;
       }
-      this.lastCacheTouchAt = startedAt;
-      return {
-        cachePct: res.usage.cachePct,
-        cachedTokens: res.usage.cachedTokens,
-        halted: false,
-        elapsedMs: res.elapsedMs,
-        usd: res.usage.estimatedUsd,
-      };
-    } catch (err) {
-      if (!signal?.aborted) {
-        this.keepwarmHalted = true;
-      }
-      throw err;
-    } finally {
-      this.busy = false;
-    }
+    })();
+    this.keepWarmInFlight = run;
+    return run;
   }
 }
