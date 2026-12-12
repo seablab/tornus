@@ -402,13 +402,13 @@ function formatClosestAnchorHint(original: string, search: string, relPath: stri
   }
 
   if (bestScore < 2) return "";
-  const start = Math.max(0, bestStart - 1);
-  const end = Math.min(origLines.length, bestStart + Math.min(14, winSpan));
+  const start = Math.max(0, bestStart - 2);
+  const end = Math.min(origLines.length, bestStart + Math.min(20, winSpan + 4));
   const numbered = origLines
     .slice(start, end)
     .map((line, idx) => `${start + idx + 1}: ${line}`)
     .join("\n")
-    .slice(0, 950);
+    .slice(0, 1350);
   return `\nActual lines on disk in ${relPath} (lines ${start + 1}-${end}):\n${numbered}`;
 }
 

@@ -7,6 +7,7 @@ import { KvCacheFabric, type CacheFabricStatus } from "./cacheFabric";
 import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
 import { IntentExpander, shouldExpandIntent, type SpecStage } from "./intentExpander";
+import type { KnowledgePipeline } from "./knowledgePipeline";
 import type { MalleabilityTier } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
@@ -18,6 +19,13 @@ import {
   type ParsedMutationPlan,
   type PatchPolicy,
 } from "./patcher";
+import {
+  formatGroundingForExecutor,
+  formatGroundingForExpander,
+  PreBuildGrounder,
+  type PreBuildGroundingBundle,
+  type SceneIntent,
+} from "./preBuildGrounding";
 import {
   SavantApiError,
   SavantClient,
@@ -46,6 +54,14 @@ export interface MutationTurnRecord {
   specExpanded?: { title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number };
   stageInfo?: { planTitle: string; stageIndex: number; totalStages: number; stageTitle: string };
   specialistConsulted?: { bankId?: string; label: string; elapsedMs: number; cachePct: number; usd: number };
+  grounding?: {
+    sceneIntent: SceneIntent;
+    sceneIntentReason: string;
+    referenceTitles: string[];
+    assetNames: string[];
+    elapsedMs: number;
+    usd: number;
+  };
   attempts: number;
   backups: FileBackup[];
   messageCountAdded: number;
@@ -97,6 +113,7 @@ export interface SessionStatus {
 export type StreamEvent =
   | { type: "phase"; phase: string; message: string; estimatedMs: number; estimatedMinMs?: number; estimatedMaxMs?: number; bankId?: string }
   | { type: "snap_route"; route: SnapRouteDecision }
+  | { type: "grounding"; grounding: PreBuildGroundingBundle }
   | { type: "spec_expanded"; title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number }
   | {
       type: "plan";
@@ -145,6 +162,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "2. STRICT MODULE ARCHITECTURE & MANAGED LAYER-1 PRIMITIVES:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly (or compose via `runtime.shared` + `scope.onEvent('module_swapped', ...)`).",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
+      "   - Full-scene replacement vs. additive drops: when asked to recreate a distinct level, real-world landmark, or full environment (or whenever a `FULL-SCENE REPLACEMENT DIRECTIVE` is present), call `scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if replacing sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: 240, getTerrainHeight: (x, z) => groundY })` at the start of `mount()`. It hides the starter courtyard/orb/meadow cleanly, widens ground walk bounds so large levels stay walkable without triggering Zero-G, positions the player at your intended vantage point, and automatically restores everything on 1-click Undo!",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
       "   - ALWAYS use Layer-1 managed `scope` primitives (auto-cleaned on HMR swap/Undo, Shadow-DOM prompt-safe, zero leaks!): `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), `scope.addBody(body, mesh)` (max 64/module), `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module), `scope.addControl(...)` (top-left tray), `scope.addOverlay(el)` (for custom HUDs, minimaps, selection boxes, modals — NEVER raw `document.body.appendChild`!), `scope.isKeyDown(code)` / `scope.onKeyDown(fn)` / `scope.onKeyUp(fn)` (NEVER raw `window.addEventListener('keydown')` — Layer 1 automatically blocks key leaks while typing in Tornus's Shadow-DOM prompt bar!), `scope.onPointerDown/Move/Up(fn)`, `scope.onWheel(fn)`, `scope.onContextMenu(fn)` (auto-prevents browser right-click menu!), `scope.onClickObject(...)` / `scope.onCanvasClick(...)`, and `scope.onEvent(...)`.",
@@ -211,6 +229,8 @@ export interface TornusSessionDeps {
   cacheFabric?: KvCacheFabric | null;
   hudTheme?: HudThemeStore | null;
   assetBridge?: AssetBridge | null;
+  knowledge?: KnowledgePipeline | null;
+  preBuildGrounder?: PreBuildGrounder | null;
 }
 
 export interface CoCreationTurn {
@@ -245,6 +265,7 @@ export interface PlannedStagesResult {
   title: string;
   brief: string;
   stages: SpecStage[];
+  grounding?: PreBuildGroundingBundle;
   snapRoute?: SnapRouteDecision;
   elapsedMs: number;
   usd: number;
@@ -358,6 +379,8 @@ export class TornusSession {
   private readonly cacheFabric?: KvCacheFabric | null;
   private readonly hudTheme?: HudThemeStore | null;
   private readonly assetBridge?: AssetBridge | null;
+  private readonly preBuildGrounder: PreBuildGrounder;
+  private lastPlannedGrounding: { instruction: string; bundle: PreBuildGroundingBundle; at: number } | null = null;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
   private readonly history: MutationTurnRecord[] = [];
@@ -407,6 +430,7 @@ export class TornusSession {
     this.specialist = deps.specialist ?? this.cacheFabric?.getPrimaryBrain() ?? null;
     this.hudTheme = deps.hudTheme ?? null;
     this.assetBridge = deps.assetBridge ?? null;
+    this.preBuildGrounder = deps.preBuildGrounder ?? new PreBuildGrounder(cfg, deps.knowledge, deps.assetBridge);
     this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
       { role: "system", content: buildSystemPrompt(packed) },
@@ -856,7 +880,12 @@ export class TornusSession {
     signal?: AbortSignal,
     opts?: {
       isAutoHeal?: boolean;
-      approvedPlan?: { title?: string; stages: SpecStage[] } | null;
+      approvedPlan?: {
+        title?: string;
+        stages: SpecStage[];
+        sceneIntent?: SceneIntent;
+        grounding?: PreBuildGroundingBundle;
+      } | null;
     }
   ): Promise<MutationTurnRecord> {
     const cleanInstruction = instruction.trim();
@@ -951,6 +980,64 @@ export class TornusSession {
       }
       const estMs = est.midMs;
 
+      // 2.4 Pre-Build Knowledge, Asset & Scene-Intent Grounding (reuses already-fetched Plan Review bundle in 0ms!)
+      let activeGrounding: PreBuildGroundingBundle | null = null;
+      if (opts?.approvedPlan?.grounding) {
+        activeGrounding = { ...opts.approvedPlan.grounding };
+      } else if (
+        this.lastPlannedGrounding &&
+        Date.now() - this.lastPlannedGrounding.at < 10 * 60_000 &&
+        cleanInstruction.startsWith(this.lastPlannedGrounding.instruction.slice(0, 60))
+      ) {
+        activeGrounding = { ...this.lastPlannedGrounding.bundle };
+      } else if (!opts?.isAutoHeal && snapRoute?.scope !== "quick_tweak" && cleanInstruction.length >= 14) {
+        onEvent?.({
+          type: "phase",
+          phase: "grounding",
+          message: "Grounding: checking scene intent, reference blueprints & CC0 assets...",
+          estimatedMs: est.midMs,
+          estimatedMinMs: est.minMs,
+          estimatedMaxMs: est.maxMs,
+        });
+        activeGrounding = await this.preBuildGrounder.ground({
+          instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
+          mode: this.packed.mode,
+          manifestName: this.packed.manifest?.name ?? null,
+          scope: snapRoute?.scope,
+          signal,
+        });
+        if (activeGrounding.estimatedUsd > 0) {
+          this.totalUsd += activeGrounding.estimatedUsd;
+        }
+      }
+      if (opts?.approvedPlan?.sceneIntent && activeGrounding) {
+        activeGrounding = {
+          ...activeGrounding,
+          sceneIntent: opts.approvedPlan.sceneIntent,
+          sceneIntentReason:
+            opts.approvedPlan.sceneIntent === "replace_world"
+              ? "User selected Full Scene Replacement in Stage Plan Review."
+              : "User selected Additive mode in Stage Plan Review.",
+        };
+      } else if (opts?.approvedPlan?.sceneIntent && !activeGrounding) {
+        activeGrounding = {
+          sceneIntent: opts.approvedPlan.sceneIntent,
+          sceneIntentReason: "User selected Scene Intent in Stage Plan Review.",
+          references: [],
+          assets: [],
+          elapsedMs: 0,
+          estimatedUsd: 0,
+        };
+      }
+      if (
+        activeGrounding &&
+        (activeGrounding.references.length > 0 ||
+          activeGrounding.assets.length > 0 ||
+          activeGrounding.sceneIntent === "replace_world")
+      ) {
+        onEvent?.({ type: "grounding", grounding: activeGrounding });
+      }
+
       // 2.5 Optional Intent-to-Spec & Progressive Staged Planner (uses user-approved edited stages when provided, otherwise unpacks concise prompts into 1–3 additive stages without touching Turn-1 KV cache!)
       let specExpanded: MutationTurnRecord["specExpanded"];
       let plannedStages: SpecStage[] = [];
@@ -1019,6 +1106,7 @@ export class TornusSession {
           existingModules: this.packed.files
             .filter((f) => f.layer === "layer2_malleable")
             .map((f) => f.relPath),
+          groundingContext: formatGroundingForExpander(activeGrounding, this.packed.mode),
           signal,
         });
         if (exp.estimatedUsd > 0) {
@@ -1210,7 +1298,8 @@ export class TornusSession {
             ? "use scope.onUpdate() inside mount() for per-frame logic"
             : "wire new files cleanly into the wrapped app's live UI/state";
         const coCreationBlock = this.buildCoCreationHandoffBlock();
-        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${qIdx === 0 ? coCreationBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
+        const groundingBlock = formatGroundingForExecutor(activeGrounding, this.packed.mode);
+        const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${qIdx === 0 ? groundingBlock : ""}${qIdx === 0 ? coCreationBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
 
         try {
           this.messages.push({ role: "user", content: userPrompt });
@@ -1298,7 +1387,7 @@ export class TornusSession {
                   : cleanInstruction.slice(0, 1_200);
               this.messages.push({
                 role: "user",
-                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
+                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? groundingBlock : ""}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
               });
               await new Promise<void>((r) => setTimeout(r, 3_000));
               contentChars = 0;
@@ -1515,6 +1604,18 @@ export class TornusSession {
                 }
               : {}),
             ...(qIdx === 0 && specialistConsulted ? { specialistConsulted } : {}),
+            ...(qIdx === 0 && activeGrounding
+              ? {
+                  grounding: {
+                    sceneIntent: activeGrounding.sceneIntent,
+                    sceneIntentReason: activeGrounding.sceneIntentReason,
+                    referenceTitles: activeGrounding.references.map((r) => r.title),
+                    assetNames: activeGrounding.assets.map((a) => `${a.kind}:${a.id}`),
+                    elapsedMs: activeGrounding.elapsedMs,
+                    usd: activeGrounding.estimatedUsd,
+                  },
+                }
+              : {}),
             attempts: totalAttempts,
             backups: applied.backups,
             messageCountAdded: this.messages.length - stageMsgCountBefore,
@@ -1737,13 +1838,16 @@ export class TornusSession {
     const t0 = Date.now();
     let snapRoute: SnapRouteDecision | undefined;
     if (this.snapRouter) {
-      const fabricBanks = this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+      const spxfActive = Boolean(this.cacheFabric?.isActive());
+      const fabricBanks = spxfActive
+        ? this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }))
+        : undefined;
       snapRoute = await this.snapRouter.route({
         instruction: cleanInstruction,
         mode: this.packed.mode,
         activeTier: this.activeTier,
-        hasSpecialist: Boolean(this.cacheFabric?.hasBanks()),
-        specialistLabel: this.specialist?.getStatus().label,
+        hasSpecialist: spxfActive,
+        specialistLabel: spxfActive ? this.specialist?.getStatus().label : undefined,
         specialistBanks: fabricBanks,
         existingModules: this.packed.files
           .filter((f) => f.layer === "layer2_malleable")
@@ -1772,14 +1876,28 @@ export class TornusSession {
       };
     }
 
+    const augmented = this.augmentInstructionWithCoCreation(cleanInstruction);
+    const grounding = await this.preBuildGrounder.ground({
+      instruction: augmented,
+      mode: this.packed.mode,
+      manifestName: this.packed.manifest?.name ?? null,
+      scope: snapRoute?.scope,
+      signal,
+    });
+    if (grounding.estimatedUsd > 0) {
+      this.totalUsd += grounding.estimatedUsd;
+    }
+    this.lastPlannedGrounding = { instruction: cleanInstruction, bundle: grounding, at: Date.now() };
+
     const exp = await this.intentExpander.expand({
-      instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
+      instruction: augmented,
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
       existingModules: this.packed.files
         .filter((f) => f.layer === "layer2_malleable")
         .map((f) => f.relPath),
+      groundingContext: formatGroundingForExpander(grounding, this.packed.mode),
       signal,
     });
     if (exp.estimatedUsd > 0) {
@@ -1790,9 +1908,10 @@ export class TornusSession {
       title: exp.title,
       brief: exp.brief,
       stages: exp.stages,
+      grounding,
       snapRoute,
       elapsedMs: Date.now() - t0,
-      usd: Number(((snapRoute?.estimatedUsd ?? 0) + exp.estimatedUsd).toFixed(5)),
+      usd: Number(((snapRoute?.estimatedUsd ?? 0) + grounding.estimatedUsd + exp.estimatedUsd).toFixed(5)),
     };
   }
 

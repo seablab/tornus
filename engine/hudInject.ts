@@ -639,6 +639,45 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         align-items: center;
         gap: 6px;
       }
+      .plan-grounding {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        background: rgba(56, 189, 248, 0.07);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        border-radius: 10px;
+        padding: 8px 10px;
+        font-size: 11px;
+      }
+      .plan-grounding.visible { display: flex; }
+      .grounding-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .grounding-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(125, 211, 252, 0.35);
+        color: #e0f2fe;
+        font-size: 10.5px;
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .grounding-chip img {
+        width: 18px;
+        height: 18px;
+        border-radius: 4px;
+        object-fit: cover;
+        flex-shrink: 0;
+      }
       .plan-input, .plan-textarea {
         width: 100%;
         background: rgba(0, 0, 0, 0.35);
@@ -949,9 +988,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong id="plan-card-title" style="font-size:13px;color:#bee3f8;">Stage Plan Review</strong>
           <span id="plan-card-meta" class="pill" style="font-size:10.5px;"></span>
+          <button id="plan-scene-mode-btn" class="btn-sm" style="display:none;font-size:10.5px;" title="Toggle whether Stage 1 hides the starter courtyard/orb (1-click Undo restores it) or builds additively onto the current scene"></button>
         </div>
         <button id="plan-close-btn" class="btn-sm" title="Cancel and return prompt to input">Cancel</button>
       </div>
+      <div id="plan-grounding" class="plan-grounding"></div>
       <div id="plan-stages-list" class="plan-stages-list"></div>
       <input id="plan-notes-input" class="plan-input" type="text" placeholder="Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..." />
       <div class="plan-actions">
@@ -1069,6 +1110,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const planCard = $("plan-card");
   const planCardTitle = $("plan-card-title");
   const planCardMeta = $("plan-card-meta");
+  const planSceneModeBtn = $("plan-scene-mode-btn");
+  const planGroundingEl = $("plan-grounding");
   const planStagesList = $("plan-stages-list");
   const planNotesInput = $("plan-notes-input");
   const planCloseBtn = $("plan-close-btn");
@@ -1902,6 +1945,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             thoughtStream.textContent =
               "✓ Stage " + evt.stageIndex + "/" + evt.totalStages + " live! " +
               (sRec ? (sRec.spokenReply || sRec.summary || "") + " (" + sRec.usage.cachePct.toFixed(1) + "% cached, $" + sRec.usage.estimatedUsd.toFixed(4) + ")" : "");
+          } else if (evt.type === "grounding" && evt.grounding) {
+            const g = evt.grounding;
+            const bits = [];
+            if (g.sceneIntent === "replace_world") bits.push("Replace Starter (Undo restores)");
+            if (Array.isArray(g.references) && g.references.length > 0) {
+              bits.push(g.references.length + " ref(s): " + g.references.map((r) => r.title).join(", "));
+            }
+            if (Array.isArray(g.assets) && g.assets.length > 0) {
+              bits.push(g.assets.length + " cached CC0 asset(s)");
+            }
+            if (bits.length > 0) {
+              thoughtStream.textContent = "Grounded: " + bits.join(" · ");
+            }
           } else if (evt.type === "hud_theme" && evt.theme) {
             applyHudTheme(evt.theme);
           } else if (evt.type === "phase") {
@@ -2279,6 +2335,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               instruction: clean,
               title: plan.title || "Implementation Plan",
               stages: plan.stages.map((s) => ({ title: s.title || "", goal: s.goal || "", brief: s.brief || "" })),
+              grounding: plan.grounding || null,
+              sceneIntent: plan.grounding?.sceneIntent || "additive",
             };
             renderPlanReviewCard();
             planCard.classList.add("open");
@@ -2321,6 +2379,49 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     planCardTitle.textContent = pendingReviewPlan.title || "Stage Plan Review";
     planCardMeta.textContent = pendingReviewPlan.stages.length + " stage(s) · edit before building";
     planApproveBtn.textContent = "Approve & Build (" + pendingReviewPlan.stages.length + ")";
+
+    // World-mode Scene Intent toggle (Replace Starter vs Additive — 1-click switch before building)
+    if (${JSON.stringify(mode)} === "world") {
+      const isReplace = pendingReviewPlan.sceneIntent === "replace_world";
+      planSceneModeBtn.style.display = "";
+      planSceneModeBtn.textContent = isReplace ? "Mode: Replace Starter (Undo restores)" : "Mode: Additive on Scene";
+      planSceneModeBtn.style.borderColor = isReplace ? "rgba(56, 189, 248, 0.7)" : "rgba(255, 255, 255, 0.18)";
+      planSceneModeBtn.style.color = isReplace ? "#bae6fd" : "";
+    } else {
+      planSceneModeBtn.style.display = "none";
+    }
+
+    // Pre-Build Grounding strip (Reference Blueprints + Pre-fetched CC0/Wikimedia Assets)
+    const g = pendingReviewPlan.grounding;
+    const refs = g && Array.isArray(g.references) ? g.references : [];
+    const assets = g && Array.isArray(g.assets) ? g.assets : [];
+    if (refs.length > 0 || assets.length > 0) {
+      const chips = [];
+      for (const r of refs) {
+        const tip = (r.keyFacts && r.keyFacts[0]) || r.summary || r.title;
+        chips.push(
+          '<span class="grounding-chip" title="' + escapeHtml(tip) + '">📖 ' + escapeHtml(r.title) + "</span>"
+        );
+      }
+      for (const a of assets) {
+        const thumbSrc = a.thumbnailUrl || (a.urls && (a.urls.image || a.urls.diffuse)) || "";
+        const thumb = thumbSrc ? '<img src="' + escapeHtml(thumbSrc) + '" alt="" />' : "";
+        chips.push(
+          '<span class="grounding-chip" title="' + escapeHtml(a.purpose + " (" + a.provider + "/" + a.kind + ": " + a.id + ")") + '">' +
+            thumb +
+            escapeHtml(a.kind.toUpperCase() + ": " + (a.name || a.id)) +
+            "</span>"
+        );
+      }
+      planGroundingEl.innerHTML =
+        '<div style="color:#7dd3fc;font-weight:600;font-size:10.5px;">Pre-Build Grounding Ready (cached locally for Brain A)</div>' +
+        '<div class="grounding-chips">' + chips.join("") + "</div>";
+      planGroundingEl.classList.add("visible");
+    } else {
+      planGroundingEl.innerHTML = "";
+      planGroundingEl.classList.remove("visible");
+    }
+
     planStagesList.innerHTML = "";
     pendingReviewPlan.stages.forEach((st, idx) => {
       const row = document.createElement("div");
@@ -2612,6 +2713,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
     pendingReviewPlan = null;
   });
+  planSceneModeBtn.addEventListener("click", () => {
+    if (!pendingReviewPlan) return;
+    pendingReviewPlan.sceneIntent =
+      pendingReviewPlan.sceneIntent === "replace_world" ? "additive" : "replace_world";
+    renderPlanReviewCard();
+  });
   planApproveBtn.addEventListener("click", () => {
     if (!pendingReviewPlan) return;
     const plan = pendingReviewPlan;
@@ -2630,7 +2737,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     void submitInstruction(finalInstruction, {
       skipClarify: true,
       skipPlanReview: true,
-      approvedPlan: { title: plan.title, stages: finalStages },
+      approvedPlan: {
+        title: plan.title,
+        stages: finalStages,
+        sceneIntent: plan.sceneIntent,
+        grounding: plan.grounding || undefined,
+      },
     });
   });
   planDiscussBtn.addEventListener("click", () => {

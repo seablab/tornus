@@ -23,6 +23,13 @@ import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpan
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, formatLineContext, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import {
+  detectExplicitSceneIntent,
+  formatGroundingForExecutor,
+  formatGroundingForExpander,
+  parseGroundingProbeJson,
+  type PreBuildGroundingBundle,
+} from "../engine/preBuildGrounding";
 import { startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { parseCoCreationReply, TornusSession } from "../engine/session";
@@ -1477,4 +1484,134 @@ test("Staged Prefix Fusion (SPxF) manifest schema, byte-0 bank framing, standby/
   assert.equal(tpmFabric.canFitInTpmBudget(2_100_000, 0.88), false, "Two 2.1M banks must never overlap inside 60s window");
   rsv.settle(2_200_000);
   assert.equal(tpmFabric.getRolling60sInputTokens(), 2_200_000);
+});
+
+test("Roadmap Items 1-3: PreBuildGrounding intent/reference/asset formatting, reversible replaceStarterScene, and Plan Review grounding HUD", () => {
+  // 1. Explicit scene intent detection & safeguards
+  assert.equal(
+    detectExplicitSceneIntent("Recreate the Dam level from GoldenEye 007 faithfully", "world")?.intent,
+    "replace_world"
+  );
+  assert.equal(
+    detectExplicitSceneIntent("Keep the courtyard and add a marble fountain next to the orb", "world")?.intent,
+    "additive"
+  );
+
+  // Explicit user additive override beats LLM replace_world suggestion
+  const probeOverride = parseGroundingProbeJson(
+    '{"sceneIntent":"replace_world","sceneIntentReason":"Big build","referenceQueries":[{"topic":"GoldenEye 007","focus":"Dam mission layout"},{"topic":"Contra Dam","focus":"height and spillway"},{"topic":"Third ignored","focus":"x"}],"assetQueries":[{"query":"concrete","kind":"texture","purpose":"dam wall"},{"query":"overcast mountain","kind":"hdri","purpose":"sky"},{"query":"metal barrel","kind":"model","purpose":"guard post"}]}',
+    "Keep the courtyard and add a small dam diorama next to the orb",
+    "world"
+  );
+  assert.equal(probeOverride.sceneIntent, "additive", "Explicit user additive phrase must override replace_world");
+  assert.equal(probeOverride.referenceQueries.length, 2, "Reference queries must cap cleanly at 2");
+  assert.equal(probeOverride.assetQueries.length, 3);
+
+  // Wrap mode normalizes replace_world -> replace_feature and restricts non-3D wrap asset kinds
+  const wrapProbe = parseGroundingProbeJson(
+    '{"sceneIntent":"replace_world","sceneIntentReason":"Redesign","referenceQueries":[{"topic":"Solar System","focus":"planet diameters and orbital periods"}],"assetQueries":[{"query":"Saturn NASA","kind":"image","purpose":"planet card"},{"query":"space sky","kind":"hdri","purpose":"bg"}]}',
+    "Add an authentic Solar System scale board with real planet photos",
+    "wrap"
+  );
+  assert.equal(wrapProbe.sceneIntent, "replace_feature");
+  assert.equal(wrapProbe.assetQueries.length, 1, "Non-3D wrap prompts must filter out 3D-only HDRI queries");
+  assert.equal(wrapProbe.assetQueries[0].kind, "image");
+
+  // 2. Grounding formatters for Expander & Executor (World vs Wrap)
+  const worldBundle: PreBuildGroundingBundle = {
+    sceneIntent: "replace_world",
+    sceneIntentReason: "Full GoldenEye Dam level recreation.",
+    references: [
+      {
+        topic: "GoldenEye 007 Dam",
+        focus: "level layout and progression",
+        title: "GoldenEye 007 (1997 video game)",
+        sourceUrl: "https://en.wikipedia.org/wiki/GoldenEye_007_(1997_video_game)",
+        summary: "Opening mission takes place at the Byelomorye Dam.",
+        blueprint: "[Gameplay] Starts in the tunnel approach overlooking the guard post, road, watchtowers, three spillway towers, and bungee jump platform.",
+        keyFacts: ["Starts in the mountain tunnel approach."],
+        cached: false,
+      },
+    ],
+    assets: [
+      {
+        id: "concrete_wall_008",
+        name: "Concrete Wall 008",
+        kind: "texture",
+        provider: "polyhaven",
+        purpose: "dam wall",
+        license: "CC0 1.0",
+        attribution: "Poly Haven (CC0)",
+        urls: { diffuse: "/api/tornus/assets/files/polyhaven/texture/concrete_wall_008/1k/diffuse.jpg" },
+        cached: true,
+      },
+      {
+        id: "overcast_soil_puresky",
+        name: "Overcast Soil PureSky",
+        kind: "hdri",
+        provider: "polyhaven",
+        purpose: "moody mountain sky",
+        license: "CC0 1.0",
+        attribution: "Poly Haven (CC0)",
+        urls: { hdri: "/api/tornus/assets/files/polyhaven/hdri/overcast_soil_puresky/1k/overcast.hdr" },
+        cached: true,
+      },
+    ],
+    elapsedMs: 1200,
+    estimatedUsd: 0.0002,
+  };
+  const expText = formatGroundingForExpander(worldBundle, "world");
+  assert.match(expText, /SCENE_INTENT: replace_world/);
+  assert.match(expText, /concrete_wall_008/);
+  assert.match(expText, /Byelomorye Dam|tunnel approach/);
+
+  const execWorld = formatGroundingForExecutor(worldBundle, "world");
+  assert.match(execWorld, /scope\.replaceStarterScene/);
+  assert.match(execWorld, /runtime\.assets\.loadPBRMaterial\("concrete_wall_008"/);
+  assert.match(execWorld, /runtime\.assets\.loadHDRI\("overcast_soil_puresky"/);
+
+  const execWrap = formatGroundingForExecutor(
+    {
+      ...worldBundle,
+      sceneIntent: "additive",
+      assets: [
+        {
+          id: "abc123",
+          name: "Saturn NASA",
+          kind: "image",
+          provider: "wikimedia",
+          purpose: "planet card",
+          license: "Public domain",
+          attribution: "NASA",
+          urls: { image: "/api/tornus/assets/files/wikimedia/image/abc123.jpg" },
+          cached: true,
+        },
+      ],
+    },
+    "wrap"
+  );
+  assert.doesNotMatch(execWrap, /replaceStarterScene/);
+  assert.match(execWrap, /\/api\/tornus\/assets\/files\/wikimedia\/image\/abc123\.jpg/);
+
+  // 3. Layer-1 reversible starter-scene replacement & HDRI skyDome handoff are wired cleanly
+  const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
+  assert.match(coreSrc, /replaceStarterScene:/, "Layer-1 core must implement scope.replaceStarterScene()");
+  assert.match(coreSrc, /syncStarterSceneState/, "Layer-1 core must restore starter courtyard & physics on Undo");
+  assert.match(coreSrc, /activeWalkRadius/, "Layer-1 core must expand walk bounds cleanly during full-scene replacement");
+
+  const envSrc = fs.readFileSync(path.join(repoRoot, "world/src/modules/environment.ts"), "utf-8");
+  assert.match(envSrc, /starterSceneReplaced/, "environment.ts must respect starterSceneReplaced on every frame");
+
+  const assetClientSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/assetClient.ts"), "utf-8");
+  assert.match(assetClientSrc, /resolveQueryOrId/, "assetClient must resolve exact pre-fetched Poly Haven IDs cleanly");
+  assert.match(assetClientSrc, /__tornusCustomHdriBg/, "loadHDRI(setBackground:true) must hide and restore starter_sky_dome");
+
+  // 4. Plan Review HUD compiles with Scene Mode toggle + Grounding preview strip
+  for (const mode of ["world", "wrap"] as const) {
+    const js = buildHudScript(mode);
+    assert.doesNotThrow(() => new Function(js), `HUD script (${mode}) with Grounding UI must compile cleanly`);
+    assert.match(js, /plan-scene-mode-btn/, "Plan Review must expose 1-click Replace Starter vs Additive toggle");
+    assert.match(js, /plan-grounding/, "Plan Review must display Pre-Build Grounding blueprints and pre-fetched assets");
+    assert.match(js, /evt\.type === "grounding"/, "HUD SSE handler must surface live grounding summary");
+  }
 });

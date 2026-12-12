@@ -228,6 +228,23 @@ export const LAYER1_QUOTAS = {
   maxUpdateErrors: 5,
 } as const;
 
+export interface ReplaceStarterSceneOptions {
+  /** Hide starter stone courtyard, 8 columns, ambient motes, and central astrolabe orb (default true). */
+  hideCourtyard?: boolean;
+  /** Hide starter rolling green meadow terrain (default true). */
+  hideMeadow?: boolean;
+  /** Hide starter sunlit sky dome so custom HDRI/fog/sky takes over (default false; auto-true when loadHDRI setBackground is used). */
+  hideSky?: boolean;
+  /** Teleport player immediately to `[x, y, z]` (saved and restored automatically on Undo!). */
+  spawn?: [number, number, number];
+  /** World coordinates `[x, y, z]` for the player to face at spawn (computes exact yaw & pitch). */
+  lookAt?: [number, number, number];
+  /** Expanded ground walking radius in meters (default 220m instead of starter ±75m, preventing false Zero-G triggers on large levels). */
+  walkRadius?: number;
+  /** Optional custom ground/walkway elevation sampler `(x, z) => number` so walking stays flush on your custom terrain/ramps/dams! */
+  getTerrainHeight?: (x: number, z: number) => number;
+}
+
 export interface ModuleScope {
   readonly id: string;
   /** Add any Three.js Object3D (Mesh, Group, Light, Points, Sprite) to the scene; auto-disposed on HMR swap (capped by Layer-1 quota). */
@@ -270,6 +287,12 @@ export interface ModuleScope {
   onContextMenu(handler: (e: MouseEvent) => void): void;
   /** Subscribe to world events (e.g. 'pillar_collapsed', 'npc_spoke', 'explosion'). */
   onEvent(eventType: string, handler: (event: WorldEvent) => void): void;
+  /**
+   * Cleanly hide the starter courtyard/orb/meadow, teleport player to your level's spawn vantage,
+   * widen walk radius, and optionally supply a custom ground height sampler.
+   * Automatically and completely restored when this module unmounts (1-click Undo)!
+   */
+  replaceStarterScene(opts?: ReplaceStarterSceneOptions): void;
 }
 
 export interface SpeakOptions {
@@ -339,6 +362,8 @@ export interface TornusRuntime {
   readonly assets: TornusAssetBridge;
   /** Shared key-value state bag that persists across module hot-reloads (e.g., lighting refs, shared registries). */
   readonly shared: Map<string, unknown>;
+  /** True while a mounted module has replaced the starter courtyard scene via scope.replaceStarterScene(). */
+  isStarterSceneReplaced(): boolean;
   /** Sample the starter terrain height at world (x, z). Flat courtyard (y=0) within radius 16. */
   getTerrainHeight(x: number, z: number): number;
   /** Get the player's current world position, look vector, and ground point `distance` meters ahead. */

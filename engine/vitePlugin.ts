@@ -124,13 +124,20 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   const cacheFabric =
     bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs, { active: explicitCliSpecs.length > 0 }) : null;
   const assets = new AssetBridge(packed.rootDir);
-  const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric, hudTheme, assetBridge: assets });
+  const knowledge = new KnowledgePipeline(options.repoRoot);
+  const geo = new GeoPipeline(options.repoRoot);
+  const session = new TornusSession(cfg, packed, {
+    adapter,
+    snapRouter,
+    cacheFabric,
+    hudTheme,
+    assetBridge: assets,
+    knowledge,
+  });
   if (options.initialTier) {
     session.setTier(options.initialTier);
   }
   const dialogueClient = new SavantClient(cfg);
-  const knowledge = new KnowledgePipeline(options.repoRoot);
-  const geo = new GeoPipeline(options.repoRoot);
 
   const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt

@@ -103,6 +103,15 @@ export function createAssetBridge(
     return p;
   }
 
+  function resolveQueryOrId(queryOrId: string, kind: AssetKind, resolution?: AssetResolution): Promise<AssetBundle> {
+    const clean = queryOrId.trim();
+    const looksLikeExactId =
+      clean.startsWith("https://") || (/^[a-z0-9][a-z0-9_-]{1,80}$/i.test(clean) && !clean.includes(" "));
+    return resolve(
+      looksLikeExactId ? { id: clean, kind, resolution } : { query: clean, kind, resolution }
+    );
+  }
+
   async function loadPBRMaterial(
     queryOrId: string,
     opts?: LoadPbrMaterialOptions
@@ -116,11 +125,7 @@ export function createAssetBridge(
     const resolution: AssetResolution = opts?.resolution ?? "1k";
 
     try {
-      const bundle = await resolve({
-        query: queryOrId,
-        kind: "texture",
-        resolution,
-      });
+      const bundle = await resolveQueryOrId(queryOrId, "texture", resolution);
 
       const [map, normalMap, roughnessMap, aoMap, metalnessMap] = await Promise.all([
         bundle.urls.diffuse
@@ -179,11 +184,7 @@ export function createAssetBridge(
     queryOrId: string,
     opts?: LoadHdriOptions
   ): Promise<LoadedHdriResult> {
-    const bundle = await resolve({
-      query: queryOrId,
-      kind: "hdri",
-      resolution: opts?.resolution ?? "1k",
-    });
+    const bundle = await resolveQueryOrId(queryOrId, "hdri", opts?.resolution ?? "1k");
     if (!bundle.urls.hdri) {
       throw new Error(`HDRI bundle "${bundle.id}" missing .hdr URL.`);
     }
@@ -208,6 +209,9 @@ export function createAssetBridge(
     const prevBg = scene.background;
     const prevBlur = scene.backgroundBlurriness;
     const prevBgIntensity = scene.backgroundIntensity;
+    const prevCustomHdri = scene.userData?.__tornusCustomHdriBg;
+    const skyDome = scene.getObjectByName("starter_sky_dome");
+    const prevSkyVisible = skyDome ? skyDome.visible : undefined;
 
     const setEnv = opts?.setEnvironment !== false;
     const setBg = Boolean(opts?.setBackground);
@@ -215,6 +219,8 @@ export function createAssetBridge(
       scene.environment = envMap;
     }
     if (setBg) {
+      scene.userData.__tornusCustomHdriBg = true;
+      if (skyDome) skyDome.visible = false;
       scene.background = hdrTexture;
       if (typeof opts?.backgroundBlurriness === "number") {
         scene.backgroundBlurriness = opts.backgroundBlurriness;
@@ -236,6 +242,8 @@ export function createAssetBridge(
           scene.environment = prevEnv;
         }
         if (setBg && scene.background === hdrTexture) {
+          scene.userData.__tornusCustomHdriBg = prevCustomHdri;
+          if (skyDome && prevSkyVisible !== undefined) skyDome.visible = prevSkyVisible;
           scene.background = prevBg;
           scene.backgroundBlurriness = prevBlur;
           scene.backgroundIntensity = prevBgIntensity;
@@ -250,11 +258,7 @@ export function createAssetBridge(
     queryOrId: string,
     opts?: LoadModelOptions
   ): Promise<LoadedModelResult> {
-    const bundle = await resolve({
-      query: queryOrId,
-      kind: "model",
-      resolution: opts?.resolution ?? "1k",
-    });
+    const bundle = await resolveQueryOrId(queryOrId, "model", opts?.resolution ?? "1k");
     if (!bundle.urls.gltf) {
       throw new Error(`Model bundle "${bundle.id}" missing .gltf URL.`);
     }
@@ -336,7 +340,7 @@ export function createAssetBridge(
     queryOrId: string,
     opts?: { repeat?: number | [number, number] }
   ): Promise<{ texture: THREE.Texture; asset: AssetBundle }> {
-    const bundle = await resolve({ query: queryOrId, kind: "image" });
+    const bundle = await resolveQueryOrId(queryOrId, "image");
     if (!bundle.urls.image) {
       throw new Error(`Image bundle "${bundle.id}" missing image URL.`);
     }

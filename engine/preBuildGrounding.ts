@@ -1,0 +1,437 @@
+import type { AssetBridge, AssetKind, ResolvedAssetBundle } from "./assetBridge";
+import type { TornusConfig } from "./config";
+import type { KnowledgePipeline, ReferenceBlueprint } from "./knowledgePipeline";
+import { SavantClient } from "./savantClient";
+import type { SnapRouteDecision } from "./snapRouter";
+
+export type SceneIntent = "additive" | "replace_world" | "replace_feature";
+
+export interface GroundingReferenceQuery {
+  topic: string;
+  focus: string;
+}
+
+export interface GroundingAssetQuery {
+  query: string;
+  kind: AssetKind;
+  purpose: string;
+}
+
+export interface GroundingPlanProbe {
+  sceneIntent: SceneIntent;
+  sceneIntentReason: string;
+  referenceQueries: GroundingReferenceQuery[];
+  assetQueries: GroundingAssetQuery[];
+}
+
+export interface GroundedReference {
+  topic: string;
+  focus: string;
+  title: string;
+  sourceUrl: string;
+  summary: string;
+  blueprint: string;
+  keyFacts: string[];
+  cached: boolean;
+}
+
+export interface GroundedAsset {
+  id: string;
+  name: string;
+  kind: AssetKind;
+  provider: "polyhaven" | "wikimedia";
+  purpose: string;
+  license: string;
+  attribution: string;
+  urls: ResolvedAssetBundle["urls"];
+  thumbnailUrl?: string;
+  cached: boolean;
+}
+
+export interface PreBuildGroundingBundle {
+  sceneIntent: SceneIntent;
+  sceneIntentReason: string;
+  references: GroundedReference[];
+  assets: GroundedAsset[];
+  elapsedMs: number;
+  estimatedUsd: number;
+}
+
+const EXPLICIT_KEEP_STARTER_RE =
+  /\b(keep (?:the )?(?:courtyard|starter|orb|pillars|meadow)|next to (?:the )?(?:orb|courtyard|pedestal)|inside the courtyard|on top of (?:the )?(?:courtyard|existing)|don'?t remove (?:the )?(?:courtyard|starter)|add (?:a|an|some) .* to (?:the )?(?:courtyard|current scene))\b/i;
+
+const EXPLICIT_REPLACE_WORLD_RE =
+  /\b(recreate\s+(?:the\s+)?[\w\s'-]{2,48}?\s+(?:level|mission|map|scene|world|dam|facility|base|arena|city|stadium|island|temple)|replace (?:the )?(?:starter|courtyard|whole scene|entire scene|world)|wipe (?:the )?(?:starter|courtyard|scene)|turn (?:this|the (?:whole )?(?:world|scene)) into\b|build a full (?:level|world|environment)|start from scratch)\b/i;
+
+/**
+ * Deterministic safeguard so explicit user intent on replacement vs additive never gets overridden.
+ */
+export function detectExplicitSceneIntent(
+  instruction: string,
+  mode: "world" | "wrap"
+): { intent: SceneIntent; reason: string } | null {
+  const clean = instruction.trim();
+  if (!clean) return null;
+  if (EXPLICIT_KEEP_STARTER_RE.test(clean)) {
+    return { intent: "additive", reason: "User explicitly asked to keep the existing starter scene." };
+  }
+  if (mode === "world" && EXPLICIT_REPLACE_WORLD_RE.test(clean)) {
+    return {
+      intent: "replace_world",
+      reason: "User asked for a full-scene or faithful level conversion rather than adding onto the starter courtyard.",
+    };
+  }
+  return null;
+}
+
+export function parseGroundingProbeJson(
+  raw: string,
+  instruction: string,
+  mode: "world" | "wrap"
+): GroundingPlanProbe {
+  const explicit = detectExplicitSceneIntent(instruction, mode);
+  const fallback: GroundingPlanProbe = {
+    sceneIntent: explicit?.intent ?? "additive",
+    sceneIntentReason: explicit?.reason ?? "Default additive mutation.",
+    referenceQueries: [],
+    assetQueries: [],
+  };
+
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start < 0 || end <= start) return fallback;
+
+  try {
+    const obj = JSON.parse(trimmed.slice(start, end + 1)) as {
+      sceneIntent?: string;
+      sceneIntentReason?: string;
+      referenceQueries?: Array<{ topic?: string; focus?: string }>;
+      assetQueries?: Array<{ query?: string; kind?: string; purpose?: string }>;
+    };
+
+    const rawIntent = String(obj.sceneIntent ?? "").trim().toLowerCase();
+    let sceneIntent: SceneIntent =
+      rawIntent === "replace_world" || rawIntent === "replace_feature" || rawIntent === "additive"
+        ? (rawIntent as SceneIntent)
+        : "additive";
+    let sceneIntentReason =
+      typeof obj.sceneIntentReason === "string" && obj.sceneIntentReason.trim()
+        ? obj.sceneIntentReason.trim().slice(0, 140)
+        : fallback.sceneIntentReason;
+
+    if (mode === "wrap" && sceneIntent === "replace_world") {
+      sceneIntent = "replace_feature";
+    }
+    if (explicit) {
+      sceneIntent = explicit.intent;
+      sceneIntentReason = explicit.reason;
+    }
+
+    const referenceQueries: GroundingReferenceQuery[] = Array.isArray(obj.referenceQueries)
+      ? obj.referenceQueries
+          .map((q) => ({
+            topic: typeof q?.topic === "string" ? q.topic.trim().slice(0, 90) : "",
+            focus: typeof q?.focus === "string" ? q.focus.trim().slice(0, 120) : "",
+          }))
+          .filter((q) => q.topic.length >= 2)
+          .slice(0, 2)
+      : [];
+
+    const wants3dInWrap = /\b(3d|webgl|three\.?js|hdri|gltf|pbr|shader)\b/i.test(instruction);
+    const allowedKinds = new Set<AssetKind>(
+      mode === "world" || wants3dInWrap
+        ? ["hdri", "texture", "model", "image"]
+        : ["image", "texture"]
+    );
+
+    const assetQueries: GroundingAssetQuery[] = Array.isArray(obj.assetQueries)
+      ? obj.assetQueries
+          .map((a) => {
+            const rawKind = String(a?.kind ?? "").trim().toLowerCase();
+            const kind: AssetKind =
+              rawKind === "hdri" || rawKind === "texture" || rawKind === "model" || rawKind === "image"
+                ? (rawKind as AssetKind)
+                : mode === "world"
+                  ? "texture"
+                  : "image";
+            return {
+              query: typeof a?.query === "string" ? a.query.trim().slice(0, 64) : "",
+              kind,
+              purpose: typeof a?.purpose === "string" ? a.purpose.trim().slice(0, 90) : "",
+            };
+          })
+          .filter((a) => a.query.length >= 2 && allowedKinds.has(a.kind))
+          .slice(0, 4)
+      : [];
+
+    return { sceneIntent, sceneIntentReason, referenceQueries, assetQueries };
+  } catch {
+    return fallback;
+  }
+}
+
+export function formatGroundingForExpander(
+  bundle: PreBuildGroundingBundle | null | undefined,
+  mode: "world" | "wrap"
+): string {
+  if (!bundle) return "";
+  const parts: string[] = [];
+
+  if (mode === "world" && bundle.sceneIntent === "replace_world") {
+    parts.push(
+      `SCENE_INTENT: replace_world (${bundle.sceneIntentReason}) — Stage 1 MUST replace the starter courtyard/orb/meadow cleanly via Layer-1 scope.replaceStarterScene() and spawn the player at the exact intended starting vantage point (1-click Undo restores the starter courtyard automatically).`
+    );
+  } else if (bundle.sceneIntent === "replace_feature") {
+    parts.push(`SCENE_INTENT: replace_feature (${bundle.sceneIntentReason}) — replace/redesign the target feature cleanly rather than duplicating it.`);
+  }
+
+  if (bundle.references.length > 0) {
+    const refLines = bundle.references.map(
+      (r) => `- ${r.title} (${r.sourceUrl}):\n  ${r.blueprint.slice(0, 950).replace(/\n+/g, " ")}`
+    );
+    parts.push(`PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (ground spatial layout, sequence, architecture, and specs in these real facts instead of generic tropes):\n${refLines.join("\n")}`);
+  }
+
+  if (bundle.assets.length > 0) {
+    const assetLines = bundle.assets.map(
+      (a) => `- [${a.kind.toUpperCase()}] "${a.name}" (id="${a.id}", provider=${a.provider}, purpose: ${a.purpose})`
+    );
+    parts.push(`PRE-FETCHED LOCAL CC0/OPEN ASSETS ALREADY CACHED ON DISK (incorporate these concrete materials/skies/models/images into the stages rather than building everything out of flat primitives):\n${assetLines.join("\n")}`);
+  }
+
+  return parts.join("\n\n");
+}
+
+export function formatGroundingForExecutor(
+  bundle: PreBuildGroundingBundle | null | undefined,
+  mode: "world" | "wrap"
+): string {
+  if (!bundle) return "";
+  const parts: string[] = [];
+
+  if (mode === "world" && bundle.sceneIntent === "replace_world") {
+    parts.push(
+      `FULL-SCENE REPLACEMENT DIRECTIVE (${bundle.sceneIntentReason}):\n` +
+        `- At the start of mount(), call \`scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if setting custom HDRI/sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: <e.g. 240>, getTerrainHeight: (x, z) => <ground elevation> })\`.\n` +
+        `- This cleanly hides the starter stone courtyard, 8 pillars, floating blue orb, and starter meadow, places the player at the exact intended starting vantage point facing the focal architecture, and automatically restores everything on 1-click Undo! NEVER leave the starter courtyard or floating orb visible inside a full-scene replacement.`
+    );
+  }
+
+  if (bundle.references.length > 0) {
+    const refText = bundle.references
+      .map((r) => `### ${r.title} (${r.sourceUrl})\n${r.blueprint}`)
+      .join("\n\n");
+    parts.push(
+      `PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow real geography, layout, landmark placement, progression, and specifications closely):\n${refText}`
+    );
+  }
+
+  if (bundle.assets.length > 0) {
+    const assetLines = bundle.assets.map((a) => {
+      if (mode === "world") {
+        if (a.kind === "hdri") {
+          return `- [HDRI · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: true }); scope.onCleanup(() => hdri.dispose());\``;
+        }
+        if (a.kind === "texture") {
+          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4] });\``;
+        }
+        if (a.kind === "model") {
+          return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const m = await runtime.assets.loadModel("${a.id}", { targetHeight: 2.0 }); scope.addObject(m.group);\``;
+        }
+        return `- [IMAGE TEXTURE · ${a.purpose}] "${a.name}" (url="${a.urls.image ?? ""}") -> \`const { texture } = await runtime.assets.loadImageTexture("${a.id}");\``;
+      }
+      const directUrl = a.urls.image || a.urls.diffuse || a.urls.gltf || a.urls.hdri || "";
+      return `- [${a.kind.toUpperCase()} · ${a.purpose}] "${a.name}" (${a.license}, attribution: ${a.attribution}) -> same-origin cached URL: \`${directUrl}\` (load directly via \`<img src="${directUrl}">\` or \`fetch("${directUrl}")\` with ZERO CORS!)`;
+    });
+    parts.push(
+      `PRE-FETCHED LOCAL CC0/OPEN ASSETS (ALREADY DOWNLOADED & CACHED ON DISK — <10ms SAME-ORIGIN LOAD, ZERO CORS):\n` +
+        `${assetLines.join("\n")}\n` +
+        `USE these verified pre-fetched assets directly instead of flat untextured solid colors or crude fallback boxes wherever they fit (remember in async mount() or Promise.then() to check an \`alive\` flag cleared in \`scope.onCleanup\`).`
+    );
+  }
+
+  if (parts.length === 0) return "";
+  return `\n\n=== PRE-BUILD GROUNDING & ASSET MANIFEST ===\n${parts.join("\n\n")}\n=== END PRE-BUILD GROUNDING ===`;
+}
+
+/**
+ * Universal Pre-Build Grounding Engine (Roadmap Items 1, 2 & 3 unified):
+ * Before Stage 1 starts coding (or during Stage Plan Review), detects:
+ * 1. Scene Intent (`replace_world` vs `replace_feature` vs `additive`)
+ * 2. External factual/architectural Reference Blueprints (Wikipedia MediaWiki deep section extracts)
+ * 3. External CC0/Open Assets (Poly Haven PBR/HDRI/GLTF + Wikimedia Commons images/SVGs)
+ * Fetches all references and assets in parallel into local same-origin disk cache so both
+ * the Stage Planner and Brain A build with real facts and real assets on the first try.
+ */
+export class PreBuildGrounder {
+  private readonly client: SavantClient;
+
+  constructor(
+    cfg: TornusConfig,
+    private readonly knowledge?: KnowledgePipeline | null,
+    private readonly assetBridge?: AssetBridge | null
+  ) {
+    this.client = new SavantClient(cfg);
+  }
+
+  async ground(params: {
+    instruction: string;
+    mode: "world" | "wrap";
+    manifestName?: string | null;
+    scope?: SnapRouteDecision["scope"];
+    signal?: AbortSignal;
+  }): Promise<PreBuildGroundingBundle> {
+    const clean = params.instruction.trim();
+    const t0 = performance.now();
+    const explicit = detectExplicitSceneIntent(clean, params.mode);
+
+    if (!clean || clean.length < 14 || params.scope === "quick_tweak") {
+      return {
+        sceneIntent: explicit?.intent ?? "additive",
+        sceneIntentReason: explicit?.reason ?? "Quick tweak or short prompt — additive.",
+        references: [],
+        assets: [],
+        elapsedMs: 0,
+        estimatedUsd: 0,
+      };
+    }
+
+    const assetHint =
+      params.mode === "world"
+        ? `For 3D scenes, request up to 4 concrete CC0 Poly Haven assets when visuals matter: 1 "hdri" (sky/mood, e.g. "overcast mountain" or "night city"), 1-2 "texture" (concrete, stone, asphalt, metal, wood, snow), and 1-2 "model" (real props like "barrel", "crate", "lamp post", "tree", "bench", "rock"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names like "GoldenEye soldier" in Poly Haven!).`
+        : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs, e.g. "solar system diagram svg", "Saturn planet NASA", "Eiffel Tower blueprint") or "texture" if the user's request genuinely benefits from real external visual media/diagrams. Return [] for pure code/UI/physics/data tools!`;
+
+    const sys = [
+      "You are Tornus's universal Pre-Build Grounding & Intent Analyzer for runtime-malleable software.",
+      "Given USER_REQUEST and APP_MODE, decide three things in ONE tiny JSON object (no markdown fences):",
+      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","referenceQueries":[{"topic":"<Wikipedia article/subject>","focus":"<layout, progression, architecture, physics, specs>"}],"assetQueries":[{"query":"<simple 1-3 word CC0 search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
+      "Rules:",
+      "- Keep internal reasoning tiny (<40 words) and emit JSON immediately.",
+      "- sceneIntent:",
+      '  * "replace_world" (ONLY in world mode): user wants a distinct full scene, recreated game level, real-world landmark/environment, or complete world conversion where the starter stone courtyard & floating orb should be cleanly hidden (Undo restores it).',
+      '  * "replace_feature": user asks to redesign/replace a specific existing component or subsystem.',
+      '  * "additive": user wants to add a feature, tool, prop, NPC, vehicle, or panel onto the existing app/world.',
+      "- referenceQueries (0-2 items): ONLY add when the request references a real game level, real landmark/place, historical subject, real vehicle/aircraft/weapon specs, or scientific/engineering system where concrete external facts improve fidelity (e.g., for GoldenEye Dam -> GoldenEye 007 + Contra Dam; for solar system -> Solar System). Return [] for generic UI/abstract prompts.",
+      `- assetQueries (0-4 items): ${assetHint}`,
+    ].join("\n");
+
+    const userMsg = [
+      `APP_MODE: ${params.mode}`,
+      `TARGET_APP: ${params.manifestName || params.mode}`,
+      `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
+      `USER_REQUEST: ${clean.slice(0, 900)}`,
+    ].join("\n");
+
+    let probe: GroundingPlanProbe;
+    let estimatedUsd = 0;
+
+    try {
+      const res = await this.client.chatStream(
+        [
+          { role: "system", content: sys },
+          { role: "user", content: userMsg },
+        ],
+        {
+          runName: "tornus_grounding_probe",
+          maxTokens: 700,
+          reasoningEffort: "low",
+          timeoutMs: 22_000,
+          maxRetries: 1,
+          signal: params.signal,
+        }
+      );
+      estimatedUsd = res.usage.estimatedUsd;
+      probe = parseGroundingProbeJson(res.content, clean, params.mode);
+    } catch {
+      probe = {
+        sceneIntent: explicit?.intent ?? "additive",
+        sceneIntentReason: explicit?.reason ?? "Fallback additive intent.",
+        referenceQueries: [],
+        assetQueries: [],
+      };
+    }
+
+    if (params.signal?.aborted) {
+      return {
+        sceneIntent: probe.sceneIntent,
+        sceneIntentReason: probe.sceneIntentReason,
+        references: [],
+        assets: [],
+        elapsedMs: Math.round(performance.now() - t0),
+        estimatedUsd,
+      };
+    }
+
+    // Fetch Reference Blueprints + Pre-fetch CC0/Open Assets in parallel under a hard 14s ceiling
+    const refsPromise: Promise<GroundedReference[]> =
+      this.knowledge && probe.referenceQueries.length > 0
+        ? Promise.allSettled(
+            probe.referenceQueries.map((q) => this.knowledge!.fetchReferenceBlueprint(q.topic, q.focus))
+          ).then((settled) => {
+            const out: GroundedReference[] = [];
+            const seenTitles = new Set<string>();
+            for (const s of settled) {
+              if (s.status !== "fulfilled" || !s.value) continue;
+              const bp: ReferenceBlueprint = s.value;
+              const key = bp.title.toLowerCase();
+              if (seenTitles.has(key)) continue;
+              seenTitles.add(key);
+              out.push({
+                topic: bp.topic,
+                focus: bp.focus,
+                title: bp.title,
+                sourceUrl: bp.sourceUrl,
+                summary: bp.summary,
+                blueprint: bp.blueprint,
+                keyFacts: bp.keyFacts,
+                cached: bp.cached,
+              });
+            }
+            return out;
+          })
+        : Promise.resolve([]);
+
+    const assetsPromise: Promise<GroundedAsset[]> =
+      this.assetBridge && probe.assetQueries.length > 0
+        ? this.assetBridge
+            .preFetch(probe.assetQueries)
+            .then((bundles) =>
+              bundles.map((b) => ({
+                id: b.id,
+                name: b.name,
+                kind: b.kind,
+                provider: b.provider,
+                purpose: b.purpose,
+                license: b.license,
+                attribution: b.attribution,
+                urls: b.urls,
+                thumbnailUrl: b.thumbnailUrl,
+                cached: b.cached,
+              }))
+            )
+            .catch(() => [])
+        : Promise.resolve([]);
+
+    const timeoutGuard = new Promise<[GroundedReference[], GroundedAsset[]]>((resolve) =>
+      setTimeout(() => resolve([[], []]), 14_000)
+    );
+    const [references, assets] = await Promise.race([
+      Promise.all([refsPromise, assetsPromise]),
+      timeoutGuard,
+    ]);
+
+    return {
+      sceneIntent: probe.sceneIntent,
+      sceneIntentReason: probe.sceneIntentReason,
+      references,
+      assets,
+      elapsedMs: Math.round(performance.now() - t0),
+      estimatedUsd,
+    };
+  }
+}

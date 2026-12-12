@@ -143,6 +143,7 @@ export class IntentExpander {
     scope?: SnapRouteDecision["scope"];
     existingModules?: string[];
     capabilitiesSummary?: string;
+    groundingContext?: string;
     signal?: AbortSignal;
   }): Promise<ExpandedSpec> {
     const clean = params.instruction.trim();
@@ -184,6 +185,7 @@ export class IntentExpander {
       `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
       `CAPABILITIES: ${params.capabilitiesSummary || defaultCaps}`,
       `EXISTING_SURFACE: ${(params.existingModules ?? []).slice(0, 16).join(", ") || "(starter)"}`,
+      ...(params.groundingContext ? [`GROUNDING_CONTEXT:\n${params.groundingContext}`] : []),
       `USER_REQUEST: ${clean}`,
     ].join("\n");
 

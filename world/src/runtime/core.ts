@@ -6,6 +6,7 @@ import {
   type GuardrailsMode,
   type ModuleScope,
   type PlayerSnapshot,
+  type ReplaceStarterSceneOptions,
   type TornusAssetBridge,
   type TornusRuntime,
   type WorldEvent,
@@ -132,6 +133,11 @@ export class TornusCore implements TornusRuntime {
   private pitch = -0.08;
   private cameraOverrideOwner: string | null = null;
   private disablePointerLockKey = false;
+  private activeWalkRadius = 75;
+  private customTerrainHeightFn: ((x: number, z: number) => number) | null = null;
+  private readonly starterReplacements = new Map<string, ReplaceStarterSceneOptions>();
+  private savedStarterPlayer: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
+  private starterBodiesRemoved = false;
   private readonly keys = new Set<string>();
   private dragging = false;
   private dragMoved = false;
@@ -196,8 +202,95 @@ export class TornusCore implements TornusRuntime {
     this.startLoop();
   }
 
+  isStarterSceneReplaced(): boolean {
+    return this.starterReplacements.size > 0;
+  }
+
   getTerrainHeight(x: number, z: number): number {
+    if (this.customTerrainHeightFn) {
+      try {
+        const h = this.customTerrainHeightFn(x, z);
+        if (Number.isFinite(h)) return h;
+      } catch {
+        // Fall through to starter height
+      }
+    }
     return sampleTerrainHeight(x, z);
+  }
+
+  private syncStarterSceneState(): void {
+    const active = Array.from(this.starterReplacements.values());
+    if (active.length === 0) {
+      this.activeWalkRadius = 75;
+      this.customTerrainHeightFn = null;
+      this.shared.delete("starterSceneReplaced");
+    } else {
+      let hideCourtyard = false;
+      let hideMeadow = false;
+      let hideSky = false;
+      let walkRadius = 75;
+      let terrainFn: ((x: number, z: number) => number) | null = null;
+      for (const opt of active) {
+        if (opt.hideCourtyard !== false) hideCourtyard = true;
+        if (opt.hideMeadow !== false) hideMeadow = true;
+        if (opt.hideSky === true) hideSky = true;
+        if (typeof opt.walkRadius === "number" && opt.walkRadius > 20) {
+          walkRadius = Math.max(walkRadius, opt.walkRadius);
+        } else {
+          walkRadius = Math.max(walkRadius, 220);
+        }
+        if (typeof opt.getTerrainHeight === "function") {
+          terrainFn = opt.getTerrainHeight;
+        }
+      }
+      this.activeWalkRadius = walkRadius;
+      this.customTerrainHeightFn = terrainFn;
+      this.shared.set("starterSceneReplaced", { hideCourtyard, hideMeadow, hideSky });
+    }
+
+    const flags = (this.shared.get("starterSceneReplaced") as {
+      hideCourtyard: boolean;
+      hideMeadow: boolean;
+      hideSky: boolean;
+    } | null) ?? { hideCourtyard: false, hideMeadow: false, hideSky: false };
+
+    const centerpiece = this.modules.get("courtyardCenterpiece");
+    if (centerpiece) {
+      centerpiece.suspended = flags.hideCourtyard;
+      for (const obj of centerpiece.objects) {
+        obj.visible = !flags.hideCourtyard;
+      }
+    }
+
+    const env = this.modules.get("environment");
+    if (env) {
+      for (const obj of env.objects) {
+        if (obj.name === "meadow_terrain") {
+          obj.visible = !flags.hideMeadow;
+        } else if (obj.name === "starter_sky_dome") {
+          obj.visible = !flags.hideSky;
+        } else if (
+          obj.name === "stone_courtyard" ||
+          obj.name === "ambient_motes" ||
+          obj.name.startsWith("courtyard_pillar_")
+        ) {
+          obj.visible = !flags.hideCourtyard;
+        }
+      }
+      if (flags.hideCourtyard && !this.starterBodiesRemoved) {
+        for (const pair of env.bodies) {
+          this.physics.removeBody(pair.body);
+        }
+        this.starterBodiesRemoved = true;
+      } else if (!flags.hideCourtyard && this.starterBodiesRemoved) {
+        for (const pair of env.bodies) {
+          if (!this.physics.bodies.includes(pair.body)) {
+            this.physics.addBody(pair.body);
+          }
+        }
+        this.starterBodiesRemoved = false;
+      }
+    }
   }
 
   isPointerLocked(): boolean {
@@ -729,11 +822,54 @@ export class TornusCore implements TornusRuntime {
       onEvent: (eventType: string, handler: (event: WorldEvent) => void) => {
         record.eventHandlers.push({ type: eventType, handler });
       },
+      replaceStarterScene: (opts?: ReplaceStarterSceneOptions) => {
+        if (this.starterReplacements.size === 0 && !this.savedStarterPlayer) {
+          this.savedStarterPlayer = {
+            pos: this.playerPos.clone(),
+            yaw: this.yaw,
+            pitch: this.pitch,
+          };
+        }
+        this.starterReplacements.set(id, opts ?? {});
+        this.syncStarterSceneState();
+
+        if (opts?.spawn && Array.isArray(opts.spawn) && opts.spawn.length === 3) {
+          const [sx, sy, sz] = opts.spawn;
+          let nextYaw = this.yaw;
+          let nextPitch = this.pitch;
+          if (opts.lookAt && Array.isArray(opts.lookAt) && opts.lookAt.length === 3) {
+            const [lx, ly, lz] = opts.lookAt;
+            const dx = lx - sx;
+            const dy = ly - sy;
+            const dz = lz - sz;
+            const horiz = Math.hypot(dx, dz);
+            if (horiz > 1e-4) {
+              nextYaw = Math.atan2(-dx, -dz);
+              nextPitch = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -1.25, 1.25);
+            }
+          }
+          this.setPlayerPosition(sx, sy, sz, nextYaw, nextPitch);
+        }
+
+        record.cleanups.push(() => {
+          if (!this.starterReplacements.delete(id)) return;
+          this.syncStarterSceneState();
+          if (this.starterReplacements.size === 0 && this.savedStarterPlayer) {
+            const prev = this.savedStarterPlayer;
+            this.savedStarterPlayer = null;
+            this.setPlayerPosition(prev.pos.x, prev.pos.y, prev.pos.z, prev.yaw, prev.pitch);
+          }
+        });
+      },
     };
 
     this.modules.set(id, record);
     try {
       await mod.mount(this, scope);
+      // Re-apply starter replacement flags if a starter module itself hot-reloaded while replaced
+      if ((id === "environment" || id === "courtyardCenterpiece") && this.starterReplacements.size > 0) {
+        this.syncStarterSceneState();
+      }
       if (isHotSwap) {
         this.audio.playMaterialize();
         this.emitEvent("module_swapped", `Hot-swapped module "${id}" live.`, undefined, { moduleId: id });
@@ -1048,7 +1184,11 @@ export class TornusCore implements TornusRuntime {
 
   private updatePlayer(dt: number): void {
     if (this.cameraOverrideOwner) return;
-    const inZeroG = Math.hypot(this.playerPos.x, this.playerPos.z) > 85 || this.playerPos.y > 35;
+    const groundY = this.getTerrainHeight(this.playerPos.x, this.playerPos.z);
+    const zeroGRadius = Math.max(85, this.activeWalkRadius + 25);
+    const inZeroG =
+      Math.hypot(this.playerPos.x, this.playerPos.z) > zeroGRadius ||
+      this.playerPos.y - groundY > 45;
 
     if (inZeroG) {
       // Smooth zero-G EVA floating movement when stepping outside a vehicle in orbit/space (never snaps back to ±75m!)
@@ -1083,8 +1223,9 @@ export class TornusCore implements TornusRuntime {
       move.normalize();
       const speed = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 13.0 : 6.2;
       this.playerPos.addScaledVector(move, speed * dt);
-      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -75, 75);
-      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -75, 75);
+      const r = this.activeWalkRadius;
+      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -r, r);
+      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -r, r);
     }
 
     const targetY = this.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 1.75;

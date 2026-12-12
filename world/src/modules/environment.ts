@@ -216,11 +216,17 @@ export const environmentModule: WorldModule = {
     }
 
     // Seamless atmosphere-to-deep-space transition based on camera distance from courtyard (no snowglobe!)
+    const replaced = runtime.shared.get("starterSceneReplaced") as
+      | { hideCourtyard?: boolean; hideMeadow?: boolean; hideSky?: boolean }
+      | undefined;
     const dist = runtime.camera.position.length();
     const spaceBlend = THREE.MathUtils.smoothstep(dist, 75, 340);
     runtime.shared.set("spaceBlend", spaceBlend);
     const customSky = Boolean(
-      runtime.shared.get("customAtmosphere") || runtime.scene.background instanceof THREE.Texture
+      replaced?.hideSky ||
+        runtime.shared.get("customAtmosphere") ||
+        runtime.scene.userData?.__tornusCustomHdriBg ||
+        runtime.scene.background instanceof THREE.Texture
     );
     if (skyDomeRef && skyMatRef) {
       skyDomeRef.position.copy(runtime.camera.position);
@@ -237,10 +243,10 @@ export const environmentModule: WorldModule = {
         runtime.scene.background.copy(DAY_BG).lerp(SPACE_BG, spaceBlend);
       }
     }
-    // Hide the flat 180m meadow patch cleanly as the camera ascends into low orbit so a planetary Earth sphere takes over seamlessly
+    // Hide the flat 180m meadow patch cleanly when replaced or as the camera ascends into low orbit
     const meadow = runtime.shared.get("meadowTerrain") as THREE.Mesh | undefined;
     if (meadow) {
-      meadow.visible = dist < 240;
+      meadow.visible = !replaced?.hideMeadow && dist < 240;
     }
   },
 };

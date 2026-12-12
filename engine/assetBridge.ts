@@ -467,9 +467,11 @@ export class AssetBridge {
       return mem.hits;
     }
 
+    const wantsVector = /\b(svg|vector|diagram|schematic|blueprint|icon|silhouette|logo|symbol)\b/i.test(query);
+    const fileFilter = wantsVector ? "filetype:drawing|bitmap" : "filetype:bitmap";
     const url =
       `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
-      `&gsrsearch=${encodeURIComponent(`${query} filetype:bitmap`)}` +
+      `&gsrsearch=${encodeURIComponent(`${query} ${fileFilter}`)}` +
       `&gsrlimit=${encodeURIComponent(String(Math.min(12, limit * 2)))}` +
       `&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=1280&format=json`;
     assertAllowedUpstreamUrl(url);
@@ -514,7 +516,10 @@ export class AssetBridge {
       if (!info) continue;
       const mime = (info.mime ?? "").toLowerCase();
       if (!mime.startsWith("image/") || mime.includes("tiff") || mime.includes("djvu")) continue;
-      const imgUrl = info.thumburl || info.url;
+      const isSvg = mime.includes("svg");
+      // Preserve real scalable SVG source URLs (while using 1280px thumburl for large bitmaps)
+      const imgUrl = isSvg ? (info.url || info.thumburl) : (info.thumburl || info.url);
+      const previewUrl = info.thumburl || info.url;
       if (!imgUrl) continue;
       const title = (p.title ?? "File:Image").replace(/^File:/i, "");
       const license = info.extmetadata?.LicenseShortName?.value ?? "CC / Public Domain";
@@ -527,11 +532,11 @@ export class AssetBridge {
         name: title.replace(/\.[^.]+$/, ""),
         description: rawDesc,
         tags: tokenizeQuery(title),
-        categories: ["wikimedia-commons"],
+        categories: isSvg ? ["wikimedia-commons", "svg"] : ["wikimedia-commons"],
         license,
         attribution: `${rawArtist.slice(0, 80)} (${license})`,
-        thumbnailUrl: imgUrl,
-        score: Math.max(1, 100 - (p.index ?? 0) * 5),
+        thumbnailUrl: previewUrl,
+        score: Math.max(1, (isSvg && wantsVector ? 115 : 100) - (p.index ?? 0) * 5),
       });
       if (out.length >= limit) break;
     }
@@ -748,7 +753,7 @@ export class AssetBridge {
     const parsed = assertAllowedUpstreamUrl(targetUrl);
     const hash = crypto.createHash("sha256").update(targetUrl).digest("hex").slice(0, 16);
     const extMatch = path.extname(parsed.pathname).toLowerCase();
-    const ext = [".jpg", ".jpeg", ".png", ".webp", ".gif"].includes(extMatch) ? extMatch : ".jpg";
+    const ext = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"].includes(extMatch) ? extMatch : ".jpg";
     const relPath = `wikimedia/image/${hash}${ext}`;
     const dl = await this.downloadToCache(targetUrl, relPath);
 
@@ -768,5 +773,59 @@ export class AssetBridge {
       files: [dl.relPath],
       totalBytes: dl.bytes,
     };
+  }
+
+  /**
+   * Batch pre-fetch and disk-cache verified CC0/open assets before Stage 1 starts coding (Roadmap Item 3).
+   * Resolves top-ranked matches in parallel with graceful partial success so Savant receives exact,
+   * ready-to-load asset IDs and zero-CORS `/api/tornus/assets/files/...` URLs without guessing.
+   */
+  async preFetch(
+    requests: Array<{ query: string; kind: AssetKind; purpose?: string; resolution?: AssetResolution }>
+  ): Promise<Array<ResolvedAssetBundle & { purpose: string; thumbnailUrl?: string; query: string }>> {
+    const cleanReqs = requests
+      .map((r) => ({
+        query: (r.query ?? "").trim(),
+        kind: r.kind,
+        purpose: (r.purpose ?? r.query ?? "").trim(),
+        resolution: r.resolution ?? ("1k" as AssetResolution),
+      }))
+      .filter((r) => r.query.length >= 2)
+      .slice(0, 4);
+
+    if (cleanReqs.length === 0) return [];
+
+    const settled = await Promise.allSettled(
+      cleanReqs.map(async (req) => {
+        const hits = await this.search(req.query, req.kind, 3);
+        if (hits.length === 0) return null;
+        // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
+        const top = hits[0];
+        if (req.kind === "model" && top.score < 22) return null;
+        const bundle = await this.resolve({
+          id: top.id,
+          query: req.query,
+          kind: req.kind,
+          resolution: req.resolution,
+        });
+        return {
+          ...bundle,
+          purpose: req.purpose || top.name,
+          thumbnailUrl: top.thumbnailUrl,
+          query: req.query,
+        };
+      })
+    );
+
+    const seen = new Set<string>();
+    const results: Array<ResolvedAssetBundle & { purpose: string; thumbnailUrl?: string; query: string }> = [];
+    for (const s of settled) {
+      if (s.status !== "fulfilled" || !s.value) continue;
+      const key = `${s.value.provider}:${s.value.kind}:${s.value.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push(s.value);
+    }
+    return results;
   }
 }
