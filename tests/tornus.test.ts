@@ -20,6 +20,7 @@ import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { parseClarificationJson } from "../engine/intentClarifier";
 import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpander";
+import { mergePaletteSamples, resolveAllowedWikiHost } from "../engine/knowledgePipeline";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { applyMutationPlan, formatLineContext, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
@@ -1504,7 +1505,7 @@ test("Roadmap Items 1-3: PreBuildGrounding intent/reference/asset formatting, re
     "world"
   );
   assert.equal(probeOverride.sceneIntent, "additive", "Explicit user additive phrase must override replace_world");
-  assert.equal(probeOverride.referenceQueries.length, 2, "Reference queries must cap cleanly at 2");
+  assert.equal(probeOverride.referenceQueries.length, 3, "Reference queries must cap cleanly at 3 (allowing multi-wiki coverage)");
   assert.equal(probeOverride.assetQueries.length, 2, "Unrequested HDRI must be stripped on additive prompts without sky request");
   assert.equal(probeOverride.assetQueries.some((q) => q.kind === "hdri"), false);
   assert.equal(probeOverride.fidelityChecklist.length, 2);
@@ -1628,4 +1629,78 @@ test("Roadmap Items 1-3: PreBuildGrounding intent/reference/asset formatting, re
     assert.match(js, /function finishDonut\(/, "HUD must define finishDonut");
     assert.doesNotMatch(js, /\b(startProgress|finishProgress)\s*\(/, "HUD must not call undefined startProgress/finishProgress helpers");
   }
+});
+
+test("Multi-Wiki Blueprints (StrategyWiki/Fandom SSRF allowlist), Pixel Visual Palette Directives, and Layer-1 Articulated Humanoid Rig", () => {
+  // 1. SSRF-safe MediaWiki host resolver allows StrategyWiki/Fandom/wiki.gg and rejects arbitrary/local hosts
+  assert.equal(resolveAllowedWikiHost("strategywiki.org").apiUrl, "https://strategywiki.org/w/api.php");
+  assert.equal(resolveAllowedWikiHost("goldeneye.fandom.com").apiUrl, "https://goldeneye.fandom.com/api.php");
+  assert.equal(resolveAllowedWikiHost("zelda.wiki.gg").apiUrl, "https://zelda.wiki.gg/api.php");
+  assert.equal(resolveAllowedWikiHost("127.0.0.1:8080").host, "en.wikipedia.org");
+  assert.equal(resolveAllowedWikiHost("evil.example.com").host, "en.wikipedia.org");
+
+  // 2. Deterministic palette merger classifies dark moody scenes and injects dark lighting/tint directives
+  const moody = mergePaletteSamples([
+    {
+      bands: { sky: [58, 82, 117], horizon: [28, 43, 67], structure: [49, 50, 52], ground: [42, 40, 39] },
+      meanLuminance: 0.21,
+    },
+  ]);
+  assert.ok(moody);
+  assert.equal(moody.mood, "dark_moody");
+  assert.equal(moody.skyTop, "#3a5275");
+  assert.equal(moody.structureLower, "#313234");
+
+  const execMoody = formatGroundingForExecutor(
+    {
+      sceneIntent: "replace_world",
+      sceneIntentReason: "Full moody level recreation",
+      visualPalette: moody,
+      references: [],
+      assets: [
+        {
+          id: "overcast_sky",
+          name: "Overcast Sky",
+          kind: "hdri",
+          provider: "polyhaven",
+          purpose: "sky",
+          license: "CC0 1.0",
+          attribution: "Poly Haven",
+          urls: { hdri: "/api/tornus/assets/files/polyhaven/hdri/overcast_sky/1k/overcast.hdr" },
+          cached: true,
+        },
+        {
+          id: "concrete",
+          name: "Concrete",
+          kind: "texture",
+          provider: "polyhaven",
+          purpose: "dam wall",
+          license: "CC0 1.0",
+          attribution: "Poly Haven",
+          urls: { diffuse: "/api/tornus/assets/files/polyhaven/texture/concrete/1k/diffuse.jpg" },
+          cached: true,
+        },
+      ],
+      elapsedMs: 500,
+      estimatedUsd: 0.0002,
+    },
+    "world"
+  );
+  assert.match(execMoody, /MEASURED REFERENCE VISUAL PALETTE/);
+  assert.match(execMoody, /setBackground: false/);
+  assert.match(execMoody, /color: "#313234"/);
+  assert.match(execMoody, /runtime\.createHumanoid/);
+  assert.match(execMoody, /runtime\.createFirstPersonWeapon/);
+
+  // 3. Layer-1 articulated humanoid & first-person weapon rig wired cleanly into runtime core + camera in scene
+  const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
+  assert.match(coreSrc, /this\.scene\.add\(this\.camera\)/, "Camera must be added to scene so first-person viewmodels render");
+  assert.match(coreSrc, /createHumanoid\(/, "TornusCore must expose runtime.createHumanoid");
+  assert.match(coreSrc, /createFirstPersonWeapon\(/, "TornusCore must expose runtime.createFirstPersonWeapon");
+
+  const humSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/humanoid.ts"), "utf-8");
+  assert.match(humSrc, /export function createHumanoid\(/);
+  assert.match(humSrc, /export function createFirstPersonWeapon\(/);
+  assert.match(humSrc, /ushanka/);
+  assert.match(humSrc, /silenced_pistol/);
 });

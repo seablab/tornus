@@ -1,6 +1,11 @@
 import type { AssetBridge, AssetKind, ResolvedAssetBundle } from "./assetBridge";
 import type { TornusConfig } from "./config";
-import type { KnowledgePipeline, ReferenceBlueprint } from "./knowledgePipeline";
+import type {
+  KnowledgePipeline,
+  ReferenceBlueprint,
+  ReferenceImagePreview,
+  VisualPaletteSample,
+} from "./knowledgePipeline";
 import { SavantClient } from "./savantClient";
 import type { SnapRouteDecision } from "./snapRouter";
 
@@ -9,6 +14,8 @@ export type SceneIntent = "additive" | "replace_world" | "replace_feature";
 export interface GroundingReferenceQuery {
   topic: string;
   focus: string;
+  /** Optional SSRF-allowlisted MediaWiki host: "strategywiki.org", "<franchise>.fandom.com", "*.wiki.gg", or "en.wikipedia.org". */
+  wikiHost?: string;
 }
 
 export interface GroundingAssetQuery {
@@ -30,10 +37,13 @@ export interface GroundedReference {
   topic: string;
   focus: string;
   title: string;
+  wikiHost?: string;
   sourceUrl: string;
   summary: string;
   blueprint: string;
   keyFacts: string[];
+  referenceImages?: ReferenceImagePreview[];
+  visualPalette?: VisualPaletteSample;
   cached: boolean;
 }
 
@@ -54,6 +64,8 @@ export interface PreBuildGroundingBundle {
   sceneIntent: SceneIntent;
   sceneIntentReason: string;
   fidelityChecklist?: string[];
+  visualPalette?: VisualPaletteSample;
+  referenceImages?: ReferenceImagePreview[];
   references: GroundedReference[];
   assets: GroundedAsset[];
   elapsedMs: number;
@@ -115,7 +127,7 @@ export function parseGroundingProbeJson(
       sceneIntent?: string;
       sceneIntentReason?: string;
       fidelityChecklist?: unknown[];
-      referenceQueries?: Array<{ topic?: string; focus?: string }>;
+      referenceQueries?: Array<{ topic?: string; focus?: string; wikiHost?: string }>;
       assetQueries?: Array<{ query?: string; kind?: string; purpose?: string }>;
     };
 
@@ -142,9 +154,12 @@ export function parseGroundingProbeJson(
           .map((q) => ({
             topic: typeof q?.topic === "string" ? q.topic.trim().slice(0, 90) : "",
             focus: typeof q?.focus === "string" ? q.focus.trim().slice(0, 120) : "",
+            ...(typeof q?.wikiHost === "string" && q.wikiHost.trim()
+              ? { wikiHost: q.wikiHost.trim().toLowerCase().slice(0, 64) }
+              : {}),
           }))
           .filter((q) => q.topic.length >= 2)
-          .slice(0, 2)
+          .slice(0, 3)
       : [];
 
     const fidelityChecklist: string[] = Array.isArray(obj.fidelityChecklist)
@@ -207,18 +222,31 @@ export function formatGroundingForExpander(
     parts.push(`SCENE_INTENT: replace_feature (${bundle.sceneIntentReason}) — replace/redesign the target feature cleanly rather than duplicating it.`);
   }
 
-  if (bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+  const totalRefChars = bundle.references.reduce((s, r) => s + r.blueprint.length, 0);
+  if (bundle.references.length > 0) {
+    const refLines = bundle.references.map(
+      (r) => `- ${r.title} (${r.sourceUrl}):\n  ${r.blueprint.slice(0, 1450).replace(/\n+/g, " ")}`
+    );
+    parts.push(`AUTHORITATIVE PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow this exact zone-by-zone map order, starting spawn point, landmark silhouettes, enemies, and weapons — NEVER override these facts with generic tropes!):\n${refLines.join("\n")}`);
+  }
+
+  if (bundle.visualPalette) {
+    const vp = bundle.visualPalette;
+    parts.push(
+      `MEASURED REFERENCE VISUAL PALETTE (sampled from ${vp.sampledImages} real reference screenshot(s)): ` +
+        `mood=${vp.mood} (luminance=${vp.meanLuminance}), sky=${vp.skyTop}, horizon/mountains=${vp.horizonMid}, structures/walls=${vp.structureLower}, road/ground=${vp.groundBottom}. ` +
+        (vp.mood === "dark_moody"
+          ? "CRITICAL: This reference is DARK & BROODING — do NOT wash it out with a bright sunny white sky or green grass hills; match the dark twilight/slate sky, brooding horizon, and dark weathered materials!"
+          : "Match lighting, sky, fog, and surface palette closely to these measured colors.")
+    );
+  }
+
+  // Only emit speculative pre-fetch checklist when rich verified walkthrough/blueprint text wasn't retrieved
+  if (totalRefChars < 1200 && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
     parts.push(
       `FIDELITY & SPATIAL CHECKLIST (make sure the stages deliver these recognizable landmarks, vantage points, and mechanics faithfully):\n` +
         bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
     );
-  }
-
-  if (bundle.references.length > 0) {
-    const refLines = bundle.references.map(
-      (r) => `- ${r.title} (${r.sourceUrl}):\n  ${r.blueprint.slice(0, 950).replace(/\n+/g, " ")}`
-    );
-    parts.push(`PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (ground spatial layout, sequence, architecture, and specs in these real facts instead of generic tropes):\n${refLines.join("\n")}`);
   }
 
   if (bundle.assets.length > 0) {
@@ -246,10 +274,32 @@ export function formatGroundingForExecutor(
     );
   }
 
-  if (bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+  const totalExecRefChars = bundle.references.reduce((s, r) => s + r.blueprint.length, 0);
+  if (totalExecRefChars < 1200 && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
     parts.push(
       `FIDELITY & LAYOUT INVARIANTS (deliver these specific recognizable spatial/visual/mechanical anchors faithfully):\n` +
         bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
+    );
+  }
+
+  if (bundle.visualPalette && mode === "world") {
+    const vp = bundle.visualPalette;
+    parts.push(
+      `MEASURED REFERENCE VISUAL PALETTE & LIGHTING (sampled directly from ${vp.sampledImages} real reference screenshot(s) — MATCH THIS LOOK!):\n` +
+        `- Mood: ${vp.mood} (mean luminance ${vp.meanLuminance})\n` +
+        `- Sky Top: ${vp.skyTop} | Far Horizon / Mountains: ${vp.horizonMid} | Structures / Concrete / Walls: ${vp.structureLower} | Road / Ground: ${vp.groundBottom}\n` +
+        (vp.mood === "dark_moody" || vp.mood === "overcast_cool"
+          ? `- LIGHTING DIRECTIVE: Build a brooding, high-contrast sky dome / gradient from ${vp.skyTop} down to ${vp.horizonMid} with matching dark atmospheric fog (${vp.horizonMid}), cool directional light + low ambient, and NEVER set a bright daytime HDRI as \`setBackground: true\` (use HDRI only as subtle \`setEnvironment: true, setBackground: false\` with low \`envMapIntensity: 0.35\`).\n` +
+            `- SURFACE TINTING DIRECTIVE: Pass \`color\` tint into \`runtime.assets.loadPBRMaterial(id, { repeat, color })\` (e.g., \`color: "${vp.structureLower}"\` or \`"${vp.groundBottom}"\`, slightly lifted ~1.25x for PBR albedo readability) so Poly Haven normal/roughness/AO maps look dark, gritty, and faithful instead of bleached white!`
+          : `- LIGHTING DIRECTIVE: Tune sky, fog, directional light, and \`loadPBRMaterial\` color tints to match the measured reference palette (${vp.skyTop} / ${vp.horizonMid} / ${vp.structureLower} / ${vp.groundBottom}).`)
+    );
+  }
+
+  if (mode === "world" && bundle.sceneIntent === "replace_world") {
+    parts.push(
+      `ARTICULATED CHARACTER & FIRST-PERSON FIDELITY RULE:\n` +
+        `- Whenever the scene has soldiers, guards, enemies, knights, civilians, or human NPCs, ALWAYS build them via Layer-1 \`runtime.createHumanoid({ uniformColor, pantsColor, bootColor, headgear, epauletteColor, weapon, scale })\` (and call \`humanoid.update(dt, { mode, speed, aimTarget, triggerFire })\` every frame!). NEVER use floating capsules, pills, cylinders, or cones for people!\n` +
+        `- Whenever the scene has a first-person held weapon/tool (silenced pistol, rifle, sniper rifle, flashlight, sword), use Layer-1 \`runtime.createFirstPersonWeapon({ kind })\` attached cleanly to the camera with real walk-bob, recoil, muzzle flash, and reload animations!`
     );
   }
 
@@ -258,21 +308,24 @@ export function formatGroundingForExecutor(
       .map((r) => `### ${r.title} (${r.sourceUrl})\n${r.blueprint}`)
       .join("\n\n");
     parts.push(
-      `PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow real geography, layout, landmark placement, progression, and specifications closely):\n${refText}`
+      `PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow real geography, zone-by-zone map progression, iconic silhouettes, enemy uniforms, weapons, and specifications closely):\n${refText}`
     );
   }
 
   if (bundle.assets.length > 0) {
+    const isMoody = bundle.visualPalette?.mood === "dark_moody";
     const assetLines = bundle.assets.map((a) => {
       if (mode === "world") {
         if (a.kind === "hdri") {
-          return `- [HDRI · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: true }); scope.onCleanup(() => hdri.dispose());\``;
+          return isMoody
+            ? `- [HDRI · subtle IBL reflections only] "${a.name}" (id="${a.id}") -> Reference is DARK/MOODY: use \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: false }); scope.onCleanup(() => hdri.dispose());\` and paint a faithful dark sky dome matching ${bundle.visualPalette!.skyTop} -> ${bundle.visualPalette!.horizonMid}!`
+            : `- [HDRI · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: true }); scope.onCleanup(() => hdri.dispose());\``;
         }
         if (a.kind === "texture") {
-          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4] });\``;
+          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4]${isMoody ? `, color: "${bundle.visualPalette!.structureLower}", envMapIntensity: 0.38` : ""} });\``;
         }
         if (a.kind === "model") {
-          return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const m = await runtime.assets.loadModel("${a.id}", { targetHeight: 2.0 }); scope.addObject(m.group);\``;
+          return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const m = await runtime.assets.loadModel("${a.id}", { targetHeight: 1.4 }); scope.addObject(m.group);\``;
         }
         return `- [IMAGE TEXTURE · ${a.purpose}] "${a.name}" (url="${a.urls.image ?? ""}") -> \`const { texture } = await runtime.assets.loadImageTexture("${a.id}");\``;
       }
@@ -340,15 +393,15 @@ export class PreBuildGrounder {
     const sys = [
       "You are Tornus's universal Pre-Build Grounding & Intent Analyzer for runtime-malleable software.",
       "Given USER_REQUEST and APP_MODE, decide four things in ONE tiny JSON object (no markdown fences):",
-      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","fidelityChecklist":["<concrete landmark, starting vantage point, proportion, or signature mechanic the user expects>"],"referenceQueries":[{"topic":"<Wikipedia article/subject>","focus":"<layout, progression, architecture, physics, specs>"}],"assetQueries":[{"query":"<simple 1-3 word CC0/Wikimedia search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
+      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","fidelityChecklist":["<concrete landmark, starting vantage point, architectural silhouette, color/lighting mood, or signature mechanic the user expects>"],"referenceQueries":[{"topic":"<exact page/subject title>","focus":"<zone progression, level layout, architecture, enemies, weapons, specs>","wikiHost":"en.wikipedia.org|strategywiki.org|<franchise>.fandom.com"}],"assetQueries":[{"query":"<simple 1-3 word CC0/Wikimedia search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
       "Rules:",
       "- Keep internal reasoning tiny (<45 words) and emit JSON immediately.",
       "- sceneIntent:",
       '  * "replace_world" (ONLY in world mode): user wants a distinct full scene, recreated game level, real-world landmark/environment, or complete world conversion where the starter stone courtyard & floating orb should be cleanly hidden (Undo restores it).',
       '  * "replace_feature": user asks to redesign/replace a specific existing component or subsystem.',
       '  * "additive": user wants to add a feature, tool, prop, NPC, vehicle, or panel onto the existing app/world.',
-      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable starting vantage point, spatial sequence, landmarks, or data invariants so the build feels truly faithful rather than generic!",
-      "- referenceQueries (0-2 items): ONLY add when the request references a real game level, real landmark/place, historical subject, real vehicle/aircraft/weapon specs, or scientific/engineering system where concrete external facts improve fidelity. Return [] for generic UI/abstract prompts.",
+      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable zone-by-zone map progression, iconic silhouettes, atmospheric lighting/color mood, and signature mechanics so the build feels unmistakable rather than generic!",
+      '- referenceQueries (0-3 items): ONLY add when referencing a real game level, fictional location, landmark, historical subject, or scientific/engineering system. CRITICAL SOURCE SELECTION: for ANY video game level/mission/map, query BOTH `"wikiHost":"strategywiki.org"` (for zone-by-zone walkthrough/map layout) AND the franchise Fandom wiki `"wikiHost":"<franchise>.fandom.com"` (e.g., `goldeneye.fandom.com`, `zelda.fandom.com`, `half-life.fandom.com`, `counterstrike.fandom.com`, `halo.fandom.com` — which also supply real level reference screenshots for automatic color/mood extraction!); for real-world landmarks/science/history, use `"wikiHost":"en.wikipedia.org"`. Return [] for generic UI/abstract prompts.',
       `- assetQueries (0-4 items): ${assetHint}`,
     ].join("\n");
 
@@ -415,25 +468,34 @@ export class PreBuildGrounder {
       this.knowledge && probe.referenceQueries.length > 0
         ? Promise.allSettled(
             probe.referenceQueries.map((q) =>
-              withTimeout(this.knowledge!.fetchReferenceBlueprint(q.topic, q.focus), 12_000)
+              withTimeout(
+                this.knowledge!.fetchReferenceBlueprint(q.topic, q.focus, {
+                  wikiHost: q.wikiHost,
+                  sampleImages: true,
+                }),
+                12_000
+              )
             )
           ).then((settled) => {
             const out: GroundedReference[] = [];
-            const seenTitles = new Set<string>();
+            const seenUrls = new Set<string>();
             for (const s of settled) {
               if (s.status !== "fulfilled" || !s.value) continue;
               const bp: ReferenceBlueprint = s.value;
-              const key = bp.title.toLowerCase();
-              if (seenTitles.has(key)) continue;
-              seenTitles.add(key);
+              const key = bp.sourceUrl.toLowerCase();
+              if (seenUrls.has(key)) continue;
+              seenUrls.add(key);
               out.push({
                 topic: bp.topic,
                 focus: bp.focus,
                 title: bp.title,
+                wikiHost: bp.wikiHost,
                 sourceUrl: bp.sourceUrl,
                 summary: bp.summary,
                 blueprint: bp.blueprint,
                 keyFacts: bp.keyFacts,
+                ...(bp.referenceImages?.length ? { referenceImages: bp.referenceImages } : {}),
+                ...(bp.visualPalette ? { visualPalette: bp.visualPalette } : {}),
                 cached: bp.cached,
               });
             }
@@ -465,9 +527,29 @@ export class PreBuildGrounder {
     const [references, assets] = await Promise.all([refsPromise, assetsPromise]);
     const elapsedMs = Math.round(performance.now() - t0);
 
+    // Aggregate reference screenshots and measured visual palette from fetched wiki blueprints
+    const referenceImages: ReferenceImagePreview[] = [];
+    const seenImg = new Set<string>();
+    let visualPalette: VisualPaletteSample | undefined;
+    for (const r of references) {
+      if (r.visualPalette && (!visualPalette || r.visualPalette.sampledImages > visualPalette.sampledImages)) {
+        visualPalette = r.visualPalette;
+      }
+      if (r.referenceImages) {
+        for (const img of r.referenceImages) {
+          if (seenImg.has(img.localUrl)) continue;
+          seenImg.add(img.localUrl);
+          referenceImages.push(img);
+        }
+      }
+    }
+
     if (references.length > 0 || assets.length > 0 || probe.sceneIntent === "replace_world") {
+      const palTag = visualPalette
+        ? ` | palette=${visualPalette.mood}(L=${visualPalette.meanLuminance},sky=${visualPalette.skyTop},wall=${visualPalette.structureLower})`
+        : "";
       console.log(
-        `[Tornus Grounding] intent=${probe.sceneIntent} | checklist=${probe.fidelityChecklist.length} | refs=${references.length} (${references.map((r) => r.title).join(", ") || "none"}) | assets=${assets.length} (${assets.map((a) => `${a.kind}:${a.id}`).join(", ") || "none"}) | ${elapsedMs}ms`
+        `[Tornus Grounding] intent=${probe.sceneIntent} | checklist=${probe.fidelityChecklist.length} | refs=${references.length} (${references.map((r) => `${r.wikiHost || "wiki"}:${r.title}`).join(", ") || "none"}) | refImgs=${referenceImages.length}${palTag} | assets=${assets.length} (${assets.map((a) => `${a.kind}:${a.id}`).join(", ") || "none"}) | ${elapsedMs}ms`
       );
     }
 
@@ -475,6 +557,8 @@ export class PreBuildGrounder {
       sceneIntent: probe.sceneIntent,
       sceneIntentReason: probe.sceneIntentReason,
       fidelityChecklist: probe.fidelityChecklist,
+      ...(visualPalette ? { visualPalette } : {}),
+      ...(referenceImages.length > 0 ? { referenceImages: referenceImages.slice(0, 4) } : {}),
       references,
       assets,
       elapsedMs,

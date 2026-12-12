@@ -16,6 +16,14 @@ import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { createAssetBridge } from "./assetClient";
 import { sampleTerrainHeight } from "./builders";
+import {
+  createFirstPersonWeapon as buildFirstPersonWeapon,
+  createHumanoid as buildHumanoid,
+  type FirstPersonWeaponHandle,
+  type FirstPersonWeaponOptions,
+  type HumanoidHandle,
+  type HumanoidOptions,
+} from "./humanoid";
 
 interface MountedModuleRecord {
   id: string;
@@ -168,6 +176,7 @@ export class TornusCore implements TornusRuntime {
       2_000_000
     );
     this.camera.rotation.order = "YXZ";
+    this.scene.add(this.camera);
     this.syncCamera();
 
     this.renderer = new THREE.WebGLRenderer({
@@ -472,6 +481,14 @@ export class TornusCore implements TornusRuntime {
 
   getRecentEvents(limit = 12): WorldEvent[] {
     return this.recentEvents.slice(-limit);
+  }
+
+  createHumanoid(opts?: HumanoidOptions): HumanoidHandle {
+    return buildHumanoid(opts);
+  }
+
+  createFirstPersonWeapon(opts: FirstPersonWeaponOptions): FirstPersonWeaponHandle {
+    return buildFirstPersonWeapon(this.camera, opts);
   }
 
   setGuardrailsMode(mode: GuardrailsMode): void {

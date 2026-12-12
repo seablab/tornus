@@ -1,5 +1,23 @@
 import type * as THREE from "three";
 import type * as CANNON from "cannon-es";
+import type {
+  FirstPersonWeaponHandle,
+  FirstPersonWeaponOptions,
+  HumanoidHandle,
+  HumanoidOptions,
+} from "./humanoid";
+export type {
+  FirstPersonWeaponHandle,
+  FirstPersonWeaponKind,
+  FirstPersonWeaponOptions,
+  FirstPersonWeaponUpdateState,
+  HumanoidAnimationMode,
+  HumanoidEquipmentKind,
+  HumanoidHandle,
+  HumanoidHeadgear,
+  HumanoidOptions,
+  HumanoidUpdateState,
+} from "./humanoid";
 
 export interface KnowledgeDigest {
   topic: string;
@@ -400,6 +418,17 @@ export interface TornusRuntime {
   getRecentEvents(limit?: number): WorldEvent[];
   /** Access active mounted module IDs. */
   getMountedModules(): string[];
+  /**
+   * Build a generalizable articulated skeletal humanoid character (~1.80m tall, feet at y=0)
+   * with procedural bipedal walk/run/crouch/aim/fire/collapse animations, headgear, and realistic held weapons/equipment.
+   * Add `handle.group` via `scope.addObject(handle.group)` and register `scope.onCleanup(() => handle.dispose())`.
+   */
+  createHumanoid(opts?: HumanoidOptions): HumanoidHandle;
+  /**
+   * Build and attach a detailed first-person weapon or equipment viewmodel (`silenced_pistol`, `rifle`, `sniper_rifle`, `flashlight`, etc.)
+   * to `runtime.camera` with walk-bob, ADS aiming, recoil, muzzle flash, and reload animations. Always register `scope.onCleanup(() => vm.dispose())`.
+   */
+  createFirstPersonWeapon(opts: FirstPersonWeaponOptions): FirstPersonWeaponHandle;
 }
 
 export interface WorldModule {

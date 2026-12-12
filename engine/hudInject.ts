@@ -2432,8 +2432,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       const chips = [];
       for (const r of refs) {
         const tip = (r.keyFacts && r.keyFacts[0]) || r.summary || r.title;
+        const hostTag = r.wikiHost && r.wikiHost !== "en.wikipedia.org" ? " (" + r.wikiHost.replace(/\.fandom\.com$/, "") + ")" : "";
         chips.push(
-          '<span class="grounding-chip" title="' + escapeHtml(tip) + '"><span class="grounding-chip-label">📖 ' + escapeHtml(r.title) + "</span></span>"
+          '<span class="grounding-chip" title="' + escapeHtml(tip) + '"><span class="grounding-chip-label">📖 ' + escapeHtml(r.title + hostTag) + "</span></span>"
+        );
+      }
+      const refImgs = g && Array.isArray(g.referenceImages) ? g.referenceImages : [];
+      for (const ri of refImgs.slice(0, 3)) {
+        chips.push(
+          '<span class="grounding-chip" title="Reference image: ' + escapeHtml(ri.title) + '">' +
+            '<img src="' + escapeHtml(ri.localUrl) + '" alt="" onerror="this.style.display=\\'none\\'" />' +
+            '<span class="grounding-chip-label">REF: ' + escapeHtml(ri.title) + "</span></span>"
         );
       }
       for (const a of assets) {
@@ -2448,6 +2457,27 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             "</span>"
         );
       }
+      const vp = g && g.visualPalette ? g.visualPalette : null;
+      const palLine = vp
+        ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:10.5px;color:#cbd5e1;">' +
+            '<span>Measured palette (' + escapeHtml(vp.mood) + ' · L=' + escapeHtml(String(vp.meanLuminance)) + '):</span>' +
+            [
+              ["Sky", vp.skyTop],
+              ["Horizon", vp.horizonMid],
+              ["Walls", vp.structureLower],
+              ["Ground", vp.groundBottom],
+            ]
+              .map(
+                ([lbl, hex]) =>
+                  '<span style="display:inline-flex;align-items:center;gap:3px;"><span style="width:10px;height:10px;border-radius:3px;border:1px solid rgba(255,255,255,0.35);background:' +
+                  escapeHtml(hex) +
+                  ';display:inline-block;"></span>' +
+                  lbl +
+                  "</span>"
+              )
+              .join("") +
+          "</div>"
+        : "";
       const checklist = g && Array.isArray(g.fidelityChecklist) ? g.fidelityChecklist : [];
       const checkLine = checklist.length > 0
         ? '<div style="font-size:10.5px;color:rgba(203,213,225,0.88);line-height:1.35;">Fidelity anchors: ' +
@@ -2457,9 +2487,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         : "";
       planGroundingEl.innerHTML =
         '<div style="color:#7dd3fc;font-weight:600;font-size:10.5px;">Pre-Build Grounding Ready (' +
-          refs.length + ' ref' + (refs.length === 1 ? '' : 's') + ' · ' +
-          assets.length + ' cached asset' + (assets.length === 1 ? '' : 's') + ')</div>' +
+          refs.length + ' ref' + (refs.length === 1 ? '' : 's') +
+          (refImgs.length > 0 ? ' · ' + refImgs.length + ' ref photo' + (refImgs.length === 1 ? '' : 's') : '') +
+          ' · ' + assets.length + ' cached asset' + (assets.length === 1 ? '' : 's') + ')</div>' +
         '<div class="grounding-chips">' + chips.join("") + "</div>" +
+        palLine +
         checkLine;
       planGroundingEl.classList.add("visible");
     } else {
