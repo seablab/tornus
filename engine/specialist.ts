@@ -7,10 +7,14 @@ import { SavantClient, type ChatMessage, type SavantUsage } from "./savantClient
 
 export interface SpecialistStatus {
   enabled: boolean;
+  bankId: string;
+  slotType: "frozen";
+  epoch: number;
   label: string;
   sources: string[];
   primed: boolean;
   busy: boolean;
+  keepwarmHalted: boolean;
   prefixHash: string;
   totalFiles: number;
   totalBytes: number;
@@ -93,6 +97,8 @@ function walkCorpusFiles(
 export class SpecialistBrain {
   private readonly client: SavantClient;
   private readonly messages: ChatMessage[];
+  private readonly bankId: string;
+  private readonly epoch = 1;
   private readonly label: string;
   private readonly sources: string[];
   private readonly prefixHash: string;
@@ -102,6 +108,7 @@ export class SpecialistBrain {
 
   private primed = false;
   private busy = false;
+  private keepwarmHalted = false;
   private lastMeasuredPromptTokens = 0;
   private lastCachePct = 0;
   private lastCacheTouchAt: number | null = null;
@@ -111,11 +118,19 @@ export class SpecialistBrain {
   constructor(
     private readonly cfg: TornusConfig,
     corpusPaths: string[],
-    opts?: { label?: string; maxTokens?: number; maxFileBytes?: number }
+    opts?: { id?: string; label?: string; maxTokens?: number; maxFileBytes?: number }
   ) {
     this.client = new SavantClient(cfg);
     this.sources = corpusPaths.map((p) => path.resolve(p));
     this.label = opts?.label?.trim() || corpusPaths.map((p) => path.basename(p)).join(" + ") || "Specialist Corpus";
+    this.bankId =
+      opts?.id?.trim() ||
+      this.label
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 28) ||
+      "bank_1";
 
     // Dense JS/TS SDK source tokenizes at ~2.7-2.9 chars/tok (~1.3x denser than estimateCodeTokens's 3.65 chars/tok);
     // capping estTokens at 2.10M reliably lands around ~2.6-2.8M real measured tokens, staying safely below Savant's 4M window
@@ -124,8 +139,22 @@ export class SpecialistBrain {
     const files = walkCorpusFiles(this.sources, maxTok, opts?.maxFileBytes ?? 1_600_000);
     const seqTag = (i: number) => `S${String(i + 1).padStart(4, "0")}`;
 
+    const capabilityCard = [
+      `bank_id: ${this.bankId}`,
+      `slot_type: frozen`,
+      `epoch: ${this.epoch}`,
+      `label: ${this.label}`,
+      `files: ${files.length}`,
+      `roots: ${this.sources.map((s) => path.basename(s)).join(", ")}`,
+    ].join("\n");
+
     const header = [
-      `# TORNUS BRAIN-B SPECIALIST CORPUS (${this.label})`,
+      `[SPXF_BANK=${this.bankId} SLOT=frozen EPOCH=${this.epoch}]`,
+      `=== STRUCTURAL CAPABILITY CARD ===`,
+      capabilityCard,
+      `=== END CAPABILITY CARD ===`,
+      ``,
+      `# TORNUS SPxF FROZEN PREFIX BANK (${this.label})`,
       `# Sequential File Index (${files.length} files):`,
       ...files.map((f, i) => `- [${seqTag(i)}] ${f.relPath} (${f.bytes} bytes)`),
       ``,
@@ -141,12 +170,14 @@ export class SpecialistBrain {
     this.estTokens = estimateCodeTokens(this.totalBytes);
     this.prefixHash = crypto.createHash("sha256").update(packedText).digest("hex").slice(0, 16);
 
+    // Byte-0 bank-unique framing ensures Disjoint Prefix Residency without radix-tree collision across banks.
     this.messages = [
       {
         role: "system",
         content: [
-          `You are Tornus Brain B — a dedicated long-context Specialist Reference Engine holding the complete "${this.label}" corpus in Turn 1.`,
-          "Your job is to answer targeted technical, factual, API, or lore queries for Brain A (the live code architect) or for live in-world agents.",
+          `[SPXF_BANK=${this.bankId} SLOT=frozen EPOCH=${this.epoch}]`,
+          `You are a read-only frozen Staged Prefix Fusion (SPxF) prefix bank holding the complete "${this.label}" corpus in Turn 1.`,
+          "Your job is to emit compact, cited SpecialistBrief answers for Brain A (the mutable-tail executor) or live runtime queries.",
           "RULES:",
           "1. Ground every claim strictly in the loaded Turn-1 documents and cite exact [S####] doc tags and file paths.",
           "2. Keep answers concise, concrete, and directly actionable (120–300 words max) with exact symbols/signatures/facts.",
@@ -156,7 +187,7 @@ export class SpecialistBrain {
       { role: "user", content: packedText },
       {
         role: "assistant",
-        content: `Specialist corpus "${this.label}" (${this.totalFiles} files) indexed in working memory. Ready for cited queries.`,
+        content: `SPxF frozen prefix bank "${this.label}" (${this.totalFiles} files, id=${this.bankId}) indexed in working memory. Ready for cited SpecialistBrief queries.`,
       },
     ];
   }
@@ -164,10 +195,14 @@ export class SpecialistBrain {
   getStatus(): SpecialistStatus {
     return {
       enabled: true,
+      bankId: this.bankId,
+      slotType: "frozen",
+      epoch: this.epoch,
       label: this.label,
       sources: this.sources,
       primed: this.primed,
       busy: this.busy,
+      keepwarmHalted: this.keepwarmHalted,
       prefixHash: this.prefixHash,
       totalFiles: this.totalFiles,
       totalBytes: this.totalBytes,
@@ -180,58 +215,57 @@ export class SpecialistBrain {
     };
   }
 
-  async prime(signal?: AbortSignal): Promise<SpecialistStatus> {
-    if (this.primed) return this.getStatus();
-    if (this.busy) throw new Error("Specialist Brain B is currently busy.");
+  async prime(signal?: AbortSignal, forceRewarm = false): Promise<SpecialistStatus> {
+    if (this.primed && !forceRewarm && !this.keepwarmHalted) return this.getStatus();
+    if (this.busy) throw new Error(`SPxF prefix bank "${this.label}" is currently busy.`);
     this.busy = true;
     const startedAt = Date.now();
-    const lenBefore = this.messages.length;
     try {
-      this.messages.push({ role: "user", content: "Warmup handshake: reply ONLY with OK." });
-      const res = await this.client.chatStream(this.messages, {
-        runName: "tornus_brain_b_prime",
+      // Ephemeral warmup handshake over byte-locked Turn-1 base (never grows frozen bank tail).
+      const primeMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Warmup handshake: reply ONLY with OK." }];
+      const res = await this.client.chatStream(primeMsgs, {
+        runName: `tornus_spxf_${this.bankId}_prime`,
         maxTokens: 1024,
         timeoutMs: 300_000,
         signal,
       });
-      this.messages.push({ role: "assistant", content: res.content.trim() || "OK" });
       this.primed = true;
+      this.keepwarmHalted = false;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
       this.lastCacheTouchAt = startedAt;
       this.totalUsd += res.usage.estimatedUsd;
       return this.getStatus();
-    } catch (err) {
-      this.messages.length = lenBefore;
-      throw err;
     } finally {
       this.busy = false;
     }
   }
 
-  /** Query Brain B's full cached corpus (appending to Brain B's own tape so Turn 1 stays 99.9% cached!). */
+  /** Ephemeral read-only query over the frozen byte-locked Turn-1 prefix (zero tail growth, 99.9%+ cache reuse). */
   async consult(question: string, signal?: AbortSignal): Promise<SpecialistConsultResult> {
     const cleanQ = question.trim();
     if (!cleanQ) throw new Error("Specialist question must be non-empty.");
-    if (this.busy) throw new Error("Specialist Brain B is currently busy.");
+    if (this.busy) throw new Error(`SPxF prefix bank "${this.label}" is currently busy.`);
 
     this.busy = true;
     const startedAt = Date.now();
-    const lenBefore = this.messages.length;
     try {
-      this.messages.push({
-        role: "user",
-        content: `SPECIALIST QUERY #${this.totalQueries + 1}:\n${cleanQ}\n\nRespond concisely with exact facts, API signatures, and [S####] citations.`,
-      });
-      const res = await this.client.chatStream(this.messages, {
-        runName: `tornus_brain_b_q${this.totalQueries + 1}`,
+      const queryMsgs: ChatMessage[] = [
+        ...this.messages,
+        {
+          role: "user",
+          content: `SPxF SPECIALIST BRIEF QUERY #${this.totalQueries + 1}:\n${cleanQ}\n\nRespond concisely with exact facts, API signatures, and [S####] citations.`,
+        },
+      ];
+      const res = await this.client.chatStream(queryMsgs, {
+        runName: `tornus_spxf_${this.bankId}_q${this.totalQueries + 1}`,
         maxTokens: 4096,
         timeoutMs: 180_000,
         signal,
       });
       const answer = res.content.trim() || "(no specialist answer returned)";
-      this.messages.push({ role: "assistant", content: answer });
       this.primed = true;
+      this.keepwarmHalted = false;
       this.totalQueries++;
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
@@ -245,23 +279,28 @@ export class SpecialistBrain {
         ttftMs: res.ttftMs,
         label: this.label,
       };
-    } catch (err) {
-      this.messages.length = lenBefore;
-      throw err;
     } finally {
       this.busy = false;
     }
   }
 
-  /** Ephemeral read-only keepalive ping to refresh Brain B's 5-minute KV TTL without polluting tape history. */
-  async keepWarmPing(signal?: AbortSignal): Promise<{ cachePct: number; elapsedMs: number; usd: number }> {
-    if (!this.primed || this.busy) return { cachePct: this.lastCachePct, elapsedMs: 0, usd: 0 };
+  /**
+   * Ephemeral read-only keepalive ping with Abort-on-Zero-Cache circuit breaker:
+   * if the provider reports 0 cached tokens on a keep-warm ping, halts automatic keep-warm for this bank
+   * instead of repeatedly burning cold-prime tokens.
+   */
+  async keepWarmPing(
+    signal?: AbortSignal
+  ): Promise<{ cachePct: number; cachedTokens: number; halted: boolean; elapsedMs: number; usd: number }> {
+    if (!this.primed || this.busy || this.keepwarmHalted) {
+      return { cachePct: this.lastCachePct, cachedTokens: 0, halted: this.keepwarmHalted, elapsedMs: 0, usd: 0 };
+    }
     this.busy = true;
     const startedAt = Date.now();
     try {
       const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
       const res = await this.client.chatStream(pingMsgs, {
-        runName: "tornus_brain_b_keepwarm",
+        runName: `tornus_spxf_${this.bankId}_keepwarm`,
         maxTokens: 128,
         timeoutMs: 60_000,
         maxRetries: 1,
@@ -269,9 +308,31 @@ export class SpecialistBrain {
       });
       this.lastMeasuredPromptTokens = res.usage.promptTokens;
       this.lastCachePct = res.usage.cachePct;
-      this.lastCacheTouchAt = startedAt;
       this.totalUsd += res.usage.estimatedUsd;
-      return { cachePct: res.usage.cachePct, elapsedMs: res.elapsedMs, usd: res.usage.estimatedUsd };
+      if (res.usage.cachedTokens === 0) {
+        // Abort-on-Zero-Cache circuit breaker (SPxF invariant): halt auto keep-warm on unexpected eviction
+        this.keepwarmHalted = true;
+        return {
+          cachePct: 0,
+          cachedTokens: 0,
+          halted: true,
+          elapsedMs: res.elapsedMs,
+          usd: res.usage.estimatedUsd,
+        };
+      }
+      this.lastCacheTouchAt = startedAt;
+      return {
+        cachePct: res.usage.cachePct,
+        cachedTokens: res.usage.cachedTokens,
+        halted: false,
+        elapsedMs: res.elapsedMs,
+        usd: res.usage.estimatedUsd,
+      };
+    } catch (err) {
+      if (!signal?.aborted) {
+        this.keepwarmHalted = true;
+      }
+      throw err;
     } finally {
       this.busy = false;
     }

@@ -667,6 +667,185 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         padding-top: 6px;
         border-top: 1px solid rgba(255, 255, 255, 0.09);
       }
+
+      /* Staged Prefix Fusion (SPxF) button & multi-bank loading donuts */
+      .spxf-btn {
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        border-color: rgba(125, 211, 252, 0.35);
+        color: #bae6fd;
+        transition: all 0.2s ease;
+      }
+      .spxf-btn:hover {
+        border-color: rgba(56, 189, 248, 0.78);
+        background: rgba(56, 189, 248, 0.16);
+        color: #fff;
+      }
+      .spxf-btn.active {
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(139, 92, 246, 0.34));
+        border-color: rgba(56, 189, 248, 0.85);
+        color: #f0f9ff;
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.32);
+      }
+      .spxf-btn.priming {
+        animation: spxfBtnPulse 1.6s ease-in-out infinite;
+      }
+      @keyframes spxfBtnPulse {
+        0%, 100% { box-shadow: 0 0 10px rgba(56, 189, 248, 0.28); }
+        50% { box-shadow: 0 0 20px rgba(167, 139, 250, 0.65); }
+      }
+      .pill.tokens-climb {
+        background: rgba(16, 185, 129, 0.24) !important;
+        color: #a7f3d0 !important;
+        box-shadow: 0 0 14px rgba(52, 211, 153, 0.4);
+        transition: all 0.35s ease;
+      }
+      .pill.spxf-hot {
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(16, 185, 129, 0.22));
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #e0f2fe;
+        font-weight: 600;
+      }
+      .spxf-card {
+        position: fixed;
+        top: 66px;
+        right: 16px;
+        width: min(720px, calc(100vw - 28px));
+        background: rgba(11, 15, 23, 0.94);
+        backdrop-filter: blur(20px);
+        border: 1px solid rgba(56, 189, 248, 0.42);
+        border-radius: 16px;
+        padding: 12px 14px;
+        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.58);
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+        z-index: 2147483002;
+      }
+      .spxf-card.open { display: flex; }
+      .spxf-donuts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+      }
+      .spxf-bank {
+        width: 122px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 12px;
+        padding: 8px 6px 7px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+        text-align: center;
+        transition: border-color 0.28s ease, background 0.28s ease;
+        animation: spxfPopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .spxf-bank.warm {
+        border-color: rgba(72, 187, 120, 0.48);
+        background: rgba(72, 187, 120, 0.07);
+      }
+      .spxf-bank.priming {
+        border-color: rgba(56, 189, 248, 0.6);
+        background: rgba(56, 189, 248, 0.09);
+      }
+      .spxf-bank.pacing {
+        border-color: rgba(246, 173, 85, 0.52);
+        background: rgba(246, 173, 85, 0.07);
+      }
+      .spxf-bank.error {
+        border-color: rgba(252, 129, 129, 0.55);
+        background: rgba(229, 62, 62, 0.09);
+      }
+      @keyframes spxfPopIn {
+        from { opacity: 0; transform: scale(0.84) translateY(8px); }
+        to { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      .spxf-ring-wrap {
+        position: relative;
+        width: 54px;
+        height: 54px;
+      }
+      .spxf-ring-wrap svg {
+        width: 54px;
+        height: 54px;
+        transform: rotate(-90deg);
+      }
+      .spxf-ring-wrap.spinning svg {
+        animation: spxfSpin 1.15s linear infinite;
+      }
+      @keyframes spxfSpin {
+        from { transform: rotate(-90deg); }
+        to { transform: rotate(270deg); }
+      }
+      .spxf-ring-bg {
+        fill: none;
+        stroke: rgba(255, 255, 255, 0.11);
+        stroke-width: 4.5;
+      }
+      .spxf-ring-fg {
+        fill: none;
+        stroke: #38bdf8;
+        stroke-width: 4.5;
+        stroke-linecap: round;
+        transition: stroke-dashoffset 0.3s ease, stroke 0.25s ease;
+      }
+      .spxf-ring-fg.warm { stroke: #48bb78; }
+      .spxf-ring-fg.pacing { stroke: #f6ad55; }
+      .spxf-ring-fg.queued { stroke: rgba(148, 163, 184, 0.45); stroke-dasharray: 6 5; }
+      .spxf-ring-fg.error { stroke: #fc8181; }
+      .spxf-ring-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #f1f5f9;
+      }
+      .spxf-bank-name {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+        line-height: 1.25;
+        max-height: 27px;
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+      }
+      .spxf-bank-sub {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 9.5px;
+        color: rgba(203, 213, 225, 0.78);
+      }
+      .spxf-slot-tag {
+        font-size: 9px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.14);
+        color: rgba(203, 213, 225, 0.8);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .spxf-slot-tag.mutable {
+        background: rgba(99, 179, 237, 0.18);
+        color: #bae6fd;
+      }
+      .spxf-footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 10.5px;
+        color: rgba(203, 213, 225, 0.78);
+        padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
     </style>
     <style id="hud-theme-override"></style>
 
@@ -678,6 +857,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="prime-btn" class="btn-sm" title="Warm Turn-1 prefix in Savant KV cache">Prime</button>
       <button id="mute-btn" class="btn-sm" title="Mute/unmute world audio and NPC speech">Audio: On</button>
       <button id="tier-btn" class="btn-sm" title="Toggle Malleability Tier: Layer 2A (Content Only) vs Layer 2A+2B (Full Systems) without busting cache">Tier: 2A+2B</button>
+      <button id="spxf-btn" class="btn-sm spxf-btn" style="display:none;" title="Staged Prefix Fusion (SPxF) — expand live Staged Context Set across disjoint prefix banks">SPxF</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="chat-toggle-btn" class="btn-sm" title="Open or hide the Co-Creation Fork chat drawer">Chat</button>
@@ -696,7 +876,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           <button id="planreview-btn" class="btn-sm" style="border-color:rgba(99,179,237,0.65);" title="When On, Auto-Spec shows its editable staged plan so you can tweak stages or add comments before Brain A builds">Plan Review: On</button>
           <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
           <button id="guardrails-btn" class="btn-sm" title="Auto: Savant protects smooth FPS and Layer-1 watchdog/quotas stay active. Lax: user-opted lab mode prioritizing requested fidelity/scale over frame-rate caps (no cache bust).">Guardrails: Auto</button>
-          <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Warm all attached KV Cache Fabric Specialist banks">Prime Fabric</button>
+          <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Open Staged Prefix Fusion (SPxF) and warm all attached prefix banks">Open SPxF</button>
           <button id="reset-hud-btn" class="btn-sm" title="Reset malleable Tornus HUD theme back to defaults">Reset HUD</button>
         </div>
       </div>
@@ -704,6 +884,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <h3>Live Append-Only Mutation Tape</h3>
         <div id="history-content" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
+    </div>
+
+    <div id="spxf-card" class="spxf-card interactive">
+      <div class="card-hdr">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:#e0f2fe;">Staged Prefix Fusion (SPxF)</strong>
+          <span id="spxf-total-pill" class="pill spxf-hot" style="font-size:11px;">Staged Context Set</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="spxf-cancel-btn" class="btn-sm" style="display:none;border-color:rgba(252,129,129,0.55);color:#feb2b2;" title="Cancel in-flight SPxF bank priming">Cancel</button>
+          <button id="spxf-rewarm-btn" class="btn-sm" title="Warm any cold or cooled SPxF prefix banks">Re-warm</button>
+          <button id="spxf-disable-btn" class="btn-sm" title="Return SPxF prefix banks to standby (single-bank mode)">Standby</button>
+          <button id="spxf-close-btn" class="btn-sm" title="Hide SPxF panel (keeps banks hot)">×</button>
+        </div>
+      </div>
+      <div id="spxf-donuts" class="spxf-donuts"></div>
+      <div id="spxf-footer" class="spxf-footer mono"></div>
     </div>
 
     <div id="err-toast" class="err-toast interactive">
@@ -810,6 +1007,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const primeBtn = $("prime-btn");
   const muteBtn = $("mute-btn");
   const tierBtn = $("tier-btn");
+  const spxfBtn = $("spxf-btn");
+  const spxfCard = $("spxf-card");
+  const spxfTotalPill = $("spxf-total-pill");
+  const spxfCancelBtn = $("spxf-cancel-btn");
+  const spxfRewarmBtn = $("spxf-rewarm-btn");
+  const spxfDisableBtn = $("spxf-disable-btn");
+  const spxfCloseBtn = $("spxf-close-btn");
+  const spxfDonutsEl = $("spxf-donuts");
+  const spxfFooterEl = $("spxf-footer");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
   const chatToggleBtn = $("chat-toggle-btn");
@@ -880,6 +1086,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let pendingReviewPlan = null; // { instruction, title, stages }
   let lastCoCreationState = null;
   let lastStatusSnapshot = null;
+  let displayedContextTokens = 0;
+  let tokensAnimRaf = null;
+  let spxfPriming = false;
+  let spxfAbortController = null;
+  let spxfTickTimer = null;
+  const spxfLiveMap = new Map(); // bankId -> { bankId, label, slotType, state, estTokens, measuredTokens, cachePct, startedAt, paceWaitSec, paceTotalSec, error }
 
   function syncClearBtn() {
     clearInputBtn.classList.toggle("show", Boolean(promptInput.value && promptInput.value.length > 0));
@@ -1055,12 +1267,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: 132px; }";
     const barPosCss =
       theme.barPosition === "bottom-dock"
-        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 120px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 124px; }" : "")
+        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 120px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 138px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 124px; }" : "")
         : theme.barPosition === "top-left"
-          ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; }"
+          ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; } .spxf-card { top: 66px; left: 16px; right: auto; bottom: auto; transform: none; }"
           : theme.barPosition === "bottom-right"
-            ? ".telemetry-bar { top: auto; bottom: 16px; right: 16px; left: auto; } .drawer { top: auto; bottom: 66px; right: 16px; }"
-            : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; }";
+            ? ".telemetry-bar { top: auto; bottom: 16px; right: 16px; left: auto; } .drawer { top: auto; bottom: 66px; right: 16px; } .spxf-card { top: auto; bottom: 66px; right: 16px; left: auto; transform: none; }"
+            : ".telemetry-bar { top: 16px; right: 16px; left: auto; bottom: auto; } .spxf-card { top: 66px; right: 16px; left: auto; bottom: auto; transform: none; }";
     const scale = Math.min(1.75, Math.max(0.7, Number(theme.donutScale || 1)));
     const compactCss = theme.compact
       ? ".telemetry-bar { padding: 5px 8px; gap: 5px; font-size: 11px; } .dock { width: clamp(260px, calc(100vw - 380px), 500px); } .input-row { padding: 6px 8px; border-radius: 13px; } .mic-btn { width: 32px; height: 32px; } .send-btn { padding: 7px 13px; font-size: 12px; }"
@@ -1082,15 +1294,323 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     ].join("\\n");
   }
 
+  const SPXF_CIRC = 2 * Math.PI * 23;
+
+  function formatTokensM(tok) {
+    const m = (tok || 0) / 1_000_000;
+    return m >= 10 ? m.toFixed(2) + "M" : m.toFixed(2) + "M";
+  }
+
+  function animateTokensPill(targetTok, suffix, isSpxfHot) {
+    tokensPill.classList.toggle("spxf-hot", Boolean(isSpxfHot));
+    if (!displayedContextTokens || Math.abs(targetTok - displayedContextTokens) < 25_000) {
+      displayedContextTokens = targetTok;
+      tokensPill.textContent = formatTokensM(targetTok) + suffix;
+      return;
+    }
+    const startTok = displayedContextTokens;
+    const grew = targetTok > startTok;
+    if (grew) {
+      tokensPill.classList.add("tokens-climb");
+      setTimeout(() => tokensPill.classList.remove("tokens-climb"), 950);
+    }
+    if (tokensAnimRaf) cancelAnimationFrame(tokensAnimRaf);
+    const t0 = performance.now();
+    const dur = 720;
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const cur = Math.round(startTok + (targetTok - startTok) * eased);
+      displayedContextTokens = cur;
+      tokensPill.textContent = formatTokensM(cur) + suffix;
+      if (p < 1) {
+        tokensAnimRaf = requestAnimationFrame(tick);
+      } else {
+        displayedContextTokens = targetTok;
+        tokensAnimRaf = null;
+      }
+    };
+    tokensAnimRaf = requestAnimationFrame(tick);
+  }
+
+  function syncSpxfLiveMapFromStatus(st) {
+    if (!st) return;
+    const brainATok = st.lastMeasuredPromptTokens || st.estContextTokens || 0;
+    const brainAExisting = spxfLiveMap.get("brain_a");
+    if (!spxfPriming || !brainAExisting) {
+      const aIdle = st.lastCacheTouchAt ? Math.round((Date.now() - st.lastCacheTouchAt) / 1000) : null;
+      const aState = st.primed ? (aIdle !== null && aIdle >= 300 ? "cooled" : "warm") : "standby";
+      spxfLiveMap.set("brain_a", {
+        bankId: "brain_a",
+        label: st.manifestName || (st.mode === "world" ? "Live 3D World" : "Live App"),
+        slotType: "mutable-tail",
+        seq: st.totalMutations || 0,
+        state: aState,
+        estTokens: brainATok,
+        measuredTokens: st.lastMeasuredPromptTokens || 0,
+        cachePct: st.lastCachePct || 0,
+        idleSec: aIdle,
+      });
+    } else {
+      brainAExisting.seq = st.totalMutations || 0;
+    }
+    const banks = st.fabric?.banks || [];
+    for (const b of banks) {
+      const existing = spxfLiveMap.get(b.id);
+      if (!spxfPriming || !existing) {
+        spxfLiveMap.set(b.id, {
+          bankId: b.id,
+          label: b.label,
+          slotType: "frozen",
+          state: b.liveState || (b.status.primed ? "warm" : "standby"),
+          estTokens: b.status.estTokens || 0,
+          measuredTokens: b.status.lastMeasuredPromptTokens || 0,
+          cachePct: b.status.lastCachePct || 0,
+          idleSec: b.idleSec,
+          error: existing?.error,
+        });
+      } else if (b.status.lastMeasuredPromptTokens) {
+        existing.measuredTokens = b.status.lastMeasuredPromptTokens;
+      }
+    }
+  }
+
+  function renderSpxfPanel(st) {
+    const snap = st || lastStatusSnapshot;
+    if (!snap || !snap.fabric || !snap.fabric.specialistBanksCount) return;
+    syncSpxfLiveMapFromStatus(snap);
+    const fab = snap.fabric;
+    const entries = [spxfLiveMap.get("brain_a"), ...fab.banks.map((b) => spxfLiveMap.get(b.id))].filter(Boolean);
+    const now = Date.now();
+
+    let warmCount = 0;
+    let hotSum = 0;
+    const expectedIds = entries.map((e) => e.bankId).join("|");
+    if (spxfDonutsEl.dataset.bankIds !== expectedIds) {
+      spxfDonutsEl.dataset.bankIds = expectedIds;
+      spxfDonutsEl.innerHTML = entries
+        .map((e, idx) => {
+          const slotLabel = e.slotType === "mutable-tail" ? "mutable-tail · Seq " + (e.seq || 0) : "frozen";
+          const slotCls = e.slotType === "mutable-tail" ? "spxf-slot-tag mutable" : "spxf-slot-tag";
+          return (
+            '<div class="spxf-bank" data-bank-id="' + escapeHtml(e.bankId) + '" style="animation-delay:' + (idx * 55) + 'ms;">' +
+            '  <div class="spxf-ring-wrap">' +
+            '    <svg viewBox="0 0 54 54">' +
+            '      <circle class="spxf-ring-bg" cx="27" cy="27" r="23"></circle>' +
+            '      <circle class="spxf-ring-fg" cx="27" cy="27" r="23" stroke-dasharray="' + SPXF_CIRC.toFixed(2) + '" stroke-dashoffset="' + SPXF_CIRC.toFixed(2) + '"></circle>' +
+            '    </svg>' +
+            '    <div class="spxf-ring-center"></div>' +
+            '  </div>' +
+            '  <div class="spxf-bank-name">' + escapeHtml(e.label) + '</div>' +
+            '  <span class="' + slotCls + '">' + escapeHtml(slotLabel) + '</span>' +
+            '  <div class="spxf-bank-sub"></div>' +
+            '</div>'
+          );
+        })
+        .join("");
+    }
+
+    entries.forEach((e) => {
+      const tok = e.measuredTokens || e.estTokens || 0;
+      const stName = e.state || "standby";
+      if (stName === "warm") {
+        warmCount++;
+        hotSum += tok;
+      }
+      let ringClass = "";
+      let spinning = false;
+      let dashOffset = SPXF_CIRC;
+      let centerTxt = formatTokensM(tok);
+      let subTxt = "Standby";
+
+      if (stName === "warm") {
+        ringClass = "warm";
+        dashOffset = 0;
+        centerTxt = formatTokensM(tok);
+        subTxt = e.cachePct && e.cachePct >= 50 ? "✓ " + e.cachePct.toFixed(1) + "%" : "✓ hot";
+      } else if (stName === "priming") {
+        spinning = true;
+        dashOffset = SPXF_CIRC * 0.65;
+        const sec = e.startedAt ? Math.max(1, Math.floor((now - e.startedAt) / 1000)) : 1;
+        centerTxt = sec + "s";
+        subTxt = "Prefilling…";
+      } else if (stName === "pacing") {
+        ringClass = "pacing";
+        const rem = Math.max(0, e.paceWaitSec || 0);
+        const tot = Math.max(rem, e.paceTotalSec || 60);
+        const frac = Math.min(1, Math.max(0.06, 1 - rem / tot));
+        dashOffset = SPXF_CIRC * (1 - frac);
+        centerTxt = rem + "s";
+        subTxt = "TPM pace";
+      } else if (stName === "queued") {
+        ringClass = "queued";
+        dashOffset = 0;
+        centerTxt = "~" + formatTokensM(tok);
+        subTxt = "Queued";
+      } else if (stName === "cooled") {
+        ringClass = "queued";
+        dashOffset = SPXF_CIRC * 0.35;
+        centerTxt = formatTokensM(tok);
+        subTxt = "Cooled";
+      } else if (stName === "error") {
+        ringClass = "error";
+        dashOffset = 0;
+        centerTxt = "Err";
+        subTxt = "Failed";
+      } else {
+        ringClass = "queued";
+        dashOffset = SPXF_CIRC * 0.2;
+        centerTxt = "~" + formatTokensM(tok);
+        subTxt = "Standby";
+      }
+
+      const cardEl = spxfDonutsEl.querySelector('[data-bank-id="' + e.bankId + '"]');
+      if (!cardEl) return;
+      cardEl.className = "spxf-bank " + stName;
+      if (e.error) cardEl.title = e.error;
+      else cardEl.removeAttribute("title");
+      const wrapEl = cardEl.querySelector(".spxf-ring-wrap");
+      if (wrapEl) wrapEl.classList.toggle("spinning", spinning);
+      const fgEl = cardEl.querySelector(".spxf-ring-fg");
+      if (fgEl) {
+        fgEl.setAttribute("class", "spxf-ring-fg" + (ringClass ? " " + ringClass : ""));
+        fgEl.setAttribute("stroke-dashoffset", dashOffset.toFixed(2));
+      }
+      const cEl = cardEl.querySelector(".spxf-ring-center");
+      if (cEl) cEl.textContent = centerTxt;
+      const sEl = cardEl.querySelector(".spxf-bank-sub");
+      if (sEl) sEl.textContent = subTxt;
+      if (e.slotType === "mutable-tail") {
+        const tagEl = cardEl.querySelector(".spxf-slot-tag");
+        if (tagEl) tagEl.textContent = "mutable-tail · Seq " + (e.seq || 0);
+      }
+    });
+
+    const displayHot = Math.max(hotSum, snap.hotContextTokens || 0);
+    spxfTotalPill.textContent = formatTokensM(displayHot) + " hot · " + warmCount + "/" + entries.length + " prefix banks";
+    spxfCancelBtn.style.display = spxfPriming ? "" : "none";
+    spxfRewarmBtn.disabled = spxfPriming;
+    spxfDisableBtn.disabled = spxfPriming;
+    spxfFooterEl.textContent =
+      "Staged Context Set · Rolling 60s ITPM: " +
+      (fab.rolling60sInputTokens / 1e6).toFixed(2) +
+      "M / " +
+      (fab.tpmLimitTokensPerMin / 1e6).toFixed(1) +
+      "M · Capacity Law (α=" +
+      fab.cachedTokenTpmWeightAlpha +
+      "): ~" +
+      (fab.sustainablePoolTokensAlpha1 / 1e6).toFixed(1) +
+      "M sustainable · 5m keep-warm";
+  }
+
+  async function startSpxfPrime(forceRewarm) {
+    if (spxfPriming) return;
+    spxfPriming = true;
+    spxfCard.classList.add("open");
+    chatCard.classList.remove("open");
+    planCard.classList.remove("open");
+    drawer.classList.remove("open");
+    spxfBtn.classList.add("active", "priming");
+    spxfAbortController = new AbortController();
+    if (spxfTickTimer) clearInterval(spxfTickTimer);
+    spxfTickTimer = setInterval(() => {
+      if (spxfCard.classList.contains("open")) renderSpxfPanel(lastStatusSnapshot);
+    }, 1000);
+    renderSpxfPanel(lastStatusSnapshot);
+
+    try {
+      const resp = await fetch("/api/tornus/spxf/prime-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceRewarm: Boolean(forceRewarm) }),
+        signal: spxfAbortController.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        throw new Error("SPxF prime stream failed (HTTP " + resp.status + ")");
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\\n\\n");
+        buf = parts.pop() || "";
+        for (const chunk of parts) {
+          const line = chunk.split("\\n").find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          let evt;
+          try { evt = JSON.parse(line.slice(5).trim()); } catch { continue; }
+          if (evt.type === "bank_state" || evt.type === "pace_tick") {
+            const prev = spxfLiveMap.get(evt.bankId) || {
+              bankId: evt.bankId,
+              label: evt.label,
+              slotType: evt.bankId === "brain_a" ? "mutable-tail" : "frozen",
+            };
+            const nextEntry = {
+              ...prev,
+              label: evt.label || prev.label,
+              state: evt.state,
+              estTokens: evt.estTokens ?? prev.estTokens,
+              measuredTokens: evt.measuredTokens ?? prev.measuredTokens,
+              cachePct: evt.cachePct ?? prev.cachePct,
+              paceWaitSec: evt.paceWaitSec,
+              paceTotalSec: evt.paceTotalSec,
+              error: evt.error,
+              startedAt: evt.state === "priming" ? (prev.state === "priming" && prev.startedAt ? prev.startedAt : Date.now()) : undefined,
+            };
+            spxfLiveMap.set(evt.bankId, nextEntry);
+            renderSpxfPanel(lastStatusSnapshot);
+          } else if (evt.type === "status" && evt.status) {
+            renderStatus(evt.status);
+          } else if (evt.type === "done" && evt.status) {
+            renderStatus(evt.status);
+          }
+        }
+      }
+    } catch (err) {
+      if (err && err.name !== "AbortError") {
+        spxfFooterEl.textContent = "SPxF error: " + (err.message || String(err));
+      }
+    } finally {
+      spxfPriming = false;
+      spxfAbortController = null;
+      if (spxfTickTimer) {
+        clearInterval(spxfTickTimer);
+        spxfTickTimer = null;
+      }
+      spxfBtn.classList.remove("priming");
+      try {
+        const r = await fetch("/api/tornus/status");
+        if (r.ok) renderStatus(await r.json());
+      } catch {}
+    }
+  }
+
   function renderStatus(st) {
     if (!st) return;
     lastStatusSnapshot = st;
     if (st.hudTheme) applyHudTheme(st.hudTheme);
-    const tok = st.combinedContextTokens || st.lastMeasuredPromptTokens || st.estContextTokens || 0;
-    const totalBrains = st.fabric?.totalBrains || (st.specialist ? 2 : 1);
-    const specBadge = totalBrains > 1 ? " (" + totalBrains + " brains)" : "";
-    tokensPill.textContent = (tok / 1_000_000).toFixed(2) + "M tok" + specBadge + " · " + st.totalFiles + " files";
-    primeFabricBtn.style.display = st.fabric && st.fabric.specialistBanksCount > 0 ? "" : "none";
+    const hasSpxf = Boolean(st.fabric && st.fabric.specialistBanksCount > 0);
+    const spxfActive = Boolean(hasSpxf && st.fabric.active);
+    const brainATok = st.lastMeasuredPromptTokens || st.estContextTokens || 0;
+    const displayTok = spxfActive ? (st.hotContextTokens || brainATok) : brainATok;
+    const hotBanksCount = spxfActive ? (st.fabric.activeBrains || 1) : 1;
+    const suffix =
+      spxfActive && hotBanksCount > 1
+        ? " tok · SPxF (" + hotBanksCount + " banks)"
+        : spxfActive
+          ? " tok · SPxF"
+          : " tok · " + st.totalFiles + " files";
+    animateTokensPill(displayTok, suffix, spxfActive && hotBanksCount > 1);
+    spxfBtn.style.display = hasSpxf ? "" : "none";
+    spxfBtn.classList.toggle("active", spxfActive);
+    spxfBtn.classList.toggle("priming", spxfPriming || Boolean(st.fabric?.priming));
+    primeFabricBtn.style.display = hasSpxf ? "" : "none";
+    if (hasSpxf && spxfCard.classList.contains("open")) {
+      renderSpxfPanel(st);
+    }
     updateCacheBadge(st);
     costPill.textContent = "$" + Number(st.totalUsd || 0).toFixed(3);
     currentTier = st.activeTier === "content" ? "content" : "systems";
@@ -1121,12 +1641,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const spec = st.specialist;
     const fabricRows =
       fab && fab.banks && fab.banks.length > 0
-        ? \`<div class="layer-row"><span class="muted">KV Cache Fabric (\${fab.totalBrains} brains · TPM \${fab.tpmUtilizationPct}%)</span><span class="mono">\${(fab.combinedContextPoolTokens / 1e6).toFixed(2)}M pool</span></div>\` +
+        ? \`<div class="layer-row"><span class="muted">SPxF Staged Context Set (\${fab.active ? fab.activeBrains + "/" + fab.totalBrains + " hot" : "standby · " + fab.totalBrains + " banks"} · ITPM \${fab.tpmUtilizationPct}%)</span><span class="mono">\${(fab.hotContextPoolTokens / 1e6).toFixed(2)}M / \${(fab.combinedContextPoolTokens / 1e6).toFixed(2)}M</span></div>\` +
           fab.banks
-            .map((b) => \`<div class="layer-row"><span class="muted">↳ \${escapeHtml(b.id)}: \${escapeHtml(b.label)}</span><span class="mono">\${(((b.status.lastMeasuredPromptTokens || b.status.estTokens) / 1e6)).toFixed(2)}M · \${b.status.primed ? b.status.lastCachePct.toFixed(1) + "%" : "cold"}</span></div>\`)
+            .map((b) => \`<div class="layer-row"><span class="muted">↳ \${escapeHtml(b.label)} [frozen]</span><span class="mono">\${(((b.status.lastMeasuredPromptTokens || b.status.estTokens) / 1e6)).toFixed(2)}M · \${b.status.primed ? b.status.lastCachePct.toFixed(1) + "%" : "standby"}</span></div>\`)
             .join("")
         : spec
-          ? \`<div class="layer-row"><span class="muted">Brain B Specialist (\${escapeHtml(spec.label)})</span><span class="mono">\${(((spec.lastMeasuredPromptTokens || spec.estTokens) / 1e6)).toFixed(2)}M tok · \${spec.primed ? spec.lastCachePct.toFixed(1) + "% cache" : "cold"}</span></div>\`
+          ? \`<div class="layer-row"><span class="muted">SPxF Prefix Bank (\${escapeHtml(spec.label)})</span><span class="mono">\${(((spec.lastMeasuredPromptTokens || spec.estTokens) / 1e6)).toFixed(2)}M tok · \${spec.primed ? spec.lastCachePct.toFixed(1) + "% cache" : "cold"}</span></div>\`
           : "";
     layersContent.innerHTML = \`
       <div class="layer-row"><span class="muted">Layer 0 (Excluded substrate)</span><span class="mono">0 tok (\${ex?.filesSkipped ?? 0} skipped)</span></div>
@@ -2069,20 +2589,51 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   });
 
-  primeFabricBtn.addEventListener("click", async () => {
-    if (busy) return;
-    primeFabricBtn.disabled = true;
-    primeFabricBtn.textContent = "Priming Fabric...";
+  spxfBtn.addEventListener("click", () => {
+    const fab = lastStatusSnapshot?.fabric;
+    if (!fab || !fab.specialistBanksCount) return;
+    if (spxfPriming) {
+      spxfCard.classList.toggle("open");
+      return;
+    }
+    const allWarm = fab.active && fab.primedBanksCount >= fab.specialistBanksCount && lastStatusSnapshot?.primed;
+    if (allWarm) {
+      const opening = !spxfCard.classList.contains("open");
+      spxfCard.classList.toggle("open", opening);
+      if (opening) {
+        chatCard.classList.remove("open");
+        planCard.classList.remove("open");
+        drawer.classList.remove("open");
+        renderSpxfPanel(lastStatusSnapshot);
+      }
+      return;
+    }
+    void startSpxfPrime(false);
+  });
+  spxfCloseBtn.addEventListener("click", () => spxfCard.classList.remove("open"));
+  spxfCancelBtn.addEventListener("click", () => {
+    if (spxfAbortController) spxfAbortController.abort();
+  });
+  spxfRewarmBtn.addEventListener("click", () => void startSpxfPrime(true));
+  spxfDisableBtn.addEventListener("click", async () => {
+    if (spxfPriming) return;
     try {
-      const r = await fetch("/api/tornus/fabric/prime", { method: "POST" });
+      const r = await fetch("/api/tornus/spxf/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active: false }),
+      });
       if (r.ok) {
         const d = await r.json();
+        spxfCard.classList.remove("open");
         if (d.status) renderStatus(d.status);
       }
-    } catch {} finally {
-      primeFabricBtn.disabled = false;
-      primeFabricBtn.textContent = "Prime Fabric";
-    }
+    } catch {}
+  });
+
+  primeFabricBtn.addEventListener("click", () => {
+    drawer.classList.remove("open");
+    void startSpxfPrime(false);
   });
 
   resetHudBtn.addEventListener("click", async () => {
@@ -2103,6 +2654,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       drawer.classList.remove("open");
       chatCard.classList.remove("open");
       planCard.classList.remove("open");
+      spxfCard.classList.remove("open");
     }
     hudRestoreBtn.style.display = minimized ? "" : "none";
   }

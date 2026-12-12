@@ -4,6 +4,13 @@ import path from "node:path";
 export type MalleabilityTier = "content" | "systems";
 export type StratifiedLayer = "layer0" | "layer1" | "layer2b" | "layer2a" | "unclassified";
 
+export interface SpxfBankConfig {
+  id?: string;
+  label: string;
+  paths: string[];
+  maxTokens?: number;
+}
+
 export interface TornusManifest {
   /** Human-readable name of the malleable application. */
   name: string;
@@ -27,6 +34,10 @@ export interface TornusManifest {
   };
   /** Optional proactive knowledge/SDK paths preloaded into leftover Layer 1 context. */
   knowledge?: string[];
+  /** Optional Staged Prefix Fusion (SPxF) standby specialist banks loaded on demand when the user activates SPxF. */
+  spxf?: {
+    banks: SpxfBankConfig[];
+  };
   /** Optional language-agnostic pre-commit verification command (e.g. "python3 -m py_compile", "cargo check"). */
   verify?: {
     command: string;
@@ -229,6 +240,25 @@ export function loadManifest(rootDir: string): TornusManifest | null {
     };
   }
 
+  let spxf: TornusManifest["spxf"];
+  if (obj.spxf && typeof obj.spxf === "object") {
+    const s = obj.spxf as Record<string, unknown>;
+    if (Array.isArray(s.banks)) {
+      const banks: SpxfBankConfig[] = [];
+      for (const rawBank of s.banks) {
+        if (!rawBank || typeof rawBank !== "object") continue;
+        const b = rawBank as Record<string, unknown>;
+        const paths = asStringArray(b.paths);
+        if (paths.length === 0) continue;
+        const label = typeof b.label === "string" && b.label.trim() ? b.label.trim() : `Bank ${banks.length + 1}`;
+        const id = typeof b.id === "string" && b.id.trim() ? b.id.trim() : undefined;
+        const maxTokens = typeof b.maxTokens === "number" && b.maxTokens > 0 ? Math.round(b.maxTokens) : undefined;
+        banks.push({ ...(id ? { id } : {}), label, paths, ...(maxTokens ? { maxTokens } : {}) });
+      }
+      if (banks.length > 0) spxf = { banks };
+    }
+  }
+
   return {
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : path.basename(rootDir),
     description: typeof obj.description === "string" ? obj.description.trim() : undefined,
@@ -241,6 +271,7 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       layer2a_content: asStringArray(layersObj.layer2a_content),
     },
     knowledge: asStringArray(obj.knowledge),
+    ...(spxf ? { spxf } : {}),
     verify,
     adapter,
   };

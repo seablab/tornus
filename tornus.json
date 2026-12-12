@@ -31,6 +31,33 @@
       "world/src/modules/**"
     ]
   },
+  "spxf": {
+    "banks": [
+      {
+        "id": "web_ts_platform",
+        "label": "TypeScript & Web APIs",
+        "paths": ["node_modules/typescript/lib", "node_modules/@types/node"],
+        "maxTokens": 2000000
+      },
+      {
+        "id": "three_audio_types",
+        "label": "Three & Audio Types",
+        "paths": [
+          "node_modules/@types/three",
+          "node_modules/standardized-audio-context/build",
+          "node_modules/vite/dist",
+          "node_modules/rollup/dist"
+        ],
+        "maxTokens": 2000000
+      },
+      {
+        "id": "tornus_specs",
+        "label": "Tornus Engine & Docs",
+        "paths": ["engine", "cli", "examples", "README.md", "ROADMAP.md"],
+        "maxTokens": 1000000
+      }
+    ]
+  },
   "adapter": {
     "type": "vite"
   }

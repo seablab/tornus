@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
 import { createHostAdapter } from "./adapter";
 import { AssetBridge, type AssetKind, type AssetResolution } from "./assetBridge";
@@ -96,13 +97,32 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         }
       : DEFAULT_HUD_THEME
   );
-  const bankSpecs: FabricBankSpec[] =
+  const manifestSpxfSpecs: FabricBankSpec[] = [];
+  if (packed.manifest?.spxf?.banks?.length) {
+    packed.manifest.spxf.banks.forEach((b, idx) => {
+      const resolvedPaths = b.paths
+        .map((p) => (path.isAbsolute(p) ? p : path.resolve(packed.rootDir, p)))
+        .filter((p) => fs.existsSync(p));
+      if (resolvedPaths.length === 0) return;
+      manifestSpxfSpecs.push({
+        id: b.id || `bank_${idx + 1}`,
+        label: b.label,
+        paths: resolvedPaths,
+        maxTokens: b.maxTokens,
+      });
+    });
+  }
+  const explicitCliSpecs: FabricBankSpec[] =
     options.specialistBanks && options.specialistBanks.length > 0
       ? options.specialistBanks
       : options.specialistPaths && options.specialistPaths.length > 0
         ? [{ id: "bank_1", label: "Specialist Corpus", paths: options.specialistPaths }]
         : [];
-  const cacheFabric = bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs) : null;
+  const bankSpecs: FabricBankSpec[] =
+    explicitCliSpecs.length > 0 ? [...manifestSpxfSpecs, ...explicitCliSpecs] : manifestSpxfSpecs;
+  // Manifest SPxF banks boot in standby (active=false) until the user clicks SPxF; explicit CLI --specialist activates immediately.
+  const cacheFabric =
+    bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs, { active: explicitCliSpecs.length > 0 }) : null;
   const assets = new AssetBridge(packed.rootDir);
   const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric, hudTheme, assetBridge: assets });
   if (options.initialTier) {
@@ -114,7 +134,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
 
   const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt
-    ? ` | KV Cache Fabric=${fabricSt.totalBrains} brains (~${(fabricSt.combinedContextPoolTokens / 1_000_000).toFixed(2)}M Context Pool)`
+    ? ` | SPxF=${fabricSt.totalBrains} prefix banks (${fabricSt.active ? "active" : "standby"}, up to ~${(fabricSt.combinedContextPoolTokens / 1_000_000).toFixed(2)}M Staged Context Set)`
     : "";
   console.log(
     `\n[Tornus] Mode=${packed.mode.toUpperCase()} | Manifest=${packed.manifest?.name ?? "auto"} | Tier=${session.getTier()} | Adapter=${adapter.kind} | Packed ${packed.totalFiles} files (${(
@@ -243,12 +263,15 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               sendJson(res, 200, { needed: false, question: "", options: [] });
               return;
             }
-            const fabricBanks = cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+            const spxfActive = Boolean(cacheFabric?.isActive());
+            const fabricBanks = spxfActive
+              ? cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }))
+              : undefined;
             const snapRoute = await snapRouter.route({
               instruction,
               mode: packed.mode,
               activeTier: session.getTier(),
-              hasSpecialist: Boolean(cacheFabric?.hasBanks()),
+              hasSpecialist: spxfActive,
               specialistBanks: fabricBanks,
               existingModules: packed.files.filter((f) => f.layer === "layer2_malleable").map((f) => f.relPath),
             });
@@ -273,15 +296,119 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
-        // KV Cache Fabric / Multi-Brain Context Pool endpoints (backward-compatible with /api/tornus/specialist/*)
-        if (pathname === "/api/tornus/fabric/status" && req.method === "GET") {
+        // Staged Prefix Fusion (SPxF) / Staged Context Set endpoints (backward-compatible with /api/tornus/fabric/* & /specialist/*)
+        if ((pathname === "/api/tornus/fabric/status" || pathname === "/api/tornus/spxf/status") && req.method === "GET") {
           const st = session.getStatus();
-          sendJson(res, 200, { fabric: st.fabric, combinedContextTokens: st.combinedContextTokens });
+          sendJson(res, 200, {
+            fabric: st.fabric,
+            combinedContextTokens: st.combinedContextTokens,
+            hotContextTokens: st.hotContextTokens,
+          });
+          return;
+        }
+        if ((pathname === "/api/tornus/fabric/toggle" || pathname === "/api/tornus/spxf/toggle") && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const active = body?.active !== false;
+            const status = session.setSpxfActive(active);
+            sendJson(res, 200, { active, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if ((pathname === "/api/tornus/fabric/prime-stream" || pathname === "/api/tornus/spxf/prime-stream") && req.method === "POST") {
+          if (!cacheFabric || !cacheFabric.hasBanks()) {
+            sendJson(res, 404, { error: "No SPxF prefix banks attached. Configure spxf.banks in tornus.json or pass --specialist." });
+            return;
+          }
+          const emit = beginSse(res);
+          const ac = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
+          try {
+            const body = await readJsonBody(req);
+            const forceRewarm = Boolean(body?.forceRewarm);
+            cacheFabric.setActive(true);
+            session.setAutoKeepWarm(true);
+
+            // Emit initial bank states immediately so every loading donut appears right away
+            const st0 = session.getStatus();
+            const brainAIdleMs = st0.lastCacheTouchAt ? Date.now() - st0.lastCacheTouchAt : Infinity;
+            const brainANeedsPrime = !st0.primed || forceRewarm || brainAIdleMs >= 270_000;
+            emit({
+              type: "bank_state",
+              bankId: "brain_a",
+              label: packed.manifest?.name || (packed.mode === "world" ? "Live 3D World" : "Live App"),
+              state: brainANeedsPrime ? "priming" : "warm",
+              estTokens: st0.lastMeasuredPromptTokens || st0.estContextTokens,
+              ...(st0.primed && !brainANeedsPrime
+                ? { measuredTokens: st0.lastMeasuredPromptTokens || st0.estContextTokens, cachePct: st0.lastCachePct }
+                : {}),
+            });
+            for (const b of st0.fabric?.banks ?? []) {
+              const bIdleSec = b.idleSec ?? Infinity;
+              const bWarm = b.status.primed && !forceRewarm && !b.status.keepwarmHalted && bIdleSec < 270;
+              emit({
+                type: "bank_state",
+                bankId: b.id,
+                label: b.label,
+                state: bWarm ? "warm" : "queued",
+                estTokens: b.status.lastMeasuredPromptTokens || b.status.estTokens,
+                ...(bWarm ? { measuredTokens: b.status.lastMeasuredPromptTokens || b.status.estTokens, cachePct: b.status.lastCachePct } : {}),
+              });
+            }
+            emit({ type: "status", status: session.getStatus() });
+
+            if (brainANeedsPrime) {
+              const tA = Date.now();
+              await session.prime(undefined, ac.signal, forceRewarm);
+              const stAfterA = session.getStatus();
+              emit({
+                type: "bank_state",
+                bankId: "brain_a",
+                label: packed.manifest?.name || (packed.mode === "world" ? "Live 3D World" : "Live App"),
+                state: "warm",
+                estTokens: stAfterA.estContextTokens,
+                measuredTokens: stAfterA.lastMeasuredPromptTokens || stAfterA.estContextTokens,
+                cachePct: stAfterA.lastCachePct,
+                elapsedMs: Date.now() - tA,
+              });
+              emit({ type: "status", status: stAfterA });
+            }
+
+            await cacheFabric.primeAll(
+              ac.signal,
+              (evt) => {
+                emit(evt);
+                if (evt.state === "warm" || evt.state === "error") {
+                  emit({ type: "status", status: session.getStatus() });
+                }
+              },
+              forceRewarm
+            );
+
+            // Final interleaved Brain A freshness guard after long multi-bank staircase
+            const stEnd = session.getStatus();
+            const brainAEndIdleMs = stEnd.lastCacheTouchAt ? Date.now() - stEnd.lastCacheTouchAt : 0;
+            if (!ac.signal.aborted && stEnd.primed && brainAEndIdleMs >= 220_000) {
+              await session.keepWarmPing(ac.signal).catch(() => {});
+            }
+
+            emit({ type: "done", status: session.getStatus() });
+          } catch (err) {
+            if (!ac.signal.aborted) {
+              emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+            }
+          } finally {
+            res.end();
+          }
           return;
         }
         if ((pathname === "/api/tornus/specialist/prime" || pathname === "/api/tornus/fabric/prime") && req.method === "POST") {
           if (!cacheFabric || !cacheFabric.hasBanks()) {
-            sendJson(res, 404, { error: "No KV Cache Fabric Specialist banks attached. Launch with --specialist <label=path>." });
+            sendJson(res, 404, { error: "No SPxF prefix banks attached. Configure spxf.banks in tornus.json or pass --specialist <label=path>." });
             return;
           }
           try {
@@ -294,7 +421,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         }
         if ((pathname === "/api/tornus/specialist/consult" || pathname === "/api/tornus/fabric/consult") && req.method === "POST") {
           if (!cacheFabric || !cacheFabric.hasBanks()) {
-            sendJson(res, 404, { error: "No KV Cache Fabric Specialist banks attached. Launch with --specialist <label=path>." });
+            sendJson(res, 404, { error: "No SPxF prefix banks attached. Configure spxf.banks in tornus.json or pass --specialist <label=path>." });
             return;
           }
           try {

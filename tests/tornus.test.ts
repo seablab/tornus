@@ -1398,3 +1398,55 @@ test("Self-repair line context snippets, permanent Build-from-chat handoff, Stag
   assert.match(augmented, /\[Co-Creation context:/);
   assert.match(augmented, /Add BallisticsLab with realistic calibers/);
 });
+
+test("Staged Prefix Fusion (SPxF) manifest schema, byte-0 bank framing, standby/active toggle, and multi-donut HUD compile cleanly", () => {
+  // 1. tornus.json declares standby SPxF banks cleanly
+  const worldManifest = loadManifest(repoRoot);
+  assert.ok(worldManifest?.spxf && worldManifest.spxf.banks.length >= 2, "tornus.json must expose standby SPxF banks");
+
+  // 2. Byte-0 [SPXF_BANK=... SLOT=frozen EPOCH=1] framing + Structural Capability Card in SpecialistBrain
+  const cfg = loadTornusConfig(repoRoot);
+  const bankA = new SpecialistBrain(cfg, [path.join(repoRoot, "examples/python-tui")], {
+    id: "tui_specs",
+    label: "TUI Specs",
+  });
+  const stA = bankA.getStatus();
+  assert.equal(stA.bankId, "tui_specs");
+  assert.equal(stA.slotType, "frozen");
+  assert.equal(stA.epoch, 1);
+  assert.equal(stA.keepwarmHalted, false);
+  const sysMsg = (bankA as unknown as { messages: Array<{ content: string }> }).messages[0].content;
+  assert.ok(sysMsg.startsWith("[SPXF_BANK=tui_specs SLOT=frozen EPOCH=1]"), "Frozen bank must start at byte 0 with SPxF bank frame");
+  const corpusMsg = (bankA as unknown as { messages: Array<{ content: string }> }).messages[1].content;
+  assert.match(corpusMsg, /=== STRUCTURAL CAPABILITY CARD ===/);
+
+  // 3. Standby mode vs Active toggle on KvCacheFabric + TornusSession (zero prefix hash bust)
+  const specs = KvCacheFabric.parseSpecs(
+    ["python-tui=examples/python-tui", "demo-kanban=examples/demo-app"],
+    repoRoot
+  );
+  const fabric = new KvCacheFabric(cfg, specs, { active: false });
+  const packed = packWrappedAppContext(path.join(repoRoot, "examples/demo-app"));
+  const sess = new TornusSession(cfg, packed, { cacheFabric: fabric });
+  const hash0 = sess.getStatus().prefixHash;
+  assert.equal(sess.getStatus().fabric?.active, false, "Standby SPxF starts inactive until clicked");
+  assert.equal(sess.getStatus().hotContextTokens, packed.estTokens, "Hot context equals Brain A while SPxF is standby");
+
+  sess.setSpxfActive(true);
+  assert.equal(sess.getStatus().fabric?.active, true);
+  assert.equal(sess.getStatus().prefixHash, hash0, "Toggling SPxF must never bust Brain A Turn-1 prefix hash");
+  sess.setSpxfActive(false);
+  assert.equal(sess.getStatus().fabric?.active, false);
+
+  // 4. HUD exposes exact SPxF button label, multi-donut Staged Context Set panel, and SSE streaming endpoint
+  for (const mode of ["world", "wrap"] as const) {
+    const js = buildHudScript(mode);
+    assert.doesNotThrow(() => new Function(js), `HUD script (${mode}) with SPxF must compile cleanly`);
+    assert.match(js, />SPxF<\/button>/, "HUD button must use exact SPxF capitalization");
+    assert.match(js, /Staged Prefix Fusion \(SPxF\)/, "HUD panel must use settled Staged Prefix Fusion (SPxF) taxonomy");
+    assert.match(js, /Staged Context Set/, "HUD panel must use settled Staged Context Set capability term");
+    assert.match(js, /\/api\/tornus\/spxf\/prime-stream/, "HUD must wire live SPxF SSE multi-donut prime stream");
+    assert.match(js, /mutable-tail/, "HUD donuts must distinguish mutable-tail vs frozen prefix banks");
+    assert.doesNotMatch(js, /KV Cache Fabric|Context Pool/, "HUD must not display retired pre-audit naming");
+  }
+});

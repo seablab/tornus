@@ -9,19 +9,46 @@ export interface FabricBankSpec {
   maxFileBytes?: number;
 }
 
+export type FabricBankLiveState = "standby" | "queued" | "pacing" | "priming" | "warm" | "cooled" | "error";
+
+export interface FabricPrimeEvent {
+  type: "bank_state" | "pace_tick";
+  bankId: string;
+  label: string;
+  state: FabricBankLiveState;
+  estTokens: number;
+  measuredTokens?: number;
+  cachePct?: number;
+  elapsedMs?: number;
+  paceWaitSec?: number;
+  paceTotalSec?: number;
+  error?: string;
+}
+
 export interface FabricBankSummary {
   id: string;
   label: string;
   status: SpecialistStatus;
   idleSec: number | null;
   needsKeepWarm: boolean;
+  liveState: FabricBankLiveState;
 }
 
 export interface CacheFabricStatus {
   enabled: boolean;
+  /** Whether Staged Prefix Fusion (SPxF) is currently activated (false = banks packed on standby, ready to click SPxF). */
+  active: boolean;
+  /** Whether a multi-bank SPxF prime operation is currently running. */
+  priming: boolean;
   totalBrains: number; // Brain A + Specialist Banks
   specialistBanksCount: number;
+  primedBanksCount: number;
+  /** Real currently hot brains (Brain A + currently warm specialist banks). */
+  activeBrains: number;
+  /** Full configured Context Pool capacity across Brain A + all attached specialist banks. */
   combinedContextPoolTokens: number;
+  /** Real live hot tokens across Brain A + ONLY the currently primed specialist banks (climbs live as banks warm). */
+  hotContextPoolTokens: number;
   rolling60sInputTokens: number;
   tpmLimitTokensPerMin: number;
   tpmUtilizationPct: number;
@@ -50,27 +77,49 @@ export class KvCacheFabric {
   private readonly safeKeepWarmMin = 4.25; // Safely inside empirically measured <= 5.0m deterministic survival zone
   private readonly alpha = 1.0; // Empirically verified cached-token TPM weight on subq-savant-1.4
   private readonly reserveWorkFraction = 0.35;
+  private active = false;
+  private primingNow = false;
+  private readonly liveStates = new Map<string, FabricBankLiveState>();
 
   constructor(
     cfg: TornusConfig,
     specsOrBrains: Array<FabricBankSpec | { id?: string; brain: SpecialistBrain }>,
-    opts?: { tpmLimitPerMin?: number }
+    opts?: { tpmLimitPerMin?: number; active?: boolean }
   ) {
     this.tpmLimitPerMin = opts?.tpmLimitPerMin ?? 4_500_000;
+    this.active = Boolean(opts?.active);
     specsOrBrains.forEach((item, idx) => {
       if ("brain" in item) {
         const id = sanitizeBankId(item.id || `bank_${idx + 1}`);
         this.banks.set(id, { id, brain: item.brain });
+        this.liveStates.set(id, item.brain.getStatus().primed ? "warm" : "standby");
       } else {
         const id = sanitizeBankId(item.id || `bank_${idx + 1}`);
         const brain = new SpecialistBrain(cfg, item.paths, {
+          id,
           label: item.label,
           maxTokens: item.maxTokens,
           maxFileBytes: item.maxFileBytes,
         });
         this.banks.set(id, { id, brain });
+        this.liveStates.set(id, "standby");
       }
     });
+  }
+
+  isActive(): boolean {
+    return this.active && this.banks.size > 0;
+  }
+
+  setActive(next: boolean): void {
+    this.active = Boolean(next) && this.banks.size > 0;
+  }
+
+  hasPrimedBanks(): boolean {
+    for (const { brain } of this.banks.values()) {
+      if (brain.getStatus().primed) return true;
+    }
+    return false;
   }
 
   /** Parse CLI `--specialist` entries supporting either `label=path1,path2` or plain `path1,path2`. */
@@ -154,14 +203,30 @@ export class KvCacheFabric {
     const now = Date.now();
     const banks: FabricBankSummary[] = [];
     let specialistTokens = 0;
+    let hotSpecialistTokens = 0;
+    let primedBanksCount = 0;
 
     for (const { id, brain } of this.banks.values()) {
       const st = brain.getStatus();
       const tok = st.lastMeasuredPromptTokens || st.estTokens;
       specialistTokens += tok;
       const idleSec = st.lastCacheTouchAt ? Math.max(0, Math.round((now - st.lastCacheTouchAt) / 1000)) : null;
-      const needsKeepWarm = Boolean(st.primed && idleSec !== null && idleSec >= Math.round(this.safeKeepWarmMin * 60 * 0.82));
-      banks.push({ id, label: st.label, status: st, idleSec, needsKeepWarm });
+      const cooled = Boolean(st.primed && (st.keepwarmHalted || (idleSec !== null && idleSec >= 300)));
+      const needsKeepWarm = Boolean(st.primed && !st.keepwarmHalted && idleSec !== null && idleSec >= Math.round(this.safeKeepWarmMin * 60 * 0.82));
+      if (st.primed && !cooled) {
+        primedBanksCount += 1;
+        hotSpecialistTokens += tok;
+      }
+      const tracked = this.liveStates.get(id);
+      const liveState: FabricBankLiveState =
+        tracked === "queued" || tracked === "pacing" || tracked === "priming" || tracked === "error"
+          ? tracked
+          : st.primed
+            ? cooled
+              ? "cooled"
+              : "warm"
+            : "standby";
+      banks.push({ id, label: st.label, status: st, idleSec, needsKeepWarm, liveState });
     }
 
     const rolling = this.getRolling60sInputTokens();
@@ -171,9 +236,14 @@ export class KvCacheFabric {
 
     return {
       enabled: this.banks.size > 0,
+      active: this.active && this.banks.size > 0,
+      priming: this.primingNow,
       totalBrains: 1 + this.banks.size,
       specialistBanksCount: this.banks.size,
+      primedBanksCount,
+      activeBrains: 1 + (this.active ? primedBanksCount : 0),
       combinedContextPoolTokens: brainATokens + specialistTokens,
+      hotContextPoolTokens: brainATokens + (this.active ? hotSpecialistTokens : 0),
       rolling60sInputTokens: rolling,
       tpmLimitTokensPerMin: this.tpmLimitPerMin,
       tpmUtilizationPct,
@@ -195,78 +265,188 @@ export class KvCacheFabric {
 
   /**
    * Prime all attached specialist banks while obeying SubQ's empirical rolling 60s ITPM ceiling:
+   * - Emits live per-bank `queued | pacing | priming | warm | error` events so HUD loading donuts update in real time.
    * - Accounts for already-consumed rolling 60s tokens (e.g. Brain A prime) and ~1.25x code token density.
-   * - If the combined estimated real tokens fit comfortably inside remaining 60s headroom, primes in parallel.
-   * - Otherwise primes sequentially and waits cleanly for the rolling 60s TPM window to clear between banks.
+   * - Refreshes unprimed or cooled (>= 4.5m idle) banks; preserves already-warm banks unless `forceRewarm` is true.
    */
-  async primeAll(signal?: AbortSignal): Promise<SpecialistStatus[]> {
+  async primeAll(
+    signal?: AbortSignal,
+    onEvent?: (evt: FabricPrimeEvent) => void,
+    forceRewarm = false
+  ): Promise<SpecialistStatus[]> {
     const list = Array.from(this.banks.values());
     if (list.length === 0) return [];
-    const unprimed = list.filter((b) => !b.brain.getStatus().primed);
-    if (unprimed.length === 0) return list.map((b) => b.brain.getStatus());
+    this.active = true;
+    this.primingNow = true;
 
-    const totalUnprimedRealEst = unprimed.reduce(
-      (s, b) => s + Math.round(b.brain.getStatus().estTokens * 1.25),
-      0
-    );
-    const rollingNow = this.getRolling60sInputTokens();
-    const safeCap = Math.round(this.tpmLimitPerMin * 0.88);
-    if (unprimed.length > 1 && rollingNow + totalUnprimedRealEst <= safeCap) {
-      await Promise.all(
-        unprimed.map(async (b) => {
-          const st = await b.brain.prime(signal);
-          this.recordTokenUsage(st.lastMeasuredPromptTokens);
-        })
-      );
+    const now = Date.now();
+    const needsPrime = (b: { id: string; brain: SpecialistBrain }) => {
+      const st = b.brain.getStatus();
+      if (forceRewarm || !st.primed || st.keepwarmHalted) return true;
+      const idleMs = st.lastCacheTouchAt ? now - st.lastCacheTouchAt : Infinity;
+      return idleMs >= 270_000; // Re-warm if cooled past 4.5 min
+    };
+
+    const targets = list.filter(needsPrime);
+    for (const b of list) {
+      const st = b.brain.getStatus();
+      const willPrime = targets.includes(b);
+      const state: FabricBankLiveState = willPrime ? "queued" : "warm";
+      this.liveStates.set(b.id, state);
+      onEvent?.({
+        type: "bank_state",
+        bankId: b.id,
+        label: st.label,
+        state,
+        estTokens: st.lastMeasuredPromptTokens || st.estTokens,
+        ...(st.primed && !willPrime
+          ? { measuredTokens: st.lastMeasuredPromptTokens || st.estTokens, cachePct: st.lastCachePct }
+          : {}),
+      });
+    }
+
+    if (targets.length === 0) {
+      this.primingNow = false;
       return list.map((b) => b.brain.getStatus());
     }
 
-    for (const b of unprimed) {
-      const bankRealEst = Math.round(b.brain.getStatus().estTokens * 1.25);
-      // If priming this bank would exceed the rolling 60s ITPM cap, pause cleanly until older entries age out.
-      while (!signal?.aborted) {
-        const rolling = this.getRolling60sInputTokens();
-        if (rolling === 0 || rolling + bankRealEst <= safeCap) break;
-        const oldestAt = this.tpmLedger[0]?.at ?? Date.now();
-        const waitMs = Math.max(1_500, Math.min(62_000, oldestAt + 61_000 - Date.now()));
-        await new Promise<void>((resolve, reject) => {
-          const t = setTimeout(resolve, waitMs);
-          signal?.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(t);
-              reject(new Error("Fabric priming cancelled."));
-            },
-            { once: true }
-          );
+    const primeSingle = async (b: { id: string; brain: SpecialistBrain }) => {
+      const st0 = b.brain.getStatus();
+      const t0 = Date.now();
+      this.liveStates.set(b.id, "priming");
+      onEvent?.({
+        type: "bank_state",
+        bankId: b.id,
+        label: st0.label,
+        state: "priming",
+        estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+      });
+      try {
+        const st =
+          st0.primed && !forceRewarm && !st0.keepwarmHalted
+            ? (await b.brain.keepWarmPing(signal), b.brain.getStatus())
+            : await b.brain.prime(signal, true);
+        const measured = st.lastMeasuredPromptTokens || st.estTokens;
+        this.recordTokenUsage(measured);
+        this.liveStates.set(b.id, "warm");
+        onEvent?.({
+          type: "bank_state",
+          bankId: b.id,
+          label: st.label,
+          state: "warm",
+          estTokens: st.estTokens,
+          measuredTokens: measured,
+          cachePct: st.lastCachePct,
+          elapsedMs: Date.now() - t0,
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          this.liveStates.set(b.id, st0.primed ? "warm" : "standby");
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        this.liveStates.set(b.id, "error");
+        onEvent?.({
+          type: "bank_state",
+          bankId: b.id,
+          label: st0.label,
+          state: "error",
+          estTokens: st0.estTokens,
+          error: msg,
         });
       }
-      const st = await b.brain.prime(signal);
-      this.recordTokenUsage(st.lastMeasuredPromptTokens);
+    };
+
+    try {
+      const totalUnprimedRealEst = targets.reduce(
+        (s, b) => s + Math.round((b.brain.getStatus().lastMeasuredPromptTokens || b.brain.getStatus().estTokens) * 1.25),
+        0
+      );
+      const rollingNow = this.getRolling60sInputTokens();
+      const safeCap = Math.round(this.tpmLimitPerMin * 0.88);
+      if (targets.length > 1 && rollingNow + totalUnprimedRealEst <= safeCap) {
+        await Promise.all(targets.map((b) => primeSingle(b)));
+        return list.map((b) => b.brain.getStatus());
+      }
+
+      for (const b of targets) {
+        if (signal?.aborted) throw new Error("SPxF priming cancelled.");
+        const st0 = b.brain.getStatus();
+        const bankRealEst = Math.round((st0.lastMeasuredPromptTokens || st0.estTokens) * 1.25);
+        // If priming this bank would exceed the rolling 60s ITPM cap, pause cleanly with 1s live countdown ticks.
+        let initialPaceTotalSec = 0;
+        while (!signal?.aborted) {
+          const rolling = this.getRolling60sInputTokens();
+          if (rolling === 0 || rolling + bankRealEst <= safeCap) break;
+          const oldestAt = this.tpmLedger[0]?.at ?? Date.now();
+          const remainingMs = Math.max(1_000, Math.min(62_000, oldestAt + 61_000 - Date.now()));
+          const paceWaitSec = Math.ceil(remainingMs / 1000);
+          if (initialPaceTotalSec === 0) initialPaceTotalSec = paceWaitSec;
+          this.liveStates.set(b.id, "pacing");
+          onEvent?.({
+            type: "pace_tick",
+            bankId: b.id,
+            label: st0.label,
+            state: "pacing",
+            estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+            paceWaitSec,
+            paceTotalSec: Math.max(initialPaceTotalSec, paceWaitSec),
+          });
+          const sleepMs = Math.min(1_000, remainingMs);
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(resolve, sleepMs);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(t);
+                reject(new Error("SPxF priming cancelled."));
+              },
+              { once: true }
+            );
+          });
+        }
+        await primeSingle(b);
+        // SPxF interleaved staircase keep-warm: if an earlier already-warm bank crossed 3.75m idle
+        // during multi-bank cold priming, refresh it before moving on so zero banks evict mid-staircase.
+        if (!signal?.aborted) {
+          await this.keepWarmStalestBank(signal).catch(() => {});
+        }
+      }
+      return list.map((b) => b.brain.getStatus());
+    } finally {
+      this.primingNow = false;
+      for (const b of list) {
+        const cur = this.liveStates.get(b.id);
+        if (cur === "queued" || cur === "pacing" || cur === "priming") {
+          this.liveStates.set(b.id, b.brain.getStatus().primed ? "warm" : "standby");
+        }
+      }
     }
-    return list.map((b) => b.brain.getStatus());
   }
 
   async consult(question: string, bankId?: string, signal?: AbortSignal): Promise<SpecialistConsultResult & { bankId: string }> {
     const entry = bankId ? this.banks.get(bankId) : this.banks.values().next().value;
     if (!entry) {
-      throw new Error(bankId ? `Specialist bank "${bankId}" not found in KV Cache Fabric.` : "No Specialist banks attached to KV Cache Fabric.");
+      throw new Error(bankId ? `Specialist bank "${bankId}" not found in SPxF KV Cache Fabric.` : "No Specialist banks attached to SPxF KV Cache Fabric.");
     }
+    this.active = true;
     const res = await entry.brain.consult(question, signal);
     this.recordTokenUsage(res.usage.promptTokens);
+    this.liveStates.set(entry.id, "warm");
     return { ...res, bankId: entry.id };
   }
 
   /**
    * TPM-aware keep-warm sweep: refreshes at most ONE stale primed bank per tick if rolling 60s TPM
-   * has headroom, preventing 429 storms across multi-brain pools.
+   * has headroom, with Abort-on-Zero-Cache halting if a bank unexpectedly evicts.
    */
-  async keepWarmStalestBank(signal?: AbortSignal): Promise<{ bankId: string; cachePct: number; elapsedMs: number; usd: number } | null> {
+  async keepWarmStalestBank(signal?: AbortSignal): Promise<{ bankId: string; cachePct: number; halted: boolean; elapsedMs: number; usd: number } | null> {
+    if (!this.active) return null;
     const now = Date.now();
     let stalest: { id: string; brain: SpecialistBrain; idleMs: number; tok: number } | null = null;
     for (const { id, brain } of this.banks.values()) {
       const st = brain.getStatus();
-      if (!st.primed || st.busy || !st.lastCacheTouchAt) continue;
+      if (!st.primed || st.busy || st.keepwarmHalted || !st.lastCacheTouchAt) continue;
       const idleMs = now - st.lastCacheTouchAt;
       if (idleMs < 210_000) continue; // Only refresh after 3.5 minutes idle
       const tok = st.lastMeasuredPromptTokens || st.estTokens;
@@ -280,6 +460,9 @@ export class KvCacheFabric {
     }
     const ping = await stalest.brain.keepWarmPing(signal);
     this.recordTokenUsage(stalest.tok);
+    if (ping.halted) {
+      this.liveStates.set(stalest.id, "cooled");
+    }
     return { bankId: stalest.id, ...ping };
   }
 }

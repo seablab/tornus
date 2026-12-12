@@ -77,6 +77,8 @@ export interface SessionStatus {
   autoKeepWarm: boolean;
   lastPrimeMs: number | null;
   combinedContextTokens: number;
+  /** Real live hot tokens across Brain A + currently warm SPxF prefix banks (equals Brain A when SPxF is off). */
+  hotContextTokens: number;
   specialist: SpecialistStatus | null;
   fabric: CacheFabricStatus | null;
   snapTotalCalls: number;
@@ -535,7 +537,7 @@ export class TornusSession {
         // Avoid firing right on the heels of a fresh turn (<35s), unless a long turn (>4m) pushed cache near TTL
         if (sinceTouchMs >= 210_000 && (sinceTurnEndedMs >= 35_000 || sinceTouchMs >= 255_000)) {
           void this.keepWarmPing().catch(() => {});
-        } else if (this.cacheFabric && this.cacheFabric.hasBanks()) {
+        } else if (this.cacheFabric && this.cacheFabric.isActive()) {
           void this.cacheFabric.keepWarmStalestBank().catch(() => {});
         }
       }, 30_000);
@@ -550,6 +552,12 @@ export class TornusSession {
       this.keepWarmTimer = null;
     }
     this.keepWarmAbort?.abort();
+  }
+
+  /** Toggle Staged Prefix Fusion (SPxF) active routing on/off without busting Turn-1 KV cache. */
+  setSpxfActive(active: boolean): SessionStatus {
+    this.cacheFabric?.setActive(active);
+    return this.getStatus();
   }
 
   /** Switch live malleability tier (Layer 2A Content vs Layer 2A+2B Full Systems) WITHOUT busting Turn-1 KV cache! */
@@ -661,6 +669,7 @@ export class TornusSession {
     const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
     const fabricStatus = this.cacheFabric ? this.cacheFabric.getStatus(brainATok) : null;
     const combinedContextTokens = fabricStatus ? fabricStatus.combinedContextPoolTokens : brainATok;
+    const hotContextTokens = fabricStatus ? fabricStatus.hotContextPoolTokens : brainATok;
     const totalWithSpecUsd = this.totalUsd + (this.cacheFabric ? this.cacheFabric.getTotalUsd() : 0);
     return {
       mode: this.packed.mode,
@@ -686,6 +695,7 @@ export class TornusSession {
       autoKeepWarm: this.autoKeepWarm,
       lastPrimeMs: this.lastPrimeMs,
       combinedContextTokens,
+      hotContextTokens,
       specialist: specStatus,
       fabric: fabricStatus,
       snapTotalCalls: this.snapTotalCalls,
@@ -838,16 +848,19 @@ export class TornusSession {
     const turnId = this.nextTurnId++;
 
     try {
-      // 1. SubQ Snap System-1 Router (~150ms, ~$0.00002): classify scope, surface (2A/2B/HUD), and Specialist need!
+      // 1. SubQ Snap System-1 Router (~150ms, ~$0.00002): classify scope, surface (2A/2B/HUD), and SPxF bank need!
       let snapRoute: SnapRouteDecision | undefined;
       if (this.snapRouter && !opts?.isAutoHeal) {
-        const fabricBanks = this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
+        const spxfActive = Boolean(this.cacheFabric?.isActive());
+        const fabricBanks = spxfActive
+          ? this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }))
+          : undefined;
         snapRoute = await this.snapRouter.route({
           instruction: cleanInstruction,
           mode: this.packed.mode,
           activeTier: this.activeTier,
-          hasSpecialist: Boolean(this.cacheFabric?.hasBanks()),
-          specialistLabel: this.specialist?.getStatus().label,
+          hasSpecialist: spxfActive,
+          specialistLabel: spxfActive ? this.specialist?.getStatus().label : undefined,
           specialistBanks: fabricBanks,
           existingModules: this.packed.files
             .filter((f) => f.layer === "layer2_malleable")
@@ -1018,16 +1031,16 @@ export class TornusSession {
         }
       }
 
-      // 3. Optional KV Cache Fabric Specialist Bank Consultation when Snap routes to a specialist bank
+      // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when Snap routes to a bank
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
-      if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.hasBanks()) {
+      if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.isActive()) {
         const targetBankId = snapRoute.targetSpecialistBankId ?? undefined;
         const targetDesc = this.cacheFabric.getBankDescriptors().find((b) => b.id === targetBankId) ?? this.cacheFabric.getBankDescriptors()[0];
         onEvent?.({
           type: "phase",
           phase: "specialist",
-          message: `Consulting KV Cache Fabric bank "${targetDesc?.label ?? "Specialist"}"...`,
+          message: `SPxF consulting frozen prefix bank "${targetDesc?.label ?? "Specialist"}"...`,
           estimatedMs: est.midMs,
           estimatedMinMs: est.minMs,
           estimatedMaxMs: est.maxMs,
@@ -1040,7 +1053,15 @@ export class TornusSession {
           cachePct: specRes.usage.cachePct,
           usd: specRes.usage.estimatedUsd,
         };
-        specialistBriefBlock = `\n\nKV CACHE FABRIC SPECIALIST BRIEF (${specRes.bankId}: ${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
+        specialistBriefBlock =
+          `\n\nFUSION_PACKET {\n` +
+          `  packet_id:           spxf_mut_${turnId}_${specRes.bankId}\n` +
+          `  kind:                SpecialistBrief\n` +
+          `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
+          `  expected_target_seq: ${this.history.length}\n` +
+          `  trust:               VERIFIED\n` +
+          `  verified_facts:\n${specRes.answer}\n` +
+          `}`;
       }
 
       const tierRule =
@@ -1842,10 +1863,10 @@ export class TornusSession {
         }
       }
 
-      // 2. Optional Staged Prefix Fusion Specialist consultation when banks are attached and relevant
+      // 2. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when SPxF is active
       let specialistBrief = "";
       let specialistLabel: string | null = null;
-      if (this.snapRouter && this.cacheFabric?.hasBanks()) {
+      if (this.snapRouter && this.cacheFabric?.isActive()) {
         const fabricBanks = this.cacheFabric.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }));
         const route = await this.snapRouter.route({
           instruction: cleanMessage,
@@ -1868,7 +1889,15 @@ export class TornusSession {
             signal
           );
           specialistLabel = specRes.label;
-          specialistBrief = `\n\nSTAGED PREFIX FUSION SPECIALIST BRIEF (${specRes.label}, ${specRes.usage.cachePct}% cached):\n${specRes.answer}`;
+          specialistBrief =
+            `\n\nFUSION_PACKET {\n` +
+            `  packet_id:           spxf_chat_${this.nextCoCreationTurnId}_${specRes.bankId}\n` +
+            `  kind:                SpecialistBrief\n` +
+            `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
+            `  expected_target_seq: ${this.history.length}\n` +
+            `  trust:               VERIFIED\n` +
+            `  verified_facts:\n${specRes.answer}\n` +
+            `}`;
         }
       }
 
