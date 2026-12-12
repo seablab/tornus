@@ -1425,7 +1425,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: 132px; }";
     const barPosCss =
       theme.barPosition === "bottom-dock"
-        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 120px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 138px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 124px; }" : "")
+        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 142px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 144px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 142px; }" : "")
         : theme.barPosition === "top-left"
           ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; } .spxf-card { top: 66px; left: 16px; right: auto; bottom: auto; transform: none; }"
           : theme.barPosition === "bottom-right"
@@ -2328,7 +2328,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         busy = true;
         sendBtn.disabled = true;
         sendBtn.textContent = "…";
-        startProgress("Grounding references, caching CC0/open assets & drafting stages...", 16000);
+        startDonut(16000, "Grounding references, caching CC0/open assets & drafting stages...");
         thoughtStream.textContent = "Checking scene intent, fetching external reference blueprints & pre-caching visual assets...";
         const pr = await fetch("/api/tornus/plan", {
           method: "POST",
@@ -2349,7 +2349,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               sceneIntent: plan.grounding?.sceneIntent || "additive",
             };
             renderPlanReviewCard();
-            finishProgress(true, "Plan ready for review");
+            finishDonut(true, "Plan ready for review");
             progressCard.classList.remove("active");
             syncSpxfStack();
             planCard.classList.add("open");
@@ -2361,11 +2361,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             return;
           }
         }
-        finishProgress(true, "Starting build...");
+        finishDonut(true, "Starting build...");
         progressCard.classList.remove("active");
         syncSpxfStack();
       } catch (err) {
-        finishProgress(false, "Plan preview cancelled");
+        finishDonut(false, "Plan preview cancelled");
         progressCard.classList.remove("active");
         syncSpxfStack();
         if (planAbort.signal.aborted) {

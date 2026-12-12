@@ -1624,5 +1624,8 @@ test("Roadmap Items 1-3: PreBuildGrounding intent/reference/asset formatting, re
     assert.match(js, /plan-scene-mode-btn/, "Plan Review must expose 1-click Replace Starter vs Additive toggle");
     assert.match(js, /plan-grounding/, "Plan Review must display Pre-Build Grounding blueprints and pre-fetched assets");
     assert.match(js, /evt\.type === "grounding"/, "HUD SSE handler must surface live grounding summary");
+    assert.match(js, /function startDonut\(/, "HUD must define startDonut");
+    assert.match(js, /function finishDonut\(/, "HUD must define finishDonut");
+    assert.doesNotMatch(js, /\b(startProgress|finishProgress)\s*\(/, "HUD must not call undefined startProgress/finishProgress helpers");
   }
 });
