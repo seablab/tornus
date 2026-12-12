@@ -795,26 +795,34 @@ export class AssetBridge {
 
     if (cleanReqs.length === 0) return [];
 
+    const perAssetTimeoutMs = 15_000;
     const settled = await Promise.allSettled(
-      cleanReqs.map(async (req) => {
-        const hits = await this.search(req.query, req.kind, 3);
-        if (hits.length === 0) return null;
-        // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
-        const top = hits[0];
-        if (req.kind === "model" && top.score < 22) return null;
-        const bundle = await this.resolve({
-          id: top.id,
-          query: req.query,
-          kind: req.kind,
-          resolution: req.resolution,
-        });
-        return {
-          ...bundle,
-          purpose: req.purpose || top.name,
-          thumbnailUrl: top.thumbnailUrl,
-          query: req.query,
-        };
-      })
+      cleanReqs.map((req) =>
+        Promise.race([
+          (async () => {
+            const hits = await this.search(req.query, req.kind, 3);
+            if (hits.length === 0) return null;
+            // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
+            const top = hits[0];
+            if (req.kind === "model" && top.score < 22) return null;
+            const bundle = await this.resolve({
+              id: top.id,
+              query: req.query,
+              kind: req.kind,
+              resolution: req.resolution,
+            });
+            // Prefer same-origin cached local image/diffuse thumbnail for instant zero-CORS HUD previews
+            const localPreview = bundle.urls.image || bundle.urls.diffuse || top.thumbnailUrl;
+            return {
+              ...bundle,
+              purpose: req.purpose || top.name,
+              thumbnailUrl: localPreview,
+              query: req.query,
+            };
+          })(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), perAssetTimeoutMs)),
+        ])
+      )
     );
 
     const seen = new Set<string>();

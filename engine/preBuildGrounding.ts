@@ -370,9 +370,11 @@ export class PreBuildGrounder {
         ],
         {
           runName: "tornus_grounding_probe",
-          maxTokens: 700,
+          // SubQ Savant counts internal reasoning tokens inside max_tokens; give ample headroom
+          // so fidelityChecklist + referenceQueries + assetQueries JSON never truncates mid-object.
+          maxTokens: 2_800,
           reasoningEffort: "low",
-          timeoutMs: 22_000,
+          timeoutMs: 28_000,
           maxRetries: 1,
           signal: params.signal,
         }
@@ -401,11 +403,20 @@ export class PreBuildGrounder {
       };
     }
 
-    // Fetch Reference Blueprints + Pre-fetch CC0/Open Assets in parallel under a hard 14s ceiling
+    // Fetch Reference Blueprints + Pre-fetch CC0/Open Assets in parallel with per-item timeouts
+    // so one slow download NEVER discards already-completed references or other cached assets.
+    const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+      Promise.race([
+        p,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+      ]);
+
     const refsPromise: Promise<GroundedReference[]> =
       this.knowledge && probe.referenceQueries.length > 0
         ? Promise.allSettled(
-            probe.referenceQueries.map((q) => this.knowledge!.fetchReferenceBlueprint(q.topic, q.focus))
+            probe.referenceQueries.map((q) =>
+              withTimeout(this.knowledge!.fetchReferenceBlueprint(q.topic, q.focus), 12_000)
+            )
           ).then((settled) => {
             const out: GroundedReference[] = [];
             const seenTitles = new Set<string>();
@@ -451,13 +462,14 @@ export class PreBuildGrounder {
             .catch(() => [])
         : Promise.resolve([]);
 
-    const timeoutGuard = new Promise<[GroundedReference[], GroundedAsset[]]>((resolve) =>
-      setTimeout(() => resolve([[], []]), 14_000)
-    );
-    const [references, assets] = await Promise.race([
-      Promise.all([refsPromise, assetsPromise]),
-      timeoutGuard,
-    ]);
+    const [references, assets] = await Promise.all([refsPromise, assetsPromise]);
+    const elapsedMs = Math.round(performance.now() - t0);
+
+    if (references.length > 0 || assets.length > 0 || probe.sceneIntent === "replace_world") {
+      console.log(
+        `[Tornus Grounding] intent=${probe.sceneIntent} | checklist=${probe.fidelityChecklist.length} | refs=${references.length} (${references.map((r) => r.title).join(", ") || "none"}) | assets=${assets.length} (${assets.map((a) => `${a.kind}:${a.id}`).join(", ") || "none"}) | ${elapsedMs}ms`
+      );
+    }
 
     return {
       sceneIntent: probe.sceneIntent,
@@ -465,7 +477,7 @@ export class PreBuildGrounder {
       fidelityChecklist: probe.fidelityChecklist,
       references,
       assets,
-      elapsedMs: Math.round(performance.now() - t0),
+      elapsedMs,
       estimatedUsd,
     };
   }

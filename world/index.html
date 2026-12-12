@@ -27,19 +27,23 @@
       }
       #controls-hint {
         position: fixed;
-        top: 16px;
+        bottom: 20px;
         left: 16px;
         z-index: 10;
-        background: rgba(13, 17, 23, 0.72);
+        max-width: 280px;
+        background: rgba(13, 17, 23, 0.68);
         backdrop-filter: blur(12px);
         border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 12px;
-        padding: 10px 14px;
-        font-size: 12px;
-        line-height: 1.45;
-        color: rgba(240, 244, 248, 0.85);
+        border-radius: 10px;
+        padding: 7px 10px;
+        font-size: 11px;
+        line-height: 1.35;
+        color: rgba(240, 244, 248, 0.78);
         pointer-events: none;
         user-select: none;
+      }
+      @media (max-width: 1240px) {
+        #controls-hint { display: none; }
       }
       #controls-hint strong {
         color: #ffffff;
@@ -141,7 +145,7 @@
     <div id="app">
       <canvas id="world-canvas"></canvas>
       <div id="controls-hint">
-        <strong>TORNUS</strong> · WASD move · Drag or <strong>F</strong> for FPS look · Shift sprint · Click to interact
+        <strong>TORNUS</strong> · WASD · Drag / <strong>F</strong> look · Shift sprint
       </div>
       <div id="fps-crosshair"></div>
       <div id="world-overlay-root"></div>

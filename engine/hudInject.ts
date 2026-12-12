@@ -59,16 +59,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       /* Top-right telemetry bar */
       .telemetry-bar {
         position: fixed;
-        top: 16px;
-        right: 16px;
+        top: 14px;
+        right: 14px;
+        max-width: calc(100vw - 28px);
         display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         align-items: center;
-        gap: 8px;
-        background: rgba(11, 15, 23, 0.82);
+        gap: 6px;
+        background: rgba(11, 15, 23, 0.84);
         backdrop-filter: blur(16px);
         border: 1px solid rgba(255, 255, 255, 0.14);
         border-radius: 14px;
-        padding: 8px 12px;
+        padding: 6px 10px;
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
         font-size: 12px;
       }
@@ -492,11 +495,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .clear-input-btn:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
       .chat-card, .plan-card {
         position: fixed;
-        bottom: ${mode === "wrap" ? "142px" : "92px"};
+        bottom: ${mode === "wrap" ? "142px" : "126px"};
         left: 50%;
         transform: translateX(-50%);
-        width: min(680px, calc(100vw - 32px));
-        max-height: 46vh;
+        width: min(740px, calc(100vw - 32px));
+        max-height: 48vh;
         display: none;
         flex-direction: column;
         gap: 10px;
@@ -507,10 +510,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         padding: 12px 14px;
         box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
         overflow: hidden;
+        z-index: 2147483008;
       }
       .plan-card {
         border-color: rgba(99, 179, 237, 0.5);
-        max-height: 54vh;
+        max-height: min(68vh, calc(100vh - 205px));
       }
       .chat-card.open, .plan-card.open { display: flex; }
       .card-hdr {
@@ -694,7 +698,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
       .plan-textarea {
         resize: vertical;
-        min-height: 44px;
+        min-height: 56px;
         line-height: 1.4;
       }
       .plan-actions {
@@ -2405,7 +2409,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
       for (const a of assets) {
         const thumbSrc = a.thumbnailUrl || (a.urls && (a.urls.image || a.urls.diffuse)) || "";
-        const thumb = thumbSrc ? '<img src="' + escapeHtml(thumbSrc) + '" alt="" />' : "";
+        const thumb = thumbSrc
+          ? '<img src="' + escapeHtml(thumbSrc) + '" alt="" onerror="this.style.display=\\'none\\'" />'
+          : "";
         chips.push(
           '<span class="grounding-chip" title="' + escapeHtml(a.purpose + " (" + a.provider + "/" + a.kind + ": " + a.id + ")") + '">' +
             thumb +
@@ -2413,9 +2419,19 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             "</span>"
         );
       }
+      const checklist = g && Array.isArray(g.fidelityChecklist) ? g.fidelityChecklist : [];
+      const checkLine = checklist.length > 0
+        ? '<div style="font-size:10.5px;color:rgba(203,213,225,0.88);line-height:1.35;">Fidelity anchors: ' +
+            escapeHtml(checklist.slice(0, 3).join(" · ")) +
+            (checklist.length > 3 ? " (+" + (checklist.length - 3) + " more)" : "") +
+          "</div>"
+        : "";
       planGroundingEl.innerHTML =
-        '<div style="color:#7dd3fc;font-weight:600;font-size:10.5px;">Pre-Build Grounding Ready (cached locally for Brain A)</div>' +
-        '<div class="grounding-chips">' + chips.join("") + "</div>";
+        '<div style="color:#7dd3fc;font-weight:600;font-size:10.5px;">Pre-Build Grounding Ready (' +
+          refs.length + ' ref' + (refs.length === 1 ? '' : 's') + ' · ' +
+          assets.length + ' cached asset' + (assets.length === 1 ? '' : 's') + ')</div>' +
+        '<div class="grounding-chips">' + chips.join("") + "</div>" +
+        checkLine;
       planGroundingEl.classList.add("visible");
     } else {
       planGroundingEl.innerHTML = "";
@@ -2454,6 +2470,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
       const briefArea = document.createElement("textarea");
       briefArea.className = "plan-textarea";
+      briefArea.rows = 3;
       briefArea.value = st.brief || st.goal || "";
       briefArea.placeholder = "Stage details / instructions...";
       briefArea.addEventListener("input", () => {
