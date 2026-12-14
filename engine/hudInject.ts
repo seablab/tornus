@@ -1884,7 +1884,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   async function refreshStatus() {
     try {
       const r = await fetch("/api/tornus/status");
-      if (r.ok) renderStatus(await r.json());
+      if (r.ok) {
+        const snap = await r.json();
+        renderStatus(snap);
+        if (snap.mutationInFlight && !busy) {
+          void streamSsePost("/api/tornus/mutate/stream", null, "Resuming in-flight live build...");
+        }
+      }
     } catch {
       // ignore during startup
     }
@@ -1904,12 +1910,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     let turnConsultedBank = null;
     activeAbortController = new AbortController();
     try {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: activeAbortController.signal,
-      });
+      const resp =
+        body === null
+          ? await fetch(url, { method: "GET", signal: activeAbortController.signal })
+          : await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+              signal: activeAbortController.signal,
+            });
       if (!resp.ok || !resp.body) {
         const txt = await resp.text();
         throw new Error(txt || "HTTP " + resp.status);
@@ -3220,6 +3229,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   dismissErrBtn.addEventListener("click", () => errToast.classList.remove("show"));
 
   cancelBtn.addEventListener("click", () => {
+    void fetch("/api/tornus/cancel", { method: "POST" }).catch(() => {});
     if (activeAbortController) {
       activeAbortController.abort();
     }

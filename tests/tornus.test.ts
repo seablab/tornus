@@ -1798,3 +1798,14 @@ test("Live Scene Inventory & Single-Viewport Visual Render Contract flow into Pr
   assert.match(sessSrc, /formatLiveInventorySummary\(liveState\)/, "Session must summarize mounted modules and visible entities for planner & grounder");
   assert.match(sessSrc, /SINGLE-VIEWPORT RENDER RULE/, "Executor prompt must enforce drawing Stage 2-3 sprites onto Stage 1's 2D canvas");
 });
+
+test("Multi-stage mutations survive Vite full-page reloads via explicit /api/tornus/cancel and /api/tornus/mutate/stream re-attach", () => {
+  const viteSrc = fs.readFileSync(path.join(repoRoot, "engine/vitePlugin.ts"), "utf-8");
+  assert.match(viteSrc, /pathname === "\/api\/tornus\/cancel"/, "vitePlugin must expose explicit POST /api/tornus/cancel");
+  assert.match(viteSrc, /pathname === "\/api\/tornus\/mutate\/stream"/, "vitePlugin must expose GET /api/tornus/mutate/stream for post-reload re-attach");
+  assert.match(viteSrc, /mutationInFlight:\s*Boolean\(activeMutation\?\.running\)/, "status must advertise in-flight multi-stage builds");
+
+  const hudSrc = fs.readFileSync(path.join(repoRoot, "engine/hudInject.ts"), "utf-8");
+  assert.match(hudSrc, /snap\.mutationInFlight && !busy/, "HUD must automatically re-attach after Vite page reload");
+  assert.match(hudSrc, /fetch\("\/api\/tornus\/cancel"/, "Cancel button must abort server-side multi-stage build explicitly");
+});

@@ -159,6 +159,38 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
       : `${html}\n${scriptTag}`;
   };
 
+  interface ActiveMutationStream {
+    abortController: AbortController;
+    running: boolean;
+    replayEvents: unknown[];
+    latestPhaseEvent: unknown | null;
+    listeners: Set<{ emit: (payload: unknown) => void; close: () => void }>;
+  }
+  let activeMutation: ActiveMutationStream | null = null;
+
+  const broadcastMutationEvent = (stream: ActiveMutationStream, evt: unknown) => {
+    const rec = evt as { type?: string };
+    if (
+      rec?.type === "snap_route" ||
+      rec?.type === "spec_expanded" ||
+      rec?.type === "plan" ||
+      rec?.type === "grounding" ||
+      rec?.type === "stage_start" ||
+      rec?.type === "stage_done"
+    ) {
+      stream.replayEvents.push(evt);
+    } else if (rec?.type === "phase") {
+      stream.latestPhaseEvent = evt;
+    }
+    for (const listener of Array.from(stream.listeners)) {
+      try {
+        listener.emit(evt);
+      } catch {
+        stream.listeners.delete(listener);
+      }
+    }
+  };
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     let handled = true;
     const next = () => {
@@ -180,7 +212,51 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
 
         // Session status & Stratified Context breakdown
         if (pathname === "/api/tornus/status" && req.method === "GET") {
-          sendJson(res, 200, session.getStatus());
+          sendJson(res, 200, {
+            ...session.getStatus(),
+            mutationInFlight: Boolean(activeMutation?.running),
+          });
+          return;
+        }
+
+        // Explicit cancel endpoint (decoupled from browser socket close so Vite full-page reloads NEVER kill Stage 2/3!)
+        if (pathname === "/api/tornus/cancel" && req.method === "POST") {
+          const hadActive = Boolean(activeMutation?.running);
+          if (activeMutation?.running) {
+            activeMutation.abortController.abort();
+          }
+          sendJson(res, 200, { cancelled: hadActive, status: session.getStatus() });
+          return;
+        }
+
+        // Re-attach SSE listener to an already running multi-stage mutation after a Vite full-page reload
+        if (pathname === "/api/tornus/mutate/stream" && req.method === "GET") {
+          const emit = beginSse(res);
+          const stream = activeMutation;
+          if (!stream || !stream.running) {
+            emit({ type: "done", status: session.getStatus() });
+            res.end();
+            return;
+          }
+          for (const prev of stream.replayEvents) emit(prev);
+          if (stream.latestPhaseEvent) emit(stream.latestPhaseEvent);
+          const listener = {
+            emit,
+            close: () => {
+              if (!res.writableEnded) res.end();
+            },
+          };
+          stream.listeners.add(listener);
+          await new Promise<void>((resolve) => {
+            res.on("close", () => {
+              stream.listeners.delete(listener);
+              resolve();
+            });
+            res.on("finish", () => {
+              stream.listeners.delete(listener);
+              resolve();
+            });
+          });
           return;
         }
 
@@ -514,33 +590,78 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         // Stream live voice/text mutation over frozen Turn-1 + Append-Only Delta Tape
         if (pathname === "/api/tornus/mutate" && req.method === "POST") {
           const emit = beginSse(res);
-          const ac = new AbortController();
-          res.on("close", () => {
-            if (!res.writableEnded) ac.abort();
-          });
-          try {
-            const body = await readJsonBody(req);
-            await session.mutate(
-              String(body.instruction ?? ""),
-              body.liveState,
-              (evt) => emit(evt),
-              ac.signal,
-              {
-                isAutoHeal: Boolean(body.isAutoHeal),
-                approvedPlan:
-                  body.approvedPlan && Array.isArray(body.approvedPlan.stages)
-                    ? body.approvedPlan
-                    : null,
-              }
-            );
-          } catch (err) {
-            console.error("[Tornus mutate error]", err instanceof Error ? err.message : String(err));
-            if (!ac.signal.aborted) {
-              emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
-            }
-          } finally {
+          if (activeMutation?.running) {
+            emit({ type: "error", message: "Another live mutation is already in flight." });
             res.end();
+            return;
           }
+          const body = await readJsonBody(req);
+          const stream: ActiveMutationStream = {
+            abortController: new AbortController(),
+            running: true,
+            replayEvents: [],
+            latestPhaseEvent: null,
+            listeners: new Set(),
+          };
+          activeMutation = stream;
+          const listener = {
+            emit,
+            close: () => {
+              if (!res.writableEnded) res.end();
+            },
+          };
+          stream.listeners.add(listener);
+          // Detach listener on browser disconnect/reload WITHOUT aborting in-flight multi-stage builds!
+          // Explicit user cancellation goes through POST /api/tornus/cancel.
+          res.on("close", () => {
+            stream.listeners.delete(listener);
+          });
+
+          const runPromise = (async () => {
+            try {
+              await session.mutate(
+                String(body.instruction ?? ""),
+                body.liveState,
+                (evt) => broadcastMutationEvent(stream, evt),
+                stream.abortController.signal,
+                {
+                  isAutoHeal: Boolean(body.isAutoHeal),
+                  approvedPlan:
+                    body.approvedPlan && Array.isArray(body.approvedPlan.stages)
+                      ? body.approvedPlan
+                      : null,
+                }
+              );
+            } catch (err) {
+              console.error("[Tornus mutate error]", err instanceof Error ? err.message : String(err));
+              if (!stream.abortController.signal.aborted) {
+                broadcastMutationEvent(stream, {
+                  type: "error",
+                  message: err instanceof Error ? err.message : String(err),
+                });
+              }
+            } finally {
+              stream.running = false;
+              for (const l of Array.from(stream.listeners)) {
+                try {
+                  l.close();
+                } catch {
+                  // ignore
+                }
+              }
+              stream.listeners.clear();
+              if (activeMutation === stream) {
+                activeMutation = null;
+              }
+            }
+          })();
+
+          // Keep this HTTP request open until either the run finishes or this browser tab reloads/closes
+          await new Promise<void>((resolve) => {
+            res.on("close", resolve);
+            res.on("finish", resolve);
+            void runPromise.finally(resolve);
+          });
           return;
         }
 
