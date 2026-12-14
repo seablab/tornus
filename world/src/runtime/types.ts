@@ -261,6 +261,16 @@ export interface ReplaceStarterSceneOptions {
   walkRadius?: number;
   /** Optional custom ground/walkway elevation sampler `(x, z) => number` so walking stays flush on your custom terrain/ramps/dams! */
   getTerrainHeight?: (x: number, z: number) => number;
+  /**
+   * Suspend and hide ALL other previously mounted modules (their 3D objects, DOM overlays, controls,
+   * timers, and update loops) so a full genre/engine conversion (e.g., 3D -> pure 2D isometric canvas)
+   * runs with zero leftover 3D models, duplicate NPCs, or overlapping HUD bars. Automatically restored on Undo!
+   */
+  suspendOtherModules?: boolean;
+  /** Optional companion module IDs to keep active when `suspendOtherModules` is true (modules mounted after this call stay active automatically). */
+  keepModules?: string[];
+  /** Hide the Three.js WebGL canvas and pause 3D rendering while this module is active (ideal for pure 2D HTML5 Canvas takeovers; auto-restored on Undo!). */
+  hideWebGLCanvas?: boolean;
 }
 
 export interface ModuleScope {

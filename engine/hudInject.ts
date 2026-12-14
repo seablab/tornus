@@ -362,7 +362,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         bottom: 18px;
         left: 50%;
         transform: translateX(-50%);
-        width: min(740px, calc(100vw - 28px));
+        width: min(820px, calc(100vw - 28px));
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -394,7 +394,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
       .input-row {
         display: flex;
-        align-items: center;
+        align-items: flex-end;
         gap: 8px;
         background: rgba(11, 15, 23, 0.86);
         backdrop-filter: blur(18px);
@@ -429,8 +429,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border: none;
         outline: none;
         color: #ffffff;
+        font-family: inherit;
         font-size: 14px;
-        padding: 6px 4px;
+        line-height: 1.45;
+        padding: 7px 4px;
+        min-height: 36px;
+        max-height: 180px;
+        resize: none;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        box-sizing: border-box;
       }
       .prompt-input::placeholder {
         color: rgba(226, 232, 240, 0.5);
@@ -1064,7 +1073,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           </svg>
         </button>
         <button id="mode-btn" class="mode-btn" title="Mode: Build (edit live app) — click to switch to Chat (Co-Creation Fork & asset browser)">Build ⇄</button>
-        <input id="prompt-input" class="prompt-input" type="text" placeholder="Speak or type a live change..." />
+        <textarea id="prompt-input" class="prompt-input" rows="1" placeholder="Speak or type a live change..."></textarea>
         <button id="clear-input-btn" class="clear-input-btn" title="Clear input text">×</button>
         <button id="send-btn" class="send-btn" title="Send (Enter)">↑</button>
       </div>
@@ -1250,8 +1259,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   makePanelDraggable(planCard, planHdr);
   makePanelDraggable(progressCard, progressHdr);
 
+  function autoSizePromptInput() {
+    promptInput.style.height = "auto";
+    const nextH = promptInput.value
+      ? Math.min(180, Math.max(36, promptInput.scrollHeight))
+      : 36;
+    promptInput.style.height = nextH + "px";
+    host.style.setProperty("--prompt-extra-h", Math.max(0, nextH - 36) + "px");
+  }
   function syncClearBtn() {
     clearInputBtn.classList.toggle("show", Boolean(promptInput.value && promptInput.value.length > 0));
+    autoSizePromptInput();
   }
   function setHudMode(nextMode) {
     hudMode = nextMode === "discuss" ? "discuss" : "shape";
@@ -1336,6 +1354,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     b.title = p;
     b.addEventListener("click", () => {
       promptInput.value = p;
+      syncClearBtn();
       promptInput.focus();
     });
     chipsEl.appendChild(b);
@@ -1424,11 +1443,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     const dockPosCss =
       theme.dockPosition === "top"
-        ? ".dock { bottom: auto; top: 70px; } .progress-card { bottom: auto; top: 158px; }"
-        : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: 132px; }";
+        ? ".dock { bottom: auto; top: 70px; } .progress-card { bottom: auto; top: calc(158px + var(--prompt-extra-h, 0px)); }"
+        : ".dock { top: auto; bottom: 14px; } .progress-card { top: auto; bottom: calc(132px + var(--prompt-extra-h, 0px)); }";
     const barPosCss =
       theme.barPosition === "bottom-dock"
-        ? ".telemetry-bar { top: auto; bottom: 72px; left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: 142px; left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: 144px; left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: 142px; }" : "")
+        ? ".telemetry-bar { top: auto; bottom: calc(72px + var(--prompt-extra-h, 0px)); left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; } .drawer { top: auto; bottom: calc(142px + var(--prompt-extra-h, 0px)); left: 50%; right: auto; transform: translateX(-50%); } .spxf-card { top: auto; bottom: calc(144px + var(--prompt-extra-h, 0px)); left: 50%; right: auto; transform: translateX(-50%); }" + (theme.dockPosition !== "top" ? " .progress-card { bottom: calc(142px + var(--prompt-extra-h, 0px)); }" : "")
         : theme.barPosition === "top-left"
           ? ".telemetry-bar { top: 16px; left: 16px; right: auto; bottom: auto; } .spxf-card { top: 66px; left: 16px; right: auto; bottom: auto; transform: none; }"
           : theme.barPosition === "bottom-right"

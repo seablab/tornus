@@ -1739,3 +1739,44 @@ test("SPxF Prefix-Bank Hardening: Stage-1 zero-cost local index ranking, STATUS:
   assert.match(sessSrc, /if \(!specRes\.abstained\)/, "Session must filter STATUS: ABSTAIN replies cleanly");
   assert.match(sessSrc, /pinnedSpecialistBriefs/, "Session must pin accepted specialist briefs across follow-up turns");
 });
+
+test("Layer-1 full-genre 2D takeover (suspendOtherModules + hideWebGLCanvas), unarmed talk mode, auto-expanding HUD, and additive palette guard", () => {
+  const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
+  assert.match(coreSrc, /suspendOtherModules/, "core.ts must support suspendOtherModules on full-genre takeovers");
+  assert.match(coreSrc, /hideWebGLCanvas/, "core.ts must support hideWebGLCanvas for pure 2D canvas takeovers");
+  assert.match(coreSrc, /setActiveCamera\(/, "core.ts must expose setActiveCamera for orthographic/custom cameras");
+
+  const humSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/humanoid.ts"), "utf-8");
+  assert.match(humSrc, /\| "talk"/, "humanoid.ts must expose unarmed conversational talk animation mode");
+  assert.match(humSrc, /weaponKind !== "none" && \(mode === "aim"/, "unarmed NPCs must not raise combat aiming poses");
+
+  const hudSrc = fs.readFileSync(path.join(repoRoot, "engine/hudInject.ts"), "utf-8");
+  assert.match(hudSrc, /<textarea id="prompt-input"/, "HUD prompt dock must use an auto-expanding textarea");
+  assert.match(hudSrc, /--prompt-extra-h/, "HUD must offset bottom bars dynamically when prompt expands");
+
+  // Additive grounding must NOT emit sky/wall VISUAL PALETTE DIRECTIVE from portrait photos
+  const additiveBundle = {
+    sceneIntent: "additive" as const,
+    sceneIntentReason: "adding character to existing courtyard",
+    fidelityChecklist: ["Abraham Lincoln"],
+    references: [{ topic: "Abraham Lincoln", focus: "biography", title: "Abraham Lincoln", sourceUrl: "https://en.wikipedia.org/wiki/Abraham_Lincoln", summary: "16th President", keyFacts: [], blueprint: "16th President", cached: true }],
+    assets: [],
+    referenceImages: [],
+    visualPalette: {
+      mood: "neutral" as const,
+      meanLuminance: 0.39,
+      skyTop: "#6d6b69",
+      horizonMid: "#6a6866",
+      structureLower: "#656361",
+      groundBottom: "#4f4d4b",
+      sampledImages: 3,
+    },
+    elapsedMs: 120,
+    estimatedUsd: 0,
+  };
+  const plannerTxt = formatGroundingForExpander(additiveBundle, "world");
+  const execTxt = formatGroundingForExecutor(additiveBundle, "world");
+  assert.doesNotMatch(plannerTxt, /MEASURED REFERENCE VISUAL PALETTE/, "Additive planner grounding must not inject sky/wall palette override");
+  assert.doesNotMatch(execTxt, /LIGHTING DIRECTIVE/, "Additive executor grounding must not inject sky/wall lighting directive");
+  assert.match(execTxt, /ADDITIVE SCENE RULE/, "Additive executor grounding must preserve existing scene");
+});

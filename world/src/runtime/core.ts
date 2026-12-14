@@ -100,6 +100,10 @@ export interface RuntimeDiagnostics {
   errors: Array<{ moduleId: string; message: string; timestamp: number }>;
 }
 
+function optBool(v: boolean | undefined, fallback: boolean): boolean {
+  return v === undefined ? fallback : v;
+}
+
 function disposeObject3D(root: THREE.Object3D) {
   root.traverse((node) => {
     const mesh = node as THREE.Mesh;
@@ -145,7 +149,12 @@ export class TornusCore implements TornusRuntime {
   private disablePointerLockKey = false;
   private activeWalkRadius = 75;
   private customTerrainHeightFn: ((x: number, z: number) => number) | null = null;
-  private readonly starterReplacements = new Map<string, ReplaceStarterSceneOptions>();
+  private readonly starterReplacements = new Map<
+    string,
+    { opts: ReplaceStarterSceneOptions; capturedModuleIds: Set<string> }
+  >();
+  private readonly takeoverSuspendedIds = new Set<string>();
+  private webglCanvasHidden = false;
   private savedStarterPlayer: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
   private starterBodiesRemoved = false;
   private readonly keys = new Set<string>();
@@ -231,8 +240,11 @@ export class TornusCore implements TornusRuntime {
   }
 
   private syncStarterSceneState(): void {
-    const active = Array.from(this.starterReplacements.values());
-    if (active.length === 0) {
+    const entries = Array.from(this.starterReplacements.entries());
+    const desiredSuspended = new Set<string>();
+    let hideWebGLCanvas = false;
+
+    if (entries.length === 0) {
       this.activeWalkRadius = 75;
       this.customTerrainHeightFn = null;
       this.shared.delete("starterSceneReplaced");
@@ -242,22 +254,103 @@ export class TornusCore implements TornusRuntime {
       let hideSky = false;
       let walkRadius = 75;
       let terrainFn: ((x: number, z: number) => number) | null = null;
-      for (const opt of active) {
-        if (opt.hideCourtyard !== false) hideCourtyard = true;
-        if (opt.hideMeadow !== false) hideMeadow = true;
-        if (opt.hideSky === true) hideSky = true;
-        if (typeof opt.walkRadius === "number" && opt.walkRadius > 20) {
-          walkRadius = Math.max(walkRadius, opt.walkRadius);
+      const ownerIds = new Set(entries.map(([ownerId]) => ownerId));
+      const keepIds = new Set<string>();
+      for (const [, { opts }] of entries) {
+        if (Array.isArray(opts.keepModules)) {
+          for (const k of opts.keepModules) keepIds.add(k);
+        }
+      }
+      for (const [, { opts, capturedModuleIds }] of entries) {
+        if (opts.hideCourtyard !== false) hideCourtyard = true;
+        if (optBool(opts.hideMeadow, true)) hideMeadow = true;
+        if (opts.hideSky === true) hideSky = true;
+        if (opts.hideWebGLCanvas === true) hideWebGLCanvas = true;
+        if (opts.suspendOtherModules === true) {
+          for (const mId of capturedModuleIds) {
+            if (!ownerIds.has(mId) && !keepIds.has(mId)) {
+              desiredSuspended.add(mId);
+            }
+          }
+        }
+        if (typeof opts.walkRadius === "number" && opts.walkRadius > 20) {
+          walkRadius = Math.max(walkRadius, opts.walkRadius);
         } else {
           walkRadius = Math.max(walkRadius, 220);
         }
-        if (typeof opt.getTerrainHeight === "function") {
-          terrainFn = opt.getTerrainHeight;
+        if (typeof opts.getTerrainHeight === "function") {
+          terrainFn = opts.getTerrainHeight;
         }
       }
       this.activeWalkRadius = walkRadius;
       this.customTerrainHeightFn = terrainFn;
-      this.shared.set("starterSceneReplaced", { hideCourtyard, hideMeadow, hideSky });
+      this.shared.set("starterSceneReplaced", {
+        hideCourtyard,
+        hideMeadow,
+        hideSky,
+        hideWebGLCanvas,
+        suspendOtherModules: desiredSuspended.size > 0,
+      });
+    }
+
+    // Apply or restore WebGL canvas visibility (allows pure 2D HTML5 Canvas engine takeovers with 1-click Undo!)
+    if (hideWebGLCanvas !== this.webglCanvasHidden) {
+      this.webglCanvasHidden = hideWebGLCanvas;
+      this.canvas.style.visibility = hideWebGLCanvas ? "hidden" : "";
+      this.canvas.style.pointerEvents = hideWebGLCanvas ? "none" : "";
+      if (hideWebGLCanvas && this.isPointerLocked()) {
+        try {
+          document.exitPointerLock?.();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    // Restore any modules no longer suspended by a takeover
+    for (const prevId of Array.from(this.takeoverSuspendedIds)) {
+      if (desiredSuspended.has(prevId)) continue;
+      this.takeoverSuspendedIds.delete(prevId);
+      const rec = this.modules.get(prevId);
+      if (!rec) continue;
+      rec.suspended = false;
+      for (const obj of rec.objects) obj.visible = true;
+      for (const el of rec.overlayEls) {
+        el.style.display = el.dataset.tornusOrigDisplay ?? "";
+        delete el.dataset.tornusOrigDisplay;
+      }
+      for (const el of rec.controlEls) {
+        el.style.display = el.dataset.tornusOrigDisplay ?? "";
+        delete el.dataset.tornusOrigDisplay;
+      }
+    }
+
+    // Suspend & hide pre-existing modules requested by suspendOtherModules: true
+    let newlySuspended = false;
+    for (const targetId of desiredSuspended) {
+      const rec = this.modules.get(targetId);
+      if (!rec) continue;
+      if (!this.takeoverSuspendedIds.has(targetId)) {
+        this.takeoverSuspendedIds.add(targetId);
+        newlySuspended = true;
+      }
+      rec.suspended = true;
+      for (const obj of rec.objects) obj.visible = false;
+      for (const el of rec.overlayEls) {
+        if (el.dataset.tornusOrigDisplay === undefined) {
+          el.dataset.tornusOrigDisplay = el.style.display;
+        }
+        el.style.display = "none";
+      }
+      for (const el of rec.controlEls) {
+        if (el.dataset.tornusOrigDisplay === undefined) {
+          el.dataset.tornusOrigDisplay = el.style.display;
+        }
+        el.style.display = "none";
+      }
+    }
+    if (newlySuspended && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
     }
 
     const flags = (this.shared.get("starterSceneReplaced") as {
@@ -267,7 +360,7 @@ export class TornusCore implements TornusRuntime {
     } | null) ?? { hideCourtyard: false, hideMeadow: false, hideSky: false };
 
     const centerpiece = this.modules.get("courtyardCenterpiece");
-    if (centerpiece) {
+    if (centerpiece && !this.takeoverSuspendedIds.has("courtyardCenterpiece")) {
       centerpiece.suspended = flags.hideCourtyard;
       for (const obj of centerpiece.objects) {
         obj.visible = !flags.hideCourtyard;
@@ -275,7 +368,7 @@ export class TornusCore implements TornusRuntime {
     }
 
     const env = this.modules.get("environment");
-    if (env) {
+    if (env && !this.takeoverSuspendedIds.has("environment")) {
       for (const obj of env.objects) {
         if (obj.name === "meadow_terrain") {
           obj.visible = !flags.hideMeadow;
@@ -289,12 +382,14 @@ export class TornusCore implements TornusRuntime {
           obj.visible = !flags.hideCourtyard;
         }
       }
-      if (flags.hideCourtyard && !this.starterBodiesRemoved) {
+    }
+    if (env) {
+      if ((flags.hideCourtyard || this.takeoverSuspendedIds.has("environment")) && !this.starterBodiesRemoved) {
         for (const pair of env.bodies) {
           this.physics.removeBody(pair.body);
         }
         this.starterBodiesRemoved = true;
-      } else if (!flags.hideCourtyard && this.starterBodiesRemoved) {
+      } else if (!flags.hideCourtyard && !this.takeoverSuspendedIds.has("environment") && this.starterBodiesRemoved) {
         for (const pair of env.bodies) {
           if (!this.physics.bodies.includes(pair.body)) {
             this.physics.addBody(pair.body);
@@ -882,7 +977,10 @@ export class TornusCore implements TornusRuntime {
             pitch: this.pitch,
           };
         }
-        this.starterReplacements.set(id, opts ?? {});
+        const capturedModuleIds = new Set<string>(
+          Array.from(this.modules.keys()).filter((k) => k !== id)
+        );
+        this.starterReplacements.set(id, { opts: opts ?? {}, capturedModuleIds });
         this.syncStarterSceneState();
 
         if (opts?.spawn && Array.isArray(opts.spawn) && opts.spawn.length === 3) {
@@ -1365,7 +1463,9 @@ export class TornusCore implements TornusRuntime {
         }
       }
 
-      this.renderer.render(this.scene, this.activeCamera);
+      if (!this.webglCanvasHidden) {
+        this.renderer.render(this.scene, this.activeCamera);
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }

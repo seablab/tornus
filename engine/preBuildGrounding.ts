@@ -218,6 +218,10 @@ export function formatGroundingForExpander(
     parts.push(
       `SCENE_INTENT: replace_world (${bundle.sceneIntentReason}) — Stage 1 MUST replace the starter courtyard/orb/meadow cleanly via Layer-1 scope.replaceStarterScene() and spawn the player at the exact intended starting vantage point (1-click Undo restores the starter courtyard automatically).`
     );
+  } else if (mode === "world" && bundle.sceneIntent === "additive") {
+    parts.push(
+      `SCENE_INTENT: additive (${bundle.sceneIntentReason}) — Keep the existing courtyard, pillars, hills, centerpiece, and sky intact; do NOT call scope.replaceStarterScene() or repaint the environment.`
+    );
   } else if (bundle.sceneIntent === "replace_feature") {
     parts.push(`SCENE_INTENT: replace_feature (${bundle.sceneIntentReason}) — replace/redesign the target feature cleanly rather than duplicating it.`);
   }
@@ -230,7 +234,7 @@ export function formatGroundingForExpander(
     parts.push(`AUTHORITATIVE PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow this exact zone-by-zone map order, starting spawn point, landmark silhouettes, enemies, and weapons — NEVER override these facts with generic tropes!):\n${refLines.join("\n")}`);
   }
 
-  if (bundle.visualPalette) {
+  if (bundle.visualPalette && bundle.sceneIntent === "replace_world") {
     const vp = bundle.visualPalette;
     parts.push(
       `MEASURED REFERENCE VISUAL PALETTE (sampled from ${vp.sampledImages} real reference screenshot(s)): ` +
@@ -279,7 +283,13 @@ export function formatGroundingForExecutor(
     parts.push(
       `FULL-SCENE REPLACEMENT DIRECTIVE (${bundle.sceneIntentReason}):\n` +
         `- At the start of mount(), call \`scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if setting custom HDRI/sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: <e.g. 240>, getTerrainHeight: (x, z) => <ground elevation> })\`.\n` +
+        `- If the user asked for a pure 2D / non-3D engine conversion (e.g., authentic 2D isometric Fallout 2 / Jagged Alliance 2 / Monkey Island tile+sprite canvas game), ALSO pass \`suspendOtherModules: true, hideWebGLCanvas: true\` to \`scope.replaceStarterScene(...)\` and render onto a full-viewport 2D HTML5 \`<canvas>\` via \`scope.addOverlay(canvas)\` so zero 3D models, duplicate characters, or old HUD bars bleed through (and 1-click Undo restores the entire 3D world cleanly!).\n` +
         `- This cleanly hides the starter stone courtyard, 8 pillars, floating blue orb, and starter meadow, places the player at the exact intended starting vantage point facing the focal architecture, and automatically restores everything on 1-click Undo! NEVER leave the starter courtyard or floating orb visible inside a full-scene replacement.`
+    );
+  } else if (mode === "world" && bundle.sceneIntent === "additive") {
+    parts.push(
+      `ADDITIVE SCENE RULE (${bundle.sceneIntentReason}):\n` +
+        `- Keep the existing courtyard, pillars, meadow hills, centerpiece, and sky completely intact. Do NOT call \`scope.replaceStarterScene()\` or override scene lighting/sky unless the user explicitly asked to change the environment.`
     );
   }
 
@@ -291,7 +301,7 @@ export function formatGroundingForExecutor(
     );
   }
 
-  if (bundle.visualPalette && mode === "world") {
+  if (bundle.visualPalette && mode === "world" && bundle.sceneIntent === "replace_world") {
     const vp = bundle.visualPalette;
     const skyTopLifted = vp.mood === "dark_moody" ? liftHexColor(vp.skyTop, 1.35, 36) : vp.skyTop;
     const horizonLifted = vp.mood === "dark_moody" ? liftHexColor(vp.horizonMid, 1.45, 42) : vp.horizonMid;

@@ -23,6 +23,7 @@ export type HumanoidEquipmentKind =
 
 export type HumanoidAnimationMode =
   | "idle"
+  | "talk"
   | "walk"
   | "run"
   | "aim"
@@ -76,7 +77,7 @@ export interface HumanoidHandle {
   update(dt: number, state?: HumanoidUpdateState): void;
   /** World position of the weapon barrel muzzle (for accurate tracers/projectiles). */
   getMuzzleWorldPosition(target?: THREE.Vector3): THREE.Vector3;
-  /** World position of the character's head center (for headshot raycasts or sightlines). */
+  /** World position of the character's head center (~1.72m above feet; mount floating labels at `headPos.y + 0.55`, NOT `+ 2.3`). */
   getHeadWorldPosition(target?: THREE.Vector3): THREE.Vector3;
   /** World position of the character's upper torso center. */
   getTorsoWorldPosition(target?: THREE.Vector3): THREE.Vector3;
@@ -591,9 +592,10 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
     hips.rotation.x = THREE.MathUtils.lerp(hips.rotation.x, 0, safeDt * 8);
     hips.rotation.z = THREE.MathUtils.lerp(hips.rotation.z, 0, safeDt * 8);
 
-    const isMoving = mode === "walk" || mode === "run" || (state.speed ?? 0) > 0.15;
+    const isMoving = mode === "walk" || mode === "run" || (mode !== "idle" && mode !== "talk" && (state.speed ?? 0) > 0.25);
     const moveSpeed = state.speed ?? (mode === "run" ? 4.4 : mode === "walk" ? 2.1 : 0);
-    const isAiming = mode === "aim" || mode === "fire" || mode === "alert";
+    const isTalking = mode === "talk" || (mode === "alert" && weaponKind === "none");
+    const isAiming = weaponKind !== "none" && (mode === "aim" || mode === "fire" || mode === "alert");
     const isCrouching = mode === "crouch";
 
     crouchBlend = THREE.MathUtils.lerp(crouchBlend, isCrouching ? 1 : 0, safeDt * 9);
@@ -696,10 +698,19 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
       leftArm.elbow.rotation.set(-0.25 - aimBlend * 0.45, 0, 0);
     } else {
       const swing = isMoving ? Math.sin(walkPhase) * 0.45 : 0;
-      rightArm.shoulder.rotation.set(swing, 0, 0.06);
-      rightArm.elbow.rotation.set(-Math.max(0, -swing) * 0.5 - 0.15, 0, 0);
-      leftArm.shoulder.rotation.set(-swing, 0, -0.06);
-      leftArm.elbow.rotation.set(-Math.max(0, swing) * 0.5 - 0.15, 0, 0);
+      if (isTalking && !isMoving) {
+        const gesture = Math.sin(idleTime * 3.4) * 0.18;
+        const gestureAlt = Math.cos(idleTime * 2.7) * 0.14;
+        rightArm.shoulder.rotation.set(-0.32 + gesture, 0.12, 0.12);
+        rightArm.elbow.rotation.set(-0.62 + gesture * 0.5, 0, 0);
+        leftArm.shoulder.rotation.set(-0.22 + gestureAlt, -0.1, -0.1);
+        leftArm.elbow.rotation.set(-0.48 - gestureAlt * 0.4, 0, 0);
+      } else {
+        rightArm.shoulder.rotation.set(swing, 0, 0.06);
+        rightArm.elbow.rotation.set(-Math.max(0, -swing) * 0.5 - 0.15, 0, 0);
+        leftArm.shoulder.rotation.set(-swing, 0, -0.06);
+        leftArm.elbow.rotation.set(-Math.max(0, swing) * 0.5 - 0.15, 0, 0);
+      }
     }
   }
 
