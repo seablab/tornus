@@ -141,6 +141,7 @@ export class IntentExpander {
     mode: "world" | "wrap";
     manifestName?: string | null;
     scope?: SnapRouteDecision["scope"];
+    scopeConfidence?: number;
     existingModules?: string[];
     liveInventory?: string;
     capabilitiesSummary?: string;
@@ -157,10 +158,13 @@ export class IntentExpander {
         ? "Interactive real-time 3D WebGL world (Three.js + JSM Sky/Water/Reflector/MarchingCubes, Cannon-es physics, Tone.js procedural synth/sound effects, Layer-1 CC0 Asset Bridge for real PBR materials / HDRI skies / GLTF models / open images, SubQ Snap real-time NPC decision making, custom HUD overlays & input controls)."
         : "Live interactive software application (direct UI/component/logic editing, live hot-reload, state management, keyboard shortcuts, data visualization, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media).";
 
-    const stageGuidance =
-      params.scope === "single_feature"
-        ? "This looks like a focused single feature: return 1 clean stage (or 2 only if clearly two distinct layers)."
-        : "For ambitious multi-system requests, decompose into 2 or 3 strictly ordered, independently runnable, additive stages so the user sees a working Stage 1 materialize live quickly and then Stages 2-3 stack cleanly on top without monolithic stalls! For simple single-feature asks, return 1 stage.";
+    const isHighConfSingle =
+      params.scope === "single_feature" &&
+      (params.scopeConfidence ?? 0) >= 0.8 &&
+      clean.length <= 150;
+    const stageGuidance = isHighConfSingle
+      ? "This looks like a tightly scoped single feature: return 1 clean stage (or 2 if it combines distinct core logic + UI/interactive layers)."
+      : "Whenever a request combines 2 or more distinct layers (e.g., physics/simulation engine + canvas interaction + controls/visualization, or multi-system overhaul), decompose into 2 or 3 strictly ordered, independently runnable, additive stages so each stage ships cleanly in 40–90s without monolithic reasoning stalls! Only return 1 stage for genuinely small single-layer requests.";
 
     const sys = [
       "You are Tornus's universal Intent-to-Spec & Progressive Staged Planner for runtime-malleable software.",

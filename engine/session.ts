@@ -1108,6 +1108,7 @@ export class TornusSession {
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
+          scopeConfidence: snapRoute?.scopeConfidence,
           existingModules: this.getLiveMalleableModules(),
           liveInventory: this.formatLiveInventorySummary(liveState),
           groundingContext: formatGroundingForExpander(activeGrounding, this.packed.mode),
@@ -1409,7 +1410,7 @@ export class TornusSession {
                   : cleanInstruction.slice(0, 1_200);
               this.messages.push({
                 role: "user",
-                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? groundingBlock : ""}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
+                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
               });
               await new Promise<void>((r) => setTimeout(r, 3_000));
               contentChars = 0;
@@ -1417,7 +1418,7 @@ export class TornusSession {
                 runName: `tornus_mut_${stageTurnId}_direct`,
                 maxTokens: 32_768,
                 reasoningEffort: "low",
-                maxReasoningTokens: 3_200,
+                maxReasoningTokens: 4_800,
                 timeoutMs: 450_000,
                 signal,
                 callbacks: makeCallbacks(),
@@ -1987,6 +1988,7 @@ export class TornusSession {
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
+      scopeConfidence: snapRoute?.scopeConfidence,
       existingModules: liveModules,
       liveInventory,
       groundingContext: formatGroundingForExpander(grounding, this.packed.mode),
