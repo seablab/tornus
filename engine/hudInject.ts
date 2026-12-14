@@ -2217,7 +2217,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               hex +
               ", interior pixel variance=" +
               maxStd.toFixed(2) +
-              "). Inspect your 2D/WebGL draw order, opaque frame/background fills painted AFTER the scene, cleared offscreen buffers blitted onto themselves, or silent shader/render failures, and fix cleanly so the live visuals render visibly inside the viewport.",
+              "). Search your file for which function fills that exact color (" +
+              hex +
+              ") or an opaque panel/frame rectangle AFTER drawImage/scene rendering and move it BEFORE the viewport blit, verify you keep any static background on a separate offscreen canvas from the cleared composite buffer, and check for silent shader/render failures so the live visuals render clearly inside the viewport.",
             { isAutoHeal: true }
           );
           return;
