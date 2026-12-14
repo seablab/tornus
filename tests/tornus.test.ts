@@ -1058,7 +1058,8 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   // Verify 450s socket idle timeout, recalibrated reasoning breaker, & HUD stage strip wiring
   const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessionSrc, /timeoutMs:\s*450_000/, "Live mutations must allow 450s socket idle tolerance");
-  assert.match(sessionSrc, /5_500/, "Single-feature/multi-system reasoning breaker must allow healthy 11K-15K Turn-1 builds");
+  assert.match(sessionSrc, /8_500/, "Multi-stage reasoning breaker must allow healthy 13K-17K Stage-1 wrap builds");
+  assert.match(sessionSrc, /9_000/, "Complex single-stage reasoning breaker must allow healthy Turn-1 builds");
   assert.match(sessionSrc, /type:\s*"stage_done"/, "Session must emit stage_done after each progressive stage");
   const hudJs = buildHudScript("world");
   assert.match(hudJs, /stage-strip/, "HUD must render progressive stage chips");

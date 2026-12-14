@@ -1338,16 +1338,17 @@ export class TornusSession {
           });
 
           let contentChars = 0;
-          // Keep full 32,768 max_tokens so healthy 14K-think + 5K-code builds never clip mid-file;
-          // Empirically SubQ emits ~3-4 reasoning tokens per redacted SSE heartbeat step, and healthy Turn-1 complex
-          // builds legitimately use 10.5K-14K reasoning tokens (~3,500-4,600 steps, 165-270s). Setting 4,800-5,500 steps
-          // (~18K-22K tokens) lets healthy Turn-1 builds finish while still catching true 32K infinite spirals well before 10m.
+          // Keep full 32,768 max_tokens so healthy 13K-17K-think + 6K-code builds never clip mid-file;
+          // Empirically SubQ emits ~2.2-2.8 reasoning tokens per redacted SSE heartbeat step, and healthy Turn-1
+          // Excalidraw/complex builds legitimately use 13,273-16,283 reasoning tokens (~5,200-7,000 steps, 180-290s).
+          // Setting 8,500-9,000 steps (~21K-24K tokens) lets healthy Stage-1 builds finish on the 1st try while still
+          // catching true 32K infinite reasoning loops cleanly before max_tokens exhaustion.
           const stageMaxTokens = 32_768;
           const stageReasoningCap = isMultiStage
-            ? 4_800
+            ? 8_500
             : snapRoute?.scope === "quick_tweak"
-              ? 2_400
-              : 5_500;
+              ? 3_500
+              : 9_000;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
               const label =
@@ -1418,7 +1419,7 @@ export class TornusSession {
                 runName: `tornus_mut_${stageTurnId}_direct`,
                 maxTokens: 32_768,
                 reasoningEffort: "low",
-                maxReasoningTokens: 4_800,
+                maxReasoningTokens: 7_500,
                 timeoutMs: 450_000,
                 signal,
                 callbacks: makeCallbacks(),
