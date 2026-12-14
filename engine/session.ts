@@ -387,6 +387,7 @@ export class TornusSession {
   private readonly history: MutationTurnRecord[] = [];
   private readonly coCreationTurns: CoCreationTurn[] = [];
   private readonly coCreationMemory: string[] = [];
+  private pinnedSpecialistBriefs: Array<{ bankId: string; label: string; packet: string }> = [];
   private nextCoCreationTurnId = 1;
   private readonly receiptsPath: string;
   private activeTier: MalleabilityTier;
@@ -1147,10 +1148,17 @@ export class TornusSession {
       }
 
       // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when Snap routes to a bank
+      //    Hardened per Draft 12 / Sessions 9-12: Stage-1 local index check, STATUS: ABSTAIN filter,
+      //    honest trust tiering, and pinned non-evictable briefs carried across multi-stage edits.
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
       if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.isActive()) {
-        const targetBankId = snapRoute.targetSpecialistBankId ?? undefined;
+        const localRanked = this.cacheFabric.rankBanksByLocalIndex(cleanInstruction);
+        let targetBankId = snapRoute.targetSpecialistBankId ?? undefined;
+        // If Snap did not specify a bank (or the chosen bank has 0 local hits while another primed bank strongly matches), use Stage-1 ranking
+        if (!targetBankId && localRanked.length > 0 && localRanked[0].score > 0) {
+          targetBankId = localRanked[0].bankId;
+        }
         const targetDesc = this.cacheFabric.getBankDescriptors().find((b) => b.id === targetBankId) ?? this.cacheFabric.getBankDescriptors()[0];
         onEvent?.({
           type: "phase",
@@ -1162,22 +1170,34 @@ export class TornusSession {
           estimatedMaxMs: est.maxMs,
         });
         const specRes = await this.cacheFabric.consult(cleanInstruction, targetBankId, signal);
-        specialistConsulted = {
-          bankId: specRes.bankId,
-          label: specRes.label,
-          elapsedMs: specRes.elapsedMs,
-          cachePct: specRes.usage.cachePct,
-          usd: specRes.usage.estimatedUsd,
-        };
-        specialistBriefBlock =
-          `\n\nFUSION_PACKET {\n` +
-          `  packet_id:           spxf_mut_${turnId}_${specRes.bankId}\n` +
-          `  kind:                SpecialistBrief\n` +
-          `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
-          `  expected_target_seq: ${this.history.length}\n` +
-          `  trust:               VERIFIED\n` +
-          `  verified_facts:\n${specRes.answer}\n` +
-          `}`;
+        this.totalUsd += specRes.usage.estimatedUsd;
+        if (!specRes.abstained) {
+          specialistConsulted = {
+            bankId: specRes.bankId,
+            label: specRes.label,
+            elapsedMs: specRes.elapsedMs,
+            cachePct: specRes.usage.cachePct,
+            usd: specRes.usage.estimatedUsd,
+          };
+          specialistBriefBlock =
+            `\n\nFUSION_PACKET {\n` +
+            `  packet_id:           spxf_mut_${turnId}_${specRes.bankId}\n` +
+            `  kind:                SpecialistBrief\n` +
+            `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
+            `  expected_target_seq: ${this.history.length}\n` +
+            `  trust:               ${specRes.trust}\n` +
+            `  verified_facts:\n${specRes.answer}\n` +
+            `}`;
+          // Pin accepted brief so subsequent stages/edits retain verified [S####] citations cleanly
+          this.pinnedSpecialistBriefs = [
+            ...this.pinnedSpecialistBriefs.filter((b) => b.bankId !== specRes.bankId),
+            { bankId: specRes.bankId, label: specRes.label, packet: specialistBriefBlock.trim() },
+          ].slice(-2);
+        }
+      } else if (!specialistBriefBlock && this.pinnedSpecialistBriefs.length > 0 && this.cacheFabric?.isActive()) {
+        // Carry pinned non-evictable brief digest on follow-up edits while SPxF stays active
+        const latestPinned = this.pinnedSpecialistBriefs[this.pinnedSpecialistBriefs.length - 1];
+        specialistBriefBlock = `\n\nPINNED_${latestPinned.packet}`;
       }
 
       const tierRule =

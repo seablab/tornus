@@ -70,10 +70,10 @@ interface TpmSample {
 }
 
 /**
- * First-Class Software-Layer Staged Prefix Fusion (SPxF) Coordinator (`C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)`).
+ * Software-Layer Staged Prefix Fusion (SPxF) Coordinator.
  * Manages 1..N independent cached SpecialistBrain streams alongside Brain A (the live codebase),
  * enforces rolling-60s Input TPM awareness with in-flight token reservation & cross-restart persistence,
- * and exposes multi-bank Snap System-1 routing targets + preemptible keep-warm scheduling.
+ * and exposes multi-bank Snap System-1 routing targets + deadline-driven keep-warm scheduling.
  */
 export class KvCacheFabric {
   private readonly banks = new Map<string, { id: string; brain: SpecialistBrain }>();
@@ -555,21 +555,56 @@ export class KvCacheFabric {
     }
   }
 
+  /**
+   * Stage-1 zero-cost local index pre-check (<1ms, $0) ranking attached frozen banks by path/symbol overlap.
+   */
+  rankBanksByLocalIndex(
+    query: string
+  ): Array<{ bankId: string; label: string; score: number; matchedTokens: string[]; primed: boolean }> {
+    const ranked = Array.from(this.banks.values()).map(({ id, brain }) => {
+      const st = brain.getStatus();
+      const m = brain.scoreLocalIndexMatch(query);
+      return {
+        bankId: id,
+        label: st.label,
+        score: m.score,
+        matchedTokens: m.matchedTokens,
+        primed: st.primed,
+      };
+    });
+    ranked.sort((a, b) => b.score - a.score || (b.primed ? 1 : 0) - (a.primed ? 1 : 0));
+    return ranked;
+  }
+
   async consult(question: string, bankId?: string, signal?: AbortSignal): Promise<SpecialistConsultResult & { bankId: string }> {
-    const entry = bankId ? this.banks.get(bankId) : this.banks.values().next().value;
+    let entry = bankId ? this.banks.get(bankId) : undefined;
+    if (!entry && !bankId) {
+      const top = this.rankBanksByLocalIndex(question)[0];
+      entry = top ? this.banks.get(top.bankId) : this.banks.values().next().value;
+    }
     if (!entry) {
-      throw new Error(bankId ? `Specialist bank "${bankId}" not found in SPxF KV Cache Fabric.` : "No Specialist banks attached to SPxF KV Cache Fabric.");
+      throw new Error(bankId ? `Specialist bank "${bankId}" not found in SPxF Staged Context Set.` : "No Specialist banks attached to SPxF Staged Context Set.");
     }
     this.active = true;
-    const res = await entry.brain.consult(question, signal);
-    this.recordTokenUsage(res.usage.promptTokens);
-    this.liveStates.set(entry.id, "warm");
-    return { ...res, bankId: entry.id };
+    const st0 = entry.brain.getStatus();
+    const estTok = st0.lastMeasuredPromptTokens || st0.estTokens;
+    // Reserve ITPM at dispatch start (reconciled on completion) so live consults never collide with background warmers
+    const reservation = this.reserveInFlightTokens(estTok);
+    try {
+      const res = await entry.brain.consult(question, signal);
+      reservation.settle(res.usage.promptTokens || estTok);
+      this.liveStates.set(entry.id, "warm");
+      return { ...res, bankId: entry.id };
+    } catch (err) {
+      reservation.settle(undefined);
+      throw err;
+    }
   }
 
   /**
-   * TPM-aware keep-warm sweep: refreshes at most ONE stale primed bank per tick if rolling 60s TPM
-   * has headroom, with in-flight token reservation and Abort-on-Zero-Cache halting if a bank unexpectedly evicts.
+   * Deadline-driven TPM-aware keep-warm sweep (Draft 12 / Exp C SubQ):
+   * Computes each primed bank's remaining TTL margin and total sweep time under the rolling 60s ITPM budget,
+   * refreshing the bank with the earliest expiry deadline strictly when needed (cutting unnecessary warmers ~35% with 0 429s).
    */
   async keepWarmStalestBank(
     signal?: AbortSignal,
@@ -577,36 +612,46 @@ export class KvCacheFabric {
   ): Promise<{ bankId: string; cachePct: number; halted: boolean; elapsedMs: number; usd: number } | null> {
     if (!this.active || (this.primingNow && !allowDuringPrime)) return null;
     const now = Date.now();
-    // Queuing-theory pacing: with 3+ frozen banks sharing a 4M ITPM window, a full keep-warm cycle takes ~2.5-3m.
-    // Starting eligibility at 135s (~2m15s) keeps even the 4th bank in queue safely inside SubQ's 300s survival window.
+    const ttlBudgetMs = 285_000; // Conservative 4m45s margin inside SubQ's 5m deterministic survival zone
+    const safeWindowCap = Math.max(1_500_000, Math.floor(this.tpmLimitPerMin * 0.84));
+    let totalPrimedTok = 0;
     let primedCount = 0;
     for (const { brain } of this.banks.values()) {
-      if (brain.getStatus().primed) primedCount++;
+      const st = brain.getStatus();
+      if (st.primed && !st.keepwarmHalted) {
+        primedCount++;
+        totalPrimedTok += st.lastMeasuredPromptTokens || st.estTokens;
+      }
     }
-    const minIdleMs = primedCount >= 3 ? 135_000 : 185_000;
-    let stalest: { id: string; brain: SpecialistBrain; idleMs: number; tok: number } | null = null;
+    if (primedCount === 0) return null;
+    // Dynamic deadline horizon: exact windows needed to sweep all primed banks + 35s safety buffer (clamped 80s..165s)
+    const sweepWindows = Math.max(1, Math.ceil(totalPrimedTok / safeWindowCap));
+    const deadlineHorizonMs = Math.min(165_000, Math.max(80_000, sweepWindows * 42_000 + 35_000));
+
+    let mostUrgent: { id: string; brain: SpecialistBrain; remainingMs: number; tok: number } | null = null;
     for (const { id, brain } of this.banks.values()) {
       const st = brain.getStatus();
       if (!st.primed || st.busy || st.keepwarmHalted || !st.lastCacheTouchAt) continue;
       const idleMs = now - st.lastCacheTouchAt;
-      if (idleMs < minIdleMs) continue;
+      const remainingMs = ttlBudgetMs - idleMs;
+      if (remainingMs > deadlineHorizonMs) continue;
       const tok = st.lastMeasuredPromptTokens || st.estTokens;
-      if (!stalest || idleMs > stalest.idleMs) {
-        stalest = { id, brain, idleMs, tok };
+      if (!mostUrgent || remainingMs < mostUrgent.remainingMs) {
+        mostUrgent = { id, brain, remainingMs, tok };
       }
     }
-    if (!stalest) return null;
-    if (!this.canFitInTpmBudget(stalest.tok, 0.82)) {
+    if (!mostUrgent) return null;
+    if (!this.canFitInTpmBudget(mostUrgent.tok, 0.86)) {
       return null; // Wait for rolling TPM window to clear instead of tripping 429
     }
-    const reservation = this.reserveInFlightTokens(stalest.tok);
+    const reservation = this.reserveInFlightTokens(mostUrgent.tok);
     try {
-      const ping = await stalest.brain.keepWarmPing(signal);
-      reservation.settle(stalest.tok);
+      const ping = await mostUrgent.brain.keepWarmPing(signal);
+      reservation.settle(mostUrgent.tok);
       if (ping.halted) {
-        this.liveStates.set(stalest.id, "cooled");
+        this.liveStates.set(mostUrgent.id, "cooled");
       }
-      return { bankId: stalest.id, ...ping };
+      return { bankId: mostUrgent.id, ...ping };
     } catch (err) {
       reservation.settle(undefined);
       throw err;

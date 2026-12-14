@@ -756,7 +756,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         position: fixed;
         top: 66px;
         right: 16px;
-        width: min(720px, calc(100vw - 28px));
+        width: min(868px, calc(100vw - 28px));
         background: rgba(11, 15, 23, 0.94);
         backdrop-filter: blur(20px);
         border: 1px solid rgba(56, 189, 248, 0.42);
@@ -776,7 +776,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         justify-content: center;
       }
       .spxf-bank {
-        width: 122px;
+        width: 112px;
         background: rgba(255, 255, 255, 0.04);
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 12px;
@@ -1664,11 +1664,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       (fab.rolling60sInputTokens / 1e6).toFixed(2) +
       "M / " +
       (fab.tpmLimitTokensPerMin / 1e6).toFixed(1) +
-      "M · Capacity Law (α=" +
-      fab.cachedTokenTpmWeightAlpha +
-      "): ~" +
-      (fab.sustainablePoolTokensAlpha1 / 1e6).toFixed(1) +
-      "M sustainable · 5m keep-warm";
+      "M · Disjoint Prefix Residency · 5m keep-warm";
   }
 
   async function startSpxfPrime(forceRewarm) {

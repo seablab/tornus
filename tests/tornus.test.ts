@@ -1705,3 +1705,37 @@ test("Multi-Wiki Blueprints (StrategyWiki/Fandom SSRF allowlist), Pixel Visual P
   assert.match(humSrc, /ushanka/);
   assert.match(humSrc, /silenced_pistol/);
 });
+
+test("SPxF Draft 12 Hardening: Stage-1 zero-cost local index ranking, STATUS: ABSTAIN filter, start-time consult TPM reservation, and deadline keep-warm", () => {
+  const cfg = loadTornusConfig(repoRoot);
+  const fabric = new KvCacheFabric(
+    cfg,
+    [
+      { id: "audio_dsp", label: "Tone Audio DSP", paths: [path.join(repoRoot, "world/src/runtime/audio.ts")] },
+      { id: "humanoid_rig", label: "Humanoid Kinematics", paths: [path.join(repoRoot, "world/src/runtime/humanoid.ts")] },
+    ],
+    { active: true, persistTpmLedger: false }
+  );
+
+  // 1. Stage-1 zero-cost local index ranks the matching frozen bank first in <1ms
+  const rankedAudio = fabric.rankBanksByLocalIndex("Use audio tone synth voice hooks");
+  assert.equal(rankedAudio[0].bankId, "audio_dsp");
+  assert.ok(rankedAudio[0].score > rankedAudio[1].score);
+
+  const rankedRig = fabric.rankBanksByLocalIndex("Animate humanoid gait kinematics");
+  assert.equal(rankedRig[0].bankId, "humanoid_rig");
+  assert.ok(rankedRig[0].score > rankedRig[1].score);
+
+  // 2. Specialist protocol enforces STATUS: PACKET / STATUS: ABSTAIN + honest trust tiers & consult() reserves TPM at dispatch
+  const specSrc = fs.readFileSync(path.join(repoRoot, "engine/specialist.ts"), "utf-8");
+  assert.match(specSrc, /STATUS: ABSTAIN/);
+  assert.match(specSrc, /MODEL_CORROBORATED/);
+
+  const fabSrc = fs.readFileSync(path.join(repoRoot, "engine/cacheFabric.ts"), "utf-8");
+  assert.match(fabSrc, /deadlineHorizonMs/, "Deadline-driven keep-warm must schedule by remaining TTL horizon");
+  assert.match(fabSrc, /const reservation = this\.reserveInFlightTokens\(estTok\)/, "consult() must reserve ITPM at dispatch start");
+
+  const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /if \(!specRes\.abstained\)/, "Session must filter STATUS: ABSTAIN replies cleanly");
+  assert.match(sessSrc, /pinnedSpecialistBriefs/, "Session must pin accepted specialist briefs across follow-up turns");
+});

@@ -29,6 +29,8 @@ export interface SpecialistStatus {
 export interface SpecialistConsultResult {
   question: string;
   answer: string;
+  abstained: boolean;
+  trust: "MODEL_CORROBORATED" | "PARTIAL" | "UNVERIFIED";
   usage: SavantUsage;
   elapsedMs: number;
   ttftMs: number | null;
@@ -105,6 +107,8 @@ export class SpecialistBrain {
   private readonly totalFiles: number;
   private readonly totalBytes: number;
   private readonly estTokens: number;
+  private readonly indexedTokens: Set<string>;
+  private readonly indexedPathsLower: string[];
 
   private primed = false;
   private busy = false;
@@ -171,6 +175,16 @@ export class SpecialistBrain {
     this.totalBytes = Buffer.byteLength(packedText, "utf-8");
     this.estTokens = estimateCodeTokens(this.totalBytes);
     this.prefixHash = crypto.createHash("sha256").update(packedText).digest("hex").slice(0, 16);
+    this.indexedPathsLower = files.map((f) => f.relPath.toLowerCase());
+    this.indexedTokens = new Set<string>();
+    for (const p of this.indexedPathsLower) {
+      for (const tok of p.split(/[^a-z0-9]+/)) {
+        if (tok.length >= 3) this.indexedTokens.add(tok);
+      }
+    }
+    for (const tok of this.label.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (tok.length >= 3) this.indexedTokens.add(tok);
+    }
 
     // Byte-0 bank-unique framing ensures Disjoint Prefix Residency without radix-tree collision across banks.
     this.messages = [
@@ -192,6 +206,42 @@ export class SpecialistBrain {
         content: `SPxF frozen prefix bank "${this.label}" (${this.totalFiles} files, id=${this.bankId}) indexed in working memory. Ready for cited SpecialistBrief queries.`,
       },
     ];
+  }
+
+  /**
+   * Stage-1 zero-cost local index pre-check (<1ms, $0) scoring how strongly this frozen bank's
+   * mounted paths and capability card match tokens in the user's query before spending a warm-bank consult.
+   */
+  scoreLocalIndexMatch(query: string): { score: number; matchedTokens: string[] } {
+    const stop = new Set([
+      "the", "and", "for", "with", "that", "this", "from", "into", "onto", "your", "make", "add",
+      "build", "create", "show", "using", "live", "canvas", "panel", "button", "mode", "tool",
+    ]);
+    const qTokens = Array.from(
+      new Set(
+        query
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !stop.has(t))
+      )
+    );
+    let score = 0;
+    const matchedTokens: string[] = [];
+    for (const qt of qTokens) {
+      if (this.indexedTokens.has(qt)) {
+        score += 3;
+        matchedTokens.push(qt);
+        continue;
+      }
+      for (const p of this.indexedPathsLower) {
+        if (p.includes(qt)) {
+          score += 2;
+          matchedTokens.push(qt);
+          break;
+        }
+      }
+    }
+    return { score, matchedTokens };
   }
 
   getStatus(): SpecialistStatus {
@@ -277,7 +327,14 @@ export class SpecialistBrain {
         ...this.messages,
         {
           role: "user",
-          content: `SPxF SPECIALIST BRIEF QUERY #${this.totalQueries + 1}:\n${cleanQ}\n\nRespond concisely with exact facts, API signatures, and [S####] citations.`,
+          content: [
+            `SPxF SPECIALIST BRIEF QUERY #${this.totalQueries + 1}:`,
+            cleanQ,
+            "",
+            "Plain-text Fusion Packet protocol:",
+            "- If this bank holds matching symbols, API signatures, specs, or even a partial relevant lead, start line 1 with `STATUS: PACKET` (or `STATUS: PARTIAL`), then emit concise verified facts, exact signatures, and verbatim `[S####]` citations.",
+            "- ONLY if zero files in this bank relate to the query, reply with a single line: `STATUS: ABSTAIN`.",
+          ].join("\n"),
         },
       ];
       const res = await this.client.chatStream(queryMsgs, {
@@ -286,7 +343,17 @@ export class SpecialistBrain {
         timeoutMs: 180_000,
         signal,
       });
-      const answer = res.content.trim() || "(no specialist answer returned)";
+      const rawAnswer = res.content.trim() || "STATUS: ABSTAIN";
+      const abstained = /^STATUS:\s*ABSTAIN\b/im.test(rawAnswer);
+      const isPartial = /^STATUS:\s*PARTIAL\b/im.test(rawAnswer) || /\bTRUST:\s*PARTIAL\b/i.test(rawAnswer);
+      const answer = rawAnswer
+        .replace(/^STATUS:\s*(?:PACKET|PARTIAL|ABSTAIN)\s*\n?/i, "")
+        .trim();
+      const trust: SpecialistConsultResult["trust"] = abstained
+        ? "UNVERIFIED"
+        : isPartial
+          ? "PARTIAL"
+          : "MODEL_CORROBORATED";
       this.primed = true;
       this.keepwarmHalted = false;
       this.totalQueries++;
@@ -296,7 +363,9 @@ export class SpecialistBrain {
       this.totalUsd += res.usage.estimatedUsd;
       return {
         question: cleanQ,
-        answer,
+        answer: answer || rawAnswer,
+        abstained,
+        trust,
         usage: res.usage,
         elapsedMs: res.elapsedMs,
         ttftMs: res.ttftMs,
