@@ -1798,6 +1798,7 @@ test("Live Scene Inventory & Single-Viewport Visual Render Contract flow into Pr
   assert.match(viteSrc, /session\.planStages\(String\(body\.instruction \?\? ""\), ac\.signal, body\.liveState\)/, "vitePlugin must forward liveState to planStages");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /EXPLICIT USER TRIGGERS & NON-DESTRUCTIVE UX/, "IntentExpander must plan explicit buttons/toggles instead of invisible gesture hijacks");
   assert.match(expSrc, /LIVE STATE & CONTINUITY/, "IntentExpander must preserve live features/entities across app/scene conversions");
   assert.match(expSrc, /SHARED VIEWPORT \/ VISUAL RENDER CONTRACT/, "IntentExpander must require multi-stage elements to render onto active surface");
   assert.match(expSrc, /LIVE_SCENE_INVENTORY/, "IntentExpander must pass LIVE_SCENE_INVENTORY");

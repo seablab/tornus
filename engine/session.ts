@@ -1351,6 +1351,9 @@ export class TornusSession {
               : 9_000;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
+              if (phase === "reasoning" || phase === "streaming") {
+                this.lastCacheTouchAt = Date.now();
+              }
               const label =
                 phase === "reasoning"
                   ? `${stageTag}Savant reasoning over full engine & live app...`
