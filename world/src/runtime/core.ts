@@ -1140,6 +1140,20 @@ export class TornusCore implements TornusRuntime {
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || eOrTarget.isContentEditable;
   }
 
+  private isEventInsideTornusHud(e: Event): boolean {
+    if (typeof e.composedPath === "function") {
+      for (const node of e.composedPath()) {
+        if (
+          node instanceof HTMLElement &&
+          (node.id === "tornus-hud-host" || node.id === "world-controls-tray")
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private bindInputs(): void {
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
@@ -1225,6 +1239,55 @@ export class TornusCore implements TornusRuntime {
     }, { passive: false });
 
     this.canvas.addEventListener("contextmenu", (e) => {
+      let handled = false;
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.contextMenuHandlers) {
+          handled = true;
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+      if (handled) e.preventDefault();
+    });
+
+    // When a pure 2D overlay canvas hides the WebGL canvas (hideWebGLCanvas: true), forward pointerdown,
+    // wheel, and contextmenu events on the 2D canvas to scope.onPointerDown/onWheel/onContextMenu cleanly
+    // while ignoring clicks inside Tornus's Shadow-DOM HUD or controls tray!
+    window.addEventListener("pointerdown", (e) => {
+      if (!this.webglCanvasHidden || this.isEventInsideTornusHud(e) || this.isTypingInUi(e)) return;
+      void this.audio.unlock();
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.pointerDownHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    });
+
+    window.addEventListener("wheel", (e) => {
+      if (!this.webglCanvasHidden || this.isEventInsideTornusHud(e)) return;
+      for (const rec of this.modules.values()) {
+        if (rec.suspended) continue;
+        for (const fn of rec.wheelHandlers) {
+          try {
+            fn(e);
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    }, { passive: false });
+
+    window.addEventListener("contextmenu", (e) => {
+      if (!this.webglCanvasHidden || this.isEventInsideTornusHud(e)) return;
       let handled = false;
       for (const rec of this.modules.values()) {
         if (rec.suspended) continue;

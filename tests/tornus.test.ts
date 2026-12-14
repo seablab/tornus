@@ -1751,6 +1751,7 @@ test("Layer-1 full-genre 2D takeover (suspendOtherModules + hideWebGLCanvas), un
   const coreSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/core.ts"), "utf-8");
   assert.match(coreSrc, /suspendOtherModules/, "core.ts must support suspendOtherModules on full-genre takeovers");
   assert.match(coreSrc, /hideWebGLCanvas/, "core.ts must support hideWebGLCanvas for pure 2D canvas takeovers");
+  assert.match(coreSrc, /isEventInsideTornusHud/, "core.ts must forward 2D takeover pointer events while ignoring Tornus HUD");
   assert.match(coreSrc, /setActiveCamera\(/, "core.ts must expose setActiveCamera for orthographic/custom cameras");
 
   const humSrc = fs.readFileSync(path.join(repoRoot, "world/src/runtime/humanoid.ts"), "utf-8");
