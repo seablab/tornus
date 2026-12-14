@@ -604,7 +604,7 @@ test("Layer-1 audio lifecycle hooks, preemptible Keep-Warm, and large-file surgi
   assert.match(sessionSrc, /onStart, onEnd/, "World prompt must expose Layer-1 audio.speak lifecycle hooks");
 });
 
-test("KvCacheFabric manages multi-bank Context Pool, rolling 60s TPM budget, and scaling-law telemetry", () => {
+test("KvCacheFabric manages multi-bank Context Pool and rolling 60s TPM budget telemetry", () => {
   const specs = KvCacheFabric.parseSpecs(
     ["python-tui=examples/python-tui", "demo-kanban=examples/demo-app"],
     repoRoot
@@ -619,8 +619,8 @@ test("KvCacheFabric manages multi-bank Context Pool, rolling 60s TPM budget, and
   assert.equal(st0.totalBrains, 3, "Brain A + 2 Specialist banks = 3 brains");
   assert.equal(st0.specialistBanksCount, 2);
   assert.ok(st0.combinedContextPoolTokens > 1_694_000);
-  assert.ok(st0.sustainablePoolTokensAlpha1 > 10_000_000 && st0.sustainablePoolTokensAlpha1 < 15_000_000);
-  assert.equal(st0.sustainablePoolTokensAlpha01, st0.sustainablePoolTokensAlpha1 * 10);
+  assert.equal(st0.tpmLimitTokensPerMin, 4_500_000);
+  assert.ok(st0.keepWarmIntervalMin >= 4 && st0.keepWarmIntervalMin <= 5);
 
   // Rolling TPM guard check (failing control when exceeding 85% budget)
   fabric.recordTokenUsage(3_500_000);
@@ -1706,7 +1706,7 @@ test("Multi-Wiki Blueprints (StrategyWiki/Fandom SSRF allowlist), Pixel Visual P
   assert.match(humSrc, /silenced_pistol/);
 });
 
-test("SPxF Draft 12 Hardening: Stage-1 zero-cost local index ranking, STATUS: ABSTAIN filter, start-time consult TPM reservation, and deadline keep-warm", () => {
+test("SPxF Prefix-Bank Hardening: Stage-1 zero-cost local index ranking, STATUS: ABSTAIN filter, start-time consult TPM reservation, and deadline keep-warm", () => {
   const cfg = loadTornusConfig(repoRoot);
   const fabric = new KvCacheFabric(
     cfg,

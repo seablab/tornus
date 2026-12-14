@@ -1147,9 +1147,8 @@ export class TornusSession {
         }
       }
 
-      // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when Snap routes to a bank
-      //    Hardened per Draft 12 / Sessions 9-12: Stage-1 local index check, STATUS: ABSTAIN filter,
-      //    honest trust tiering, and pinned non-evictable briefs carried across multi-stage edits.
+      // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when Snap routes to a bank:
+      //    Stage-1 local index check, STATUS: ABSTAIN filter, honest trust tiering, and pinned briefs.
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
       if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.isActive()) {

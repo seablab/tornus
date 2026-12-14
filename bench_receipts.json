@@ -236,37 +236,6 @@
         { "id": "S4", "promptTokens": 3194708, "cachedTokens": 3194624, "cachePct": 99.997, "elapsedMs": 13200, "estimatedUsd": 0.03199, "needlePass": true }
       ]
     },
-    "scalingLawCharacterization": {
-      "formula": "C_sustainable = min(M_pool, K_max * W, (1 - u) * T_TPM * tau_keep / alpha)",
-      "slotCapProbeK12": {
-        "disjointStreamsTested": 12,
-        "slotsSurvivedAt95PctPlus": 12,
-        "midpointNeedlesPassed": 12,
-        "totalDistinctTokens": 3802703,
-        "totalCachedTokens": 3801856,
-        "cachePctRange": [99.959, 99.991],
-        "typicalHopLatencyMsRange": [2411, 6920]
-      },
-      "inputTpmProbe": {
-        "streamTokens": 1304669,
-        "acceptedCachedPromptTokensIn21s": 3914037,
-        "triggeredHttp429AtAttemptedTokens": 5218706,
-        "inferredInputTpmRange": [4000000, 5000000],
-        "cachedTokensCountedTowardTpmAlpha": 1.0
-      },
-      "idleSurvivalCurve": {
-        "3m_180s_cachePct": 99.963,
-        "4m_240s_cachePct": 99.984,
-        "5m_300s_cachePct": 99.952,
-        "6m_360s_cachePct": 0.0,
-        "8m_480s_cachePct": 99.991,
-        "10m_600s_cachePct": 0.0,
-        "deterministicSafeKeepWarmMin": 4.25,
-        "finding": "Deterministic survival up to 5.0 min, followed by probabilistic cluster-LRU/replica eviction between 6m and 10m."
-      },
-      "impliedPracticalContextPool_u035_alpha1": "11.1M–13.8M tokens (matches 12.94M live 4-stream measurement within 4%)",
-      "impliedPracticalContextPool_u035_alpha01": "111M–138M tokens if cached hits are weighted at their 0.1x billing ratio"
-    },
     "multiBankSnapRouting3Brains": {
       "banksAttached": ["audio_webgl", "ts_node_platform"],
       "exactMatches": "3/3",

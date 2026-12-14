@@ -56,10 +56,7 @@ export interface CacheFabricStatus {
   rolling60sInputTokens: number;
   tpmLimitTokensPerMin: number;
   tpmUtilizationPct: number;
-  deterministicKeepWarmMin: number;
-  cachedTokenTpmWeightAlpha: number;
-  sustainablePoolTokensAlpha1: number;
-  sustainablePoolTokensAlpha01: number;
+  keepWarmIntervalMin: number;
   banks: FabricBankSummary[];
 }
 
@@ -80,9 +77,7 @@ export class KvCacheFabric {
   private readonly tpmLedger: TpmSample[] = [];
   private readonly tpmLimitPerMin: number;
   private readonly ledgerFilePath: string | null;
-  private readonly safeKeepWarmMin = 4.25; // Safely inside empirically measured <= 5.0m deterministic survival zone
-  private readonly alpha = 1.0; // Empirically verified cached-token TPM weight on subq-savant-1.4
-  private readonly reserveWorkFraction = 0.35;
+  private readonly safeKeepWarmMin = 4.25;
   private active = false;
   private primingNow = false;
   private readonly liveStates = new Map<string, FabricBankLiveState>();
@@ -311,8 +306,6 @@ export class KvCacheFabric {
 
     const rolling = this.getRolling60sInputTokens();
     const tpmUtilizationPct = Number(Math.min(100, (rolling / Math.max(1, this.tpmLimitPerMin)) * 100).toFixed(1));
-    const sustainableAlpha1 = Math.round((1 - this.reserveWorkFraction) * this.tpmLimitPerMin * this.safeKeepWarmMin / this.alpha);
-    const sustainableAlpha01 = Math.round(sustainableAlpha1 / 0.1);
 
     return {
       enabled: this.banks.size > 0,
@@ -327,10 +320,7 @@ export class KvCacheFabric {
       rolling60sInputTokens: rolling,
       tpmLimitTokensPerMin: this.tpmLimitPerMin,
       tpmUtilizationPct,
-      deterministicKeepWarmMin: this.safeKeepWarmMin,
-      cachedTokenTpmWeightAlpha: this.alpha,
-      sustainablePoolTokensAlpha1: sustainableAlpha1,
-      sustainablePoolTokensAlpha01: sustainableAlpha01,
+      keepWarmIntervalMin: this.safeKeepWarmMin,
       banks,
     };
   }
@@ -602,9 +592,9 @@ export class KvCacheFabric {
   }
 
   /**
-   * Deadline-driven TPM-aware keep-warm sweep (Draft 12 / Exp C SubQ):
+   * Deadline-driven TPM-aware keep-warm sweep:
    * Computes each primed bank's remaining TTL margin and total sweep time under the rolling 60s ITPM budget,
-   * refreshing the bank with the earliest expiry deadline strictly when needed (cutting unnecessary warmers ~35% with 0 429s).
+   * refreshing the bank with the earliest expiry deadline strictly when needed.
    */
   async keepWarmStalestBank(
     signal?: AbortSignal,
