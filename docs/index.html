@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tornus — Live Malleable Software Engine | Andrew Seabrook</title>
+<meta name="description" content="Tornus turns running software into clay: reshape live 3D worlds, existing open-source web apps like Excalidraw, or Python TUIs by voice or text on SubQ Savant's 4M context and SubQ Snap.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Tornus — Live Malleable Software Engine">
+<meta property="og:description" content="Software as clay: hold an entire running codebase + full SDK source (~1.6M tokens) warm in one Turn-1 SubQ Savant KV prefix and hot-swap verified features live in seconds for pennies.">
+<meta property="og:url" content="https://lab.seabrook.co/tornus/">
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --ink: #0f172a;
+    --muted: #475569;
+    --border: #e2e8f0;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --code-bg: #0f172a;
+    --code-ink: #e2e8f0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 64px 24px 80px; }
+  .kicker {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+  .kicker a { color: var(--accent); text-decoration: none; }
+  .kicker a:hover { text-decoration: underline; }
+  h1 {
+    font-size: 40px;
+    line-height: 1.1;
+    letter-spacing: -0.028em;
+    font-weight: 850;
+    margin: 0 0 12px;
+  }
+  .lead {
+    font-size: 18px;
+    color: var(--muted);
+    margin: 0 0 24px;
+    max-width: 700px;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 34px; }
+  .btn {
+    display: inline-block;
+    padding: 9px 15px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .btn-primary { background: #1d4ed8; color: #ffffff; }
+  .btn-primary:hover { background: #1e40af; }
+  .btn-ghost { background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; }
+  .btn-ghost:hover { background: #e2e8f0; }
+
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .metric {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 16px 14px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  }
+  .metric-val {
+    font-size: 22px;
+    font-weight: 850;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    line-height: 1.15;
+  }
+  .metric-label {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 5px;
+    line-height: 1.35;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px 26px;
+    margin-bottom: 18px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  }
+  .card-tag {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 6px;
+  }
+  .card h2 {
+    font-size: 21px;
+    line-height: 1.28;
+    margin: 0 0 10px;
+    letter-spacing: -0.015em;
+  }
+  .card p { margin: 0 0 12px; color: #334155; font-size: 15.5px; }
+  .card p:last-child { margin-bottom: 0; }
+  .card ul { margin: 8px 0 0 18px; padding: 0; color: #334155; font-size: 15px; }
+  .card li { margin-bottom: 7px; }
+
+  .three-col {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .three-col .card { margin-bottom: 0; padding: 20px; }
+  .three-col h3 { font-size: 17px; margin: 0 0 6px; }
+  .three-col p { font-size: 14px; margin: 0; }
+
+  .table-wrap { overflow-x: auto; margin-top: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    background: #f8fafc;
+  }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+
+  pre {
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 15px 18px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.55;
+    margin: 10px 0 0;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.9em;
+  }
+  p code, li code, td code {
+    background: #f1f5f9;
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #0f172a;
+  }
+
+  .callout {
+    background: var(--accent-soft);
+    border: 1px solid #bfdbfe;
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin-bottom: 18px;
+  }
+  .callout .card-tag { margin-bottom: 4px; }
+  .callout h2 { font-size: 19px; margin: 0 0 8px; }
+  .callout p { margin: 0; font-size: 15px; color: #1e293b; }
+
+  footer {
+    margin-top: 44px;
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+    font-size: 13.5px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  footer a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  footer a:hover { text-decoration: underline; }
+
+  @media (max-width: 720px) {
+    .wrap { padding: 48px 18px 64px; }
+    h1 { font-size: 32px; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .three-col { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="kicker"><a href="https://lab.seabrook.co/">&larr; lab.seabrook.co</a> &middot; Tools &amp; Experiments</div>
+    <h1>Tornus</h1>
+    <p class="lead"><strong>Software as clay:</strong> hold an entire running codebase plus its full SDK source warm inside SubQ Savant's 4M-token context, and reshape live 3D worlds, open-source web apps like Excalidraw, or Python TUIs by voice or text—no IDE, no rebuild, no reload.</p>
+
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/seablab/tornus" target="_blank" rel="noopener">View Source on GitHub &#8599;</a>
+      <a class="btn btn-ghost" href="https://github.com/seablab/tornus/blob/main/bench_receipts.json" target="_blank" rel="noopener">Live API Receipts &#8599;</a>
+      <a class="btn btn-ghost" href="https://lab.seabrook.co/research/">Seabrook Lab Research</a>
+    </div>
+
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-val">1.69M</div>
+        <div class="metric-label">Frozen Turn-1 codebase + full SDK prefix</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">99.98%</div>
+        <div class="metric-label">Verified KV cache hit rate on live edits</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">~8.5s</div>
+        <div class="metric-label">Quick live tweak via SubQ Snap fast-path</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">$0.02</div>
+        <div class="metric-label">Typical cost per live hot-swapped turn</div>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="card-tag">Why 4M Context + Snap Matters</div>
+      <h2>The Application Itself Becomes a Brain You Can Talk To</h2>
+      <p>Even with modern AI coding tools, changing software still kicks you out of the program: open an IDE, let an agent grep through files, run a build, restart the server, and lose your live state. That loop exists because short-context models cannot hold a whole running codebase and its underlying libraries in working memory simultaneously.</p>
+      <ul>
+        <li><strong>Stratified Turn-1 Context (<code>tornus.json</code>):</strong> Separates Layer 0 (excluded binaries/bundles, 0 tokens), Layer 1 (frozen engine invariants + full Three.js/Cannon-es/Tone.js or host SDK source trees), Layer 2B (toggleable systems), and Layer 2A (editable content &amp; UI) into one byte-identical Turn-1 prefix.</li>
+        <li><strong>Single-Pass Hot-Swap &amp; In-Memory Gate:</strong> Every request appends a tiny tail turn onto the warm prefix, validates generated code via pre-commit <code>esbuild</code> + in-memory <code>tsc --noEmit</code> before touching disk, hot-swaps via Vite HMR without resetting camera or state, and supports 1-click Undo.</li>
+        <li><strong>Dual-Model Split (<code>subq-savant-1.4</code> + <code>subq-snap-1.3</code>):</strong> SubQ Snap runs first (~150ms) to route quick tweaks, safe HUD edits (~0.94s), latency budgets, and real-time in-world NPC behavioral judgment; SubQ Savant holds the full 4M-token architecture, writes multi-file systems, and powers richly grounded character dialogue.</li>
+      </ul>
+    </section>
+
+    <div class="three-col">
+      <section class="card">
+        <div class="card-tag">Mode 1</div>
+        <h3><code>tornus world</code></h3>
+        <p>Live 3D sandbox (Three.js + Cannon-es + Tone.js, ~1.69M tokens) with real-time Snap/Savant NPCs, orthographic isometric camera switching, CC0 Poly Haven asset bridge, and post-HMR auto-heal.</p>
+      </section>
+      <section class="card">
+        <div class="card-tag">Mode 2</div>
+        <h3><code>tornus wrap</code></h3>
+        <p>Zero-modification wrapper around any local Vite/React codebase—tested live on the real open-source <strong>Excalidraw</strong> monorepo (743 files, ~1.58M tokens) with a Shadow-DOM voice/text HUD.</p>
+      </section>
+      <section class="card">
+        <div class="card-tag">Mode 3</div>
+        <h3><code>tornus connect</code></h3>
+        <p>Runtime-agnostic HTTP adapter for non-browser apps—verified hot-reloading a live Python 3.14 terminal orbital app via <code>py_compile</code> + <code>importlib.reload</code> without losing tick state.</p>
+      </section>
+    </div>
+
+    <section class="callout">
+      <div class="card-tag">Beyond 4M Tokens &middot; Built-In Preview</div>
+      <h2>Staged Prefix Fusion (<code>SPxF</code>) — Disjoint Prefix Residency</h2>
+      <p>Pushing Tornus past Savant's 4M window led to an optional <strong>SPxF</strong> toggle right inside the live HUD. Clicking <code>SPxF</code> keeps Brain A (the live app) hot alongside multiple disjoint frozen prefix banks—full TypeScript/Web Platform specs, docs, and framework source—climbing toward <strong>10M–12M+ simultaneously warm tokens</strong> on one API key. A dedicated technical white paper covering the full architecture, formal bounds, and cross-provider evaluation is releasing separately shortly at <a href="https://lab.seabrook.co/research/">lab.seabrook.co/research</a>.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-tag">Measured Receipts</div>
+      <h2>Verified Live Runs (<code>bench_receipts.json</code>)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Workload</th>
+              <th>Tokens</th>
+              <th>Cache Hit</th>
+              <th>Wall Time</th>
+              <th>Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>SubQ Snap System-1 Router (<code>6/6</code>)</td>
+              <td class="num">70–106</td>
+              <td class="num">—</td>
+              <td class="num">0.11–0.19s</td>
+              <td class="num">$0.000003</td>
+            </tr>
+            <tr>
+              <td>Snap Fast-Path Quick Tweak (Mode 1)</td>
+              <td class="num">1.69M</td>
+              <td class="num">99.98%</td>
+              <td class="num">8.5s</td>
+              <td class="num">$0.017</td>
+            </tr>
+            <tr>
+              <td>Lincoln + Comedian Snap/Savant Live Debate</td>
+              <td class="num">1.68M</td>
+              <td class="num">99.75%</td>
+              <td class="num">24.8s</td>
+              <td class="num">$0.019</td>
+            </tr>
+            <tr>
+              <td>Excalidraw OSS Wrap (Cloth, Hydraulics, Circuits)</td>
+              <td class="num">1.53M</td>
+              <td class="num">99.5–99.99%</td>
+              <td class="num">17s–292s</td>
+              <td class="num">$0.031/turn avg</td>
+            </tr>
+            <tr>
+              <td>Live Multi-Bank <code>SPxF</code> in Excalidraw (WebGL2 Lens)</td>
+              <td class="num">8.72M</td>
+              <td class="num">99.99%</td>
+              <td class="num">16.5–44.6s/hop</td>
+              <td class="num">$0.008–$0.021/hop</td>
+            </tr>
+            <tr>
+              <td><code>SPxF</code> 4-Bank Disjoint Residency Proof</td>
+              <td class="num">12.94M</td>
+              <td class="num">99.996%</td>
+              <td class="num">10.0–13.2s/hop</td>
+              <td class="num">$0.031–$0.034/hop</td>
+            </tr>
+            <tr>
+              <td>Mode 3 Python 3.14 TUI Live Hot-Reload</td>
+              <td class="num">warm</td>
+              <td class="num">warm</td>
+              <td class="num">18.7s</td>
+              <td class="num">$0.0009</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-tag">Run Locally</div>
+      <h2>Quick Start</h2>
+      <pre><code>git clone https://github.com/seablab/tornus.git
+cd tornus
+npm install
+cp .env.example .env.local   # add SUBQ_API_KEY from console.subq.ai
+
+# Mode 1: Live 3D Malleable World (http://localhost:5173)
+npm run world
+
+# Mode 2: Wrap any local Vite/React app (http://localhost:5174)
+npm run wrap -- /path/to/your-vite-app</code></pre>
+    </section>
+
+    <footer>
+      <span>Andrew Seabrook &middot; Built with SubQ Savant &amp; SubQ Snap &middot; MIT License</span>
+      <span><a href="https://lab.seabrook.co/">Lab Home</a> &middot; <a href="https://github.com/seablab/tornus" target="_blank" rel="noopener">GitHub</a> &middot; <a href="https://lab.seabrook.co/research/">Research</a></span>
+    </footer>
+  </main>
+</body>
+</html>

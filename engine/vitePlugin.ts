@@ -689,7 +689,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const body = await readJsonBody(req);
             const name = String(body.name ?? "Character");
             const persona = String(body.persona ?? "");
-            const knowledgeText = String(body.knowledge ?? "").slice(0, 1800);
+            const knowledgeText = String(body.knowledge ?? "").slice(0, 24_000);
             const situation = String(body.situation ?? "");
             const recent = Array.isArray(body.recentDialogue)
               ? body.recentDialogue.slice(-6).map(String).join("\n")
@@ -700,7 +700,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               [
                 {
                   role: "system",
-                  content: `You are roleplaying ${name} inside a live 3D courtyard. Stay strictly in character, grounded in the provided historical/biographical context. Respond with 1–2 punchy, memorable spoken sentences (under 32 words total). Output ONLY the spoken line with no quotes or stage directions.`,
+                  content: `You are roleplaying ${name} inside a live interactive world. Stay strictly in character, grounded in the provided historical/biographical context. Respond with 1–2 punchy, memorable spoken sentences (under 32 words total). Output ONLY the spoken line with no quotes or stage directions.`,
                 },
                 {
                   role: "user",

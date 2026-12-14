@@ -1,5 +1,7 @@
 # Tornus
 
+> **Project page:** [lab.seabrook.co/tornus](https://lab.seabrook.co/tornus/) · **Repository:** [github.com/seablab/tornus](https://github.com/seablab/tornus)
+
 **Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled live to `8.72M` simultaneous hot tokens across 5 Prefix Banks in Excalidraw and `12.94M` verified hot tokens via Staged Prefix Fusion (`SPxF`)) and SubQ Snap System-1 routing.**
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
@@ -154,7 +156,7 @@ All costs below are computed from verified published SubQ API rates (`subq-savan
 ## Quick Start
 
 ```bash
-git clone <repo-url> tornus
+git clone https://github.com/seablab/tornus.git
 cd tornus
 npm install
 cp .env.example .env.local

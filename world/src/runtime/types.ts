@@ -311,6 +311,11 @@ export interface ModuleScope {
    * Automatically and completely restored when this module unmounts (1-click Undo)!
    */
   replaceStarterScene(opts?: ReplaceStarterSceneOptions): void;
+  /**
+   * Swap the active rendering & raycasting camera to any custom THREE.Camera (e.g., an OrthographicCamera
+   * for true isometric/2D/top-down modes). Automatically restores the default PerspectiveCamera on unmount/Undo!
+   */
+  setActiveCamera(camera: THREE.Camera | null, opts?: { disablePointerLockKey?: boolean }): void;
 }
 
 export interface SpeakOptions {
@@ -410,6 +415,10 @@ export interface TornusRuntime {
    * Pass `{ disablePointerLockKey: true }` if your module uses the `F` key or custom cursor interactions. Automatically released on unmount/hot-swap!
    */
   setCameraOverride(moduleId: string | null, opts?: { disablePointerLockKey?: boolean }): void;
+  /** Return whichever camera is currently rendering and raycasting (default `runtime.camera` or an active custom camera such as an OrthographicCamera). */
+  getActiveCamera(): THREE.Camera;
+  /** Swap the active rendering & raycasting camera cleanly (pass `null` to restore `runtime.camera`). Prefer `scope.setActiveCamera()` for automatic Undo cleanup. */
+  setActiveCamera(moduleId: string | null, camera: THREE.Camera | null, opts?: { disablePointerLockKey?: boolean }): void;
   /** Teleport the walking player position cleanly (e.g., exiting a spaceship back at a landing pad or waypoint). */
   setPlayerPosition(x: number, y: number, z: number, yaw?: number, pitch?: number): void;
   /** Broadcast a named world event to all active modules & NPCs. */

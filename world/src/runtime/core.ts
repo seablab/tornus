@@ -140,6 +140,8 @@ export class TornusCore implements TornusRuntime {
   private yaw = 0;
   private pitch = -0.08;
   private cameraOverrideOwner: string | null = null;
+  private activeCamera: THREE.Camera;
+  private activeCameraOwner: string | null = null;
   private disablePointerLockKey = false;
   private activeWalkRadius = 75;
   private customTerrainHeightFn: ((x: number, z: number) => number) | null = null;
@@ -176,6 +178,7 @@ export class TornusCore implements TornusRuntime {
       2_000_000
     );
     this.camera.rotation.order = "YXZ";
+    this.activeCamera = this.camera;
     this.scene.add(this.camera);
     this.syncCamera();
 
@@ -346,7 +349,7 @@ export class TornusCore implements TornusRuntime {
       ((clientX - rect.left) / w) * 2 - 1,
       -((clientY - rect.top) / h) * 2 + 1
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCamera);
     return this.raycaster.ray.clone();
   }
 
@@ -387,6 +390,38 @@ export class TornusCore implements TornusRuntime {
     if (!moduleId) {
       this.camera.rotation.order = "YXZ";
       this.syncCamera();
+    }
+  }
+
+  getActiveCamera(): THREE.Camera {
+    return this.activeCamera;
+  }
+
+  setActiveCamera(
+    moduleId: string | null,
+    camera: THREE.Camera | null,
+    opts?: { disablePointerLockKey?: boolean }
+  ): void {
+    if (moduleId && camera) {
+      this.activeCamera = camera;
+      this.activeCameraOwner = moduleId;
+      this.cameraOverrideOwner = moduleId;
+      this.disablePointerLockKey = Boolean(opts?.disablePointerLockKey ?? true);
+      if (this.isPointerLocked()) {
+        try {
+          document.exitPointerLock?.();
+        } catch {
+          // Ignore
+        }
+      }
+      return;
+    }
+    if (!moduleId || this.activeCameraOwner === moduleId) {
+      this.activeCamera = this.camera;
+      this.activeCameraOwner = null;
+      if (!moduleId || this.cameraOverrideOwner === moduleId) {
+        this.setCameraOverride(null);
+      }
     }
   }
 
@@ -878,6 +913,9 @@ export class TornusCore implements TornusRuntime {
           }
         });
       },
+      setActiveCamera: (camera: THREE.Camera | null, opts?: { disablePointerLockKey?: boolean }) => {
+        this.setActiveCamera(id, camera, opts);
+      },
     };
 
     this.modules.set(id, record);
@@ -900,6 +938,9 @@ export class TornusCore implements TornusRuntime {
     const rec = this.modules.get(id);
     if (!rec) return;
     this.modules.delete(id);
+    if (this.activeCameraOwner === id) {
+      this.setActiveCamera(id, null);
+    }
     if (this.cameraOverrideOwner === id) {
       this.setCameraOverride(null);
     }
@@ -1152,7 +1193,7 @@ export class TornusCore implements TornusRuntime {
   }
 
   private handleCenterAimClick(): void {
-    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.activeCamera);
     this.dispatchRayClick();
   }
 
@@ -1162,7 +1203,7 @@ export class TornusCore implements TornusRuntime {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCamera);
     this.dispatchRayClick();
   }
 
@@ -1324,7 +1365,7 @@ export class TornusCore implements TornusRuntime {
         }
       }
 
-      this.renderer.render(this.scene, this.camera);
+      this.renderer.render(this.scene, this.activeCamera);
     };
     this.rafId = requestAnimationFrame(tick);
   }

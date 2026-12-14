@@ -8,6 +8,8 @@
       "node_modules/three/build/**",
       "node_modules/three/examples/jsm/libs/**",
       "dist/**",
+      "docs/**",
+      ".github/**",
       ".vite/**",
       ".tornus-cache/**",
       ".tornus-sessions/**"
