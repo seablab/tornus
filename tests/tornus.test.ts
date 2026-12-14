@@ -23,7 +23,14 @@ import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpan
 import { mergePaletteSamples, resolveAllowedWikiHost } from "../engine/knowledgePipeline";
 import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
-import { applyMutationPlan, formatLineContext, mergeSurgicalRepairPlan, parseMutationPlan, revertBackups } from "../engine/patcher";
+import {
+  applyMutationPlan,
+  detectCanvasSelfBlitErrors,
+  formatLineContext,
+  mergeSurgicalRepairPlan,
+  parseMutationPlan,
+  revertBackups,
+} from "../engine/patcher";
 import {
   detectExplicitSceneIntent,
   formatGroundingForExecutor,
@@ -1808,4 +1815,34 @@ test("Multi-stage mutations survive Vite full-page reloads via explicit /api/tor
   const hudSrc = fs.readFileSync(path.join(repoRoot, "engine/hudInject.ts"), "utf-8");
   assert.match(hudSrc, /snap\.mutationInFlight && !busy/, "HUD must automatically re-attach after Vite page reload");
   assert.match(hudSrc, /fetch\("\/api\/tornus\/cancel"/, "Cancel button must abort server-side multi-stage build explicitly");
+});
+
+test("Universal Post-HMR Visual Sanity Self-Heal, pre-unload toast suppression, and static Canvas self-blit guard", () => {
+  const badCode = `
+    const world = document.createElement("canvas");
+    const wctx = world.getContext("2d")!;
+    wctx.clearRect(0, 0, world.width, world.height);
+    wctx.drawImage(world, 0, 0, world.width, world.height);
+  `;
+  const badErrs = detectCanvasSelfBlitErrors("demo/view.ts", badCode);
+  assert.equal(badErrs.length, 1, "Must catch clearRect + drawImage(sameCanvas) self-blit bug");
+  assert.match(badErrs[0], /Canvas self-blit bug/);
+
+  const goodCode = `
+    const world = document.createElement("canvas");
+    const bgCanvas = document.createElement("canvas");
+    const wctx = world.getContext("2d")!;
+    wctx.clearRect(0, 0, world.width, world.height);
+    wctx.drawImage(bgCanvas, 0, 0, world.width, world.height);
+  `;
+  assert.equal(detectCanvasSelfBlitErrors("demo/view.ts", goodCode).length, 0);
+
+  const hudSrc = fs.readFileSync(path.join(repoRoot, "engine/hudInject.ts"), "utf-8");
+  assert.match(hudSrc, /function probePostHmrVisualSanity\(\)/, "HUD must include Post-HMR Visual Sanity Probe");
+  assert.match(hudSrc, /Post-HMR visual sanity self-heal:/, "Visual probe must trigger autonomous self-heal on flat monochrome viewports");
+  assert.match(hudSrc, /window\.addEventListener\("beforeunload"/, "HUD must suppress transient error toasts during Vite page reloads");
+  assert.match(hudSrc, /!\(body && body\.isAutoHeal\)/, "Re-attach GET stream (body=null) must not throw on body.isAutoHeal");
+
+  const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /NEVER fake live conversation with static hardcoded dialogue arrays/);
 });

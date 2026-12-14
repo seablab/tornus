@@ -189,7 +189,7 @@ npm run connect -- examples/python-tui
 npm run inspect
 npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
-npm test            # 33 unit tests covering packer, manifest, patcher, surgical repair, tsc gate, Snap, SPxF prefix banks & deadline keep-warm, PreBuildGrounding, Live Scene Inventory & continuity planner, reload-resilient multi-stage streaming, reversible replaceStarterScene & 2D takeover, Layer-1 humanoid/FP rigs, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, Co-Creation Fork, HUD, HttpHostAdapter, Layer-1 primitives
+npm test            # 34 unit tests covering packer, manifest, patcher, surgical repair, canvas self-blit guard, tsc gate, Snap, SPxF prefix banks & deadline keep-warm, PreBuildGrounding, Live Scene Inventory & continuity planner, reload-resilient multi-stage streaming, Post-HMR Visual Sanity Self-Heal, reversible replaceStarterScene & 2D takeover, Layer-1 humanoid/FP rigs, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, Co-Creation Fork, HUD, HttpHostAdapter, Layer-1 primitives
 npm run typecheck   # 0 TypeScript errors
 npm run bench -- --live
 npm run playtest

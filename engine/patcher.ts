@@ -475,6 +475,37 @@ export function formatLineContext(content: string, line1Based: number, radius = 
   return `\nContext around line ${idx + 1}:\n${out.join("\n")}`;
 }
 
+/**
+ * Generalizable static Canvas 2D self-blit detector:
+ * Catches the subtle rendering bug where code obtains `const c2d = buf.getContext("2d")`,
+ * erases `buf` via `c2d.clearRect(...)`, and immediately blits `buf` back onto itself
+ * via `c2d.drawImage(buf, ...)` — which produces a blank viewport with zero TypeScript errors.
+ */
+export function detectCanvasSelfBlitErrors(relPath: string, content: string): string[] {
+  const errors: string[] = [];
+  const ctxToCanvas = new Map<string, string>();
+  const ctxBindRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([A-Za-z_$][\w$]*)\.getContext\(\s*["']2d["']/g;
+  let m: RegExpExecArray | null;
+  while ((m = ctxBindRe.exec(content)) !== null) {
+    ctxToCanvas.set(m[1], m[2]);
+  }
+  for (const [ctxVar, canvasVar] of ctxToCanvas.entries()) {
+    const selfBlitRe = new RegExp(
+      `\\b${ctxVar}\\.clearRect\\([^;\\n]*\\)\\s*;?[\\s\\S]{0,160}?\\b${ctxVar}\\.drawImage\\(\\s*${canvasVar}\\b`,
+      "g"
+    );
+    const hit = selfBlitRe.exec(content);
+    if (hit) {
+      const lineNum = content.slice(0, hit.index).split(/\r?\n/).length;
+      const snippet = formatLineContext(content, lineNum, 4);
+      errors.push(
+        `Canvas self-blit bug in ${relPath}:${lineNum}: "${ctxVar}.clearRect(...)" erases "${canvasVar}" right before "${ctxVar}.drawImage(${canvasVar}, ...)" draws the erased buffer onto itself! Keep a separate static background canvas (e.g. bgCanvas) or re-paint the background instead.${snippet}`
+      );
+    }
+  }
+  return errors;
+}
+
 function runTypeScriptSemanticCheck(
   rootDir: string,
   staged: Map<string, string | null>
@@ -672,6 +703,9 @@ async function validateStagedFiles(
 
     // Verify relative ES imports resolve either in staged map or on disk
     if (loader === "ts" || loader === "tsx" || loader === "js" || loader === "jsx") {
+      // Static Canvas 2D self-blit guard (catches clearing a buffer and blitting it onto itself!)
+      errors.push(...detectCanvasSelfBlitErrors(relPath, content));
+
       const importRe = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
       let im: RegExpExecArray | null;
       while ((im = importRe.exec(content)) !== null) {

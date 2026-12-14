@@ -2061,7 +2061,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               ? \`Hot-swapped \${rec.filesChanged.length} file(s) · \${rec.usage.cachePct.toFixed(2)}% cached · $\${rec.usage.estimatedUsd.toFixed(4)}\`
               : "Turn-1 prefix primed in Savant KV cache!";
             finishDonut(true, rec ? rec.spokenReply : "Cache Primed", summaryLine);
-            if (rec && !body.isAutoHeal && Array.isArray(rec.filesChanged) && rec.filesChanged.length > 0) {
+            if (rec && !(body && body.isAutoHeal) && Array.isArray(rec.filesChanged) && rec.filesChanged.length > 0) {
               armPostHmrWatch(rec.filesChanged);
             }
           } else if (evt.type === "error") {
@@ -2075,6 +2075,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         finishDonut(true, "Completed", "Live update applied.");
       }
     } catch (err) {
+      if (pageUnloading) return;
       const isAbort = err && err.name === "AbortError";
       const isPrime = typeof url === "string" && url.includes("/prime");
       const errLabel = isAbort ? "Cancelled" : isPrime ? "Prime error" : "Mutation error";
@@ -2089,17 +2090,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       busy = false;
       sendBtn.disabled = false;
       primeBtn.disabled = false;
-      await refreshStatus();
+      if (!pageUnloading) await refreshStatus();
     }
   }
 
   // Universal Live Runtime Observer & Post-HMR Self-Healing (works identically in Mode 1 AND any wrapped Mode 2 app)
   const runtimeErrorLog = [];
+  let pageUnloading = false;
+  window.addEventListener("beforeunload", () => { pageUnloading = true; });
   let postHmrWatchUntil = 0;
   let lastMutationFiles = [];
   let autoHealedForLastTurn = false;
   let postHmrErrors = [];
   let postHmrTimer = null;
+  let postHmrVisualTimer = null;
 
   function recordRuntimeError(source, message, file) {
     const cleanMsg = String(message || "Unknown runtime error").slice(0, 320);
@@ -2141,11 +2145,102 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   }
 
+  /**
+   * Generalizable Post-HMR Visual Sanity Probe (<2ms local pixel check, zero API cost on healthy frames):
+   * Detects dead opaque solid-monochrome viewports (e.g. a background/frame painted AFTER the scene,
+   * an offscreen buffer cleared & blitted onto itself, or a silent WebGL shader compile failure rendering
+   * solid black) while safely ignoring transparent overlays (avgAlpha < 240) and blank whiteboards.
+   */
+  function probePostHmrVisualSanity() {
+    if (autoHealedForLastTurn || busy || pageUnloading || lastMutationFiles.length === 0) return;
+    const probeCanvas = document.createElement("canvas");
+    probeCanvas.width = 10;
+    probeCanvas.height = 10;
+    const pctx = probeCanvas.getContext("2d", { willReadFrequently: true });
+    if (!pctx) return;
+
+    const canvases = Array.from(document.querySelectorAll("canvas"));
+    for (const c of canvases) {
+      if (c.closest("#tornus-hud-host")) continue;
+      const style = window.getComputedStyle(c);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.05) continue;
+      const rect = c.getBoundingClientRect();
+      if (rect.width < 240 || rect.height < 180) continue;
+      if (c.width < 32 || c.height < 32) continue;
+
+      try {
+        pctx.clearRect(0, 0, 10, 10);
+        pctx.drawImage(c, 0, 0, 10, 10);
+        const data = pctx.getImageData(0, 0, 10, 10).data;
+        let sumR = 0, sumG = 0, sumB = 0, sumA = 0, n = 0;
+        const samples = [];
+        const buckets = new Set();
+        // Sample interior 8x8 grid (x=1..8, y=1..8) so decorative outer borders/frames don't mask a blank interior
+        for (let y = 1; y <= 8; y++) {
+          for (let x = 1; x <= 8; x++) {
+            const idx = (y * 10 + x) * 4;
+            const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+            sumR += r; sumG += g; sumB += b; sumA += a; n++;
+            samples.push([r, g, b]);
+            buckets.add((r >> 3) + "," + (g >> 3) + "," + (b >> 3));
+          }
+        }
+        const avgA = sumA / Math.max(1, n);
+        // Transparent overlays & default preserveDrawingBuffer:false WebGL canvases return avgA ~= 0 -> skip cleanly!
+        if (avgA < 240) continue;
+        const meanR = sumR / n, meanG = sumG / n, meanB = sumB / n;
+        // Skip deliberately blank pure-white drawing boards in wrap mode
+        if (MODE === "wrap" && meanR > 246 && meanG > 246 && meanB > 246) continue;
+
+        let varR = 0, varG = 0, varB = 0;
+        for (const [r, g, b] of samples) {
+          varR += (r - meanR) * (r - meanR);
+          varG += (g - meanG) * (g - meanG);
+          varB += (b - meanB) * (b - meanB);
+        }
+        const maxStd = Math.sqrt(Math.max(varR, varG, varB) / Math.max(1, n));
+        if (maxStd < 1.8 && buckets.size <= 2) {
+          const hex =
+            "#" +
+            [meanR, meanG, meanB]
+              .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"))
+              .join("");
+          autoHealedForLastTurn = true;
+          void submitInstruction(
+            "Post-HMR visual sanity self-heal: after applying your previous change to [" +
+              lastMutationFiles.join(", ") +
+              "], the active viewport canvas (" +
+              Math.round(rect.width) +
+              "x" +
+              Math.round(rect.height) +
+              ") rendered as a completely flat solid opaque color (" +
+              hex +
+              ", interior pixel variance=" +
+              maxStd.toFixed(2) +
+              "). Inspect your 2D/WebGL draw order, opaque frame/background fills painted AFTER the scene, cleared offscreen buffers blitted onto themselves, or silent shader/render failures, and fix cleanly so the live visuals render visibly inside the viewport.",
+            { isAutoHeal: true }
+          );
+          return;
+        }
+      } catch {
+        // Ignore cross-origin tainted canvases
+      }
+    }
+  }
+
   function armPostHmrWatch(filesChanged) {
     lastMutationFiles = filesChanged.slice(0, 8);
     autoHealedForLastTurn = false;
     postHmrErrors = [];
     postHmrWatchUntil = Date.now() + 2600;
+    if (postHmrVisualTimer) {
+      window.clearTimeout(postHmrVisualTimer);
+      postHmrVisualTimer = null;
+    }
+    postHmrVisualTimer = window.setTimeout(() => {
+      postHmrVisualTimer = null;
+      probePostHmrVisualSanity();
+    }, 1700);
   }
 
   function rectsOverlap(a, b) {
