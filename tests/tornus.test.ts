@@ -1846,4 +1846,5 @@ test("Universal Post-HMR Visual Sanity Self-Heal, pre-unload toast suppression, 
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /NEVER fake live conversation with static hardcoded dialogue arrays/);
+  assert.match(sessSrc, /END-TO-END STATE-FLOW & STUB-REMOVAL CONTRACT/, "Stage 2/3 must enforce tracing input->state->consumer and removing Stage-1 placeholder guards");
 });
