@@ -392,6 +392,7 @@ export class PreBuildGrounder {
     mode: "world" | "wrap";
     manifestName?: string | null;
     scope?: SnapRouteDecision["scope"];
+    liveInventory?: string;
     signal?: AbortSignal;
   }): Promise<PreBuildGroundingBundle> {
     const clean = params.instruction.trim();
@@ -424,7 +425,7 @@ export class PreBuildGrounder {
       '  * "replace_world" (ONLY in world mode): user wants a distinct full scene, recreated game level, real-world landmark/environment, or complete world conversion where the starter stone courtyard & floating orb should be cleanly hidden (Undo restores it).',
       '  * "replace_feature": user asks to redesign/replace a specific existing component or subsystem.',
       '  * "additive": user wants to add a feature, tool, prop, NPC, vehicle, or panel onto the existing app/world.',
-      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable zone-by-zone map progression, iconic silhouettes, atmospheric lighting/color mood, and signature mechanics so the build feels unmistakable rather than generic!",
+      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable zone-by-zone map progression, iconic silhouettes, atmospheric lighting/color mood, and signature mechanics so the build feels unmistakable rather than generic! When converting/reimagining the CURRENT running scene or app (e.g. 'turn this courtyard into an isometric game'), inspect LIVE_SCENE_INVENTORY and automatically include every currently live character, prop, and signature behavior so nothing already on screen gets dropped.",
       '- referenceQueries (0-3 items): ONLY add when referencing a real game level, fictional location, landmark, historical subject, or scientific/engineering system. CRITICAL SOURCE SELECTION: for ANY video game level/mission/map, query BOTH `"wikiHost":"strategywiki.org"` (for zone-by-zone walkthrough/map layout) AND the franchise Fandom wiki `"wikiHost":"<franchise>.fandom.com"` (e.g., `goldeneye.fandom.com`, `zelda.fandom.com`, `half-life.fandom.com`, `counterstrike.fandom.com`, `halo.fandom.com` — which also supply real level reference screenshots for automatic color/mood extraction!); for real-world landmarks/science/history, use `"wikiHost":"en.wikipedia.org"`. Return [] for generic UI/abstract prompts.',
       `- assetQueries (0-4 items): ${assetHint}`,
     ].join("\n");
@@ -433,6 +434,7 @@ export class PreBuildGrounder {
       `APP_MODE: ${params.mode}`,
       `TARGET_APP: ${params.manifestName || params.mode}`,
       `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
+      ...(params.liveInventory ? [`LIVE_SCENE_INVENTORY:\n${params.liveInventory}`] : []),
       `USER_REQUEST: ${clean.slice(0, 900)}`,
     ].join("\n");
 

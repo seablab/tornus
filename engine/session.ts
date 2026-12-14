@@ -162,7 +162,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "2. STRICT MODULE ARCHITECTURE & MANAGED LAYER-1 PRIMITIVES:",
       "   - Put new features, trees, skies, robots, physics props, NPCs, or mini-games in clean new files under `world/src/modules/<featureName>.ts` so Vite HMR hot-swaps them live WITHOUT resetting the player's camera or existing objects! When refining or upgrading an existing feature (e.g., redesigning a spaceship cockpit or tweaking a robot), edit that feature's owning module directly (or compose via `runtime.shared` + `scope.onEvent('module_swapped', ...)`).",
       "   - Edit `world/src/modules/lighting.ts` or `world/src/modules/environment.ts` ONLY when modifying the existing sky, sun, fog, or courtyard pillars.",
-      "   - Full-scene replacement & 2D/genre engine takeovers: when asked to recreate a distinct level, real-world landmark, or full environment (or whenever a `FULL-SCENE REPLACEMENT DIRECTIVE` is present), call `scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if replacing sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: 240, getTerrainHeight: (x, z) => groundY })` at the start of `mount()`. When asked to convert the entire experience into a pure 2D game/engine (e.g., authentic 2D isometric Fallout 2 / Jagged Alliance 2 / Monkey Island canvas engine, top-down 2D RPG, or side-scroller — NOT 3D models!), pass `{ hideCourtyard: true, hideMeadow: true, hideSky: true, suspendOtherModules: true, hideWebGLCanvas: true }` and mount ONE full-viewport 2D `<canvas>` via `scope.addOverlay(canvas)` (`position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: auto; z-index: 1`) so ALL prior 3D modules, 3D NPCs, old HUD bars, and the WebGL canvas are cleanly suspended & hidden with ZERO duplicates — and restored 100% automatically on 1-click Undo! Whenever you replace an earlier custom module with a newer one, emit `<<<DELETE world/src/modules/<old>.ts>>>` instead of piling conflicting modules on top of each other.",
+      "   - Full-scene replacement & 2D/genre engine takeovers: when asked to recreate a distinct level, real-world landmark, or full environment (or whenever a `FULL-SCENE REPLACEMENT DIRECTIVE` is present), call `scope.replaceStarterScene({ hideCourtyard: true, hideMeadow: true, hideSky: <true if replacing sky>, spawn: [x, y, z], lookAt: [lx, ly, lz], walkRadius: 240, getTerrainHeight: (x, z) => groundY })` at the start of `mount()`. When asked to convert the entire experience into a pure 2D game/engine (e.g., authentic 2D isometric Fallout 2 / Jagged Alliance 2 / Monkey Island canvas engine, top-down 2D RPG, or side-scroller — NOT 3D models!), pass `{ hideCourtyard: true, hideMeadow: true, hideSky: true, suspendOtherModules: true, hideWebGLCanvas: true }` and mount ONE full-viewport 2D `<canvas>` via `scope.addOverlay(canvas)` (`position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: auto; z-index: 1`) so ALL prior 3D modules, 3D NPCs, old HUD bars, and the WebGL canvas are cleanly suspended & hidden with ZERO duplicates — and restored 100% automatically on 1-click Undo! CRITICAL SINGLE-VIEWPORT RENDER RULE: if Stage 1 creates a full-viewport 2D `<canvas>` module, later stages adding characters, sprites, dialogue, or props MUST either edit THAT SAME module directly (via surgical `<<<REPLACE>>>`) OR register into an explicit canvas draw hook on `runtime.shared` (AND pass `keepModules: ['<companion>']` into `replaceStarterScene`) so every entity is VISIBLY painted onto the active 2D canvas — NEVER leave an entity as audio/data-only! Whenever you replace an earlier custom module with a newer one, emit `<<<DELETE world/src/modules/<old>.ts>>>` instead of piling conflicting modules on top of each other.",
       "   - Every module in `world/src/modules/*.ts` MUST `export default` a `WorldModule` object with `{ name: string, order?: number, mount(runtime: TornusRuntime, scope: ModuleScope) }`.",
       "   - ALWAYS register per-frame animation/simulation inside `mount()` via `scope.onUpdate((dt, elapsed) => { ... })` rather than a separate sibling `update()` method — this keeps all local state, meshes, input sets, and HUD elements in ONE clean closure, eliminates out-of-scope errors, and auto-cleans on hot-swap!",
       "   - ALWAYS use Layer-1 managed `scope` primitives (auto-cleaned on HMR swap/Undo, Shadow-DOM prompt-safe, zero leaks!): `scope.addObject(...)` (max 120 top-level objects/module — group sub-parts inside a `THREE.Group`), `scope.addBody(body, mesh)` (max 64/module), `scope.setInterval(fn, ms)` / `scope.setTimeout(fn, ms)` (min 50ms, max 8/module), `scope.addControl(...)` (top-left tray), `scope.addOverlay(el)` (for custom HUDs, minimaps, selection boxes, modals — NEVER raw `document.body.appendChild`!), `scope.isKeyDown(code)` / `scope.onKeyDown(fn)` / `scope.onKeyUp(fn)` (NEVER raw `window.addEventListener('keydown')` — Layer 1 automatically blocks key leaks while typing in Tornus's Shadow-DOM prompt bar!), `scope.onPointerDown/Move/Up(fn)`, `scope.onWheel(fn)`, `scope.onContextMenu(fn)` (auto-prevents browser right-click menu!), `scope.onClickObject(...)` / `scope.onCanvasClick(...)`, and `scope.onEvent(...)`.",
@@ -1007,6 +1007,7 @@ export class TornusSession {
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
+          liveInventory: this.formatLiveInventorySummary(liveState),
           signal,
         });
         if (activeGrounding.estimatedUsd > 0) {
@@ -1106,9 +1107,8 @@ export class TornusSession {
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
-          existingModules: this.packed.files
-            .filter((f) => f.layer === "layer2_malleable")
-            .map((f) => f.relPath),
+          existingModules: this.getLiveMalleableModules(),
+          liveInventory: this.formatLiveInventorySummary(liveState),
           groundingContext: formatGroundingForExpander(activeGrounding, this.packed.mode),
           signal,
         });
@@ -1848,15 +1848,87 @@ export class TornusSession {
   }
 
   /**
+   * Return the up-to-date list of malleable Layer-2 files including modules created live during
+   * the current session (not just the frozen Turn-1 startup snapshot!).
+   */
+  private getLiveMalleableModules(): string[] {
+    const set = new Set<string>(
+      this.packed.files
+        .filter((f) => f.layer === "layer2_malleable")
+        .map((f) => f.relPath)
+    );
+    for (const turn of this.history) {
+      for (const f of turn.filesChanged) {
+        const abs = path.resolve(this.packed.rootDir, f);
+        if (fs.existsSync(abs)) {
+          set.add(f);
+        } else {
+          set.delete(f);
+        }
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  /**
+   * Build a concise plain-English inventory of what is currently live on screen (mounted modules,
+   * named characters/props, active DOM overlays/controls) so PreBuildGrounder and IntentExpander
+   * automatically preserve live scene & cast continuity without forcing verbose user prompts.
+   */
+  private formatLiveInventorySummary(liveState: unknown): string {
+    const lines: string[] = [];
+    const liveMods = this.getLiveMalleableModules();
+    if (liveMods.length > 0) {
+      lines.push(`Active Layer-2 files: ${liveMods.slice(0, 24).join(", ")}`);
+    }
+    if (liveState && typeof liveState === "object") {
+      const st = liveState as Record<string, unknown>;
+      const app = (st.appState && typeof st.appState === "object"
+        ? (st.appState as Record<string, unknown>)
+        : st) as Record<string, unknown>;
+      if (Array.isArray(app.mountedModules) && app.mountedModules.length > 0) {
+        lines.push(`Mounted runtime modules: ${app.mountedModules.map(String).join(", ")}`);
+      }
+      if (Array.isArray(app.topObjects) && app.topObjects.length > 0) {
+        const named = (app.topObjects as Array<{ name?: string; visible?: boolean }>)
+          .filter((o) => o && o.visible !== false && typeof o.name === "string" && o.name.trim())
+          .map((o) => o.name!.trim())
+          .filter((n, idx, arr) => arr.indexOf(n) === idx)
+          .slice(0, 20);
+        if (named.length > 0) {
+          lines.push(`Visible named scene entities/characters: ${named.join(", ")}`);
+        }
+      }
+      const dom = st.dom && typeof st.dom === "object" ? (st.dom as Record<string, unknown>) : null;
+      if (dom) {
+        const headings = Array.isArray(dom.headings) ? dom.headings.map(String).slice(0, 8) : [];
+        const controls = Array.isArray(dom.controls) ? dom.controls.map(String).slice(0, 12) : [];
+        if (headings.length > 0) lines.push(`Active UI headings: ${headings.join(" | ")}`);
+        if (controls.length > 0) lines.push(`Active UI controls: ${controls.join(", ")}`);
+      }
+    }
+    if (this.history.length > 0) {
+      const recent = this.history
+        .slice(-5)
+        .map((h) => `- ${h.summary.slice(0, 140)}`)
+        .join("\n");
+      lines.push(`Recent live session edits:\n${recent}`);
+    }
+    return lines.join("\n");
+  }
+
+  /**
    * Preview the progressive staged implementation plan (via Snap + Auto-Spec) WITHOUT touching
    * the Execution Tail or writing to disk, so the user can review, edit, or comment on stages first.
    */
-  async planStages(instruction: string, signal?: AbortSignal): Promise<PlannedStagesResult> {
+  async planStages(instruction: string, signal?: AbortSignal, liveState?: unknown): Promise<PlannedStagesResult> {
     const cleanInstruction = instruction.trim();
     if (!cleanInstruction) {
       throw new Error("Plan instruction must be non-empty.");
     }
     const t0 = Date.now();
+    const liveModules = this.getLiveMalleableModules();
+    const liveInventory = this.formatLiveInventorySummary(liveState);
     let snapRoute: SnapRouteDecision | undefined;
     if (this.snapRouter) {
       const spxfActive = Boolean(this.cacheFabric?.isActive());
@@ -1870,9 +1942,7 @@ export class TornusSession {
         hasSpecialist: spxfActive,
         specialistLabel: spxfActive ? this.specialist?.getStatus().label : undefined,
         specialistBanks: fabricBanks,
-        existingModules: this.packed.files
-          .filter((f) => f.layer === "layer2_malleable")
-          .map((f) => f.relPath),
+        existingModules: liveModules,
       });
       this.snapTotalCalls++;
       this.lastSnapRoute = snapRoute;
@@ -1903,6 +1973,7 @@ export class TornusSession {
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
+      liveInventory,
       signal,
     });
     if (grounding.estimatedUsd > 0) {
@@ -1915,9 +1986,8 @@ export class TornusSession {
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
-      existingModules: this.packed.files
-        .filter((f) => f.layer === "layer2_malleable")
-        .map((f) => f.relPath),
+      existingModules: liveModules,
+      liveInventory,
       groundingContext: formatGroundingForExpander(grounding, this.packed.mode),
       signal,
     });

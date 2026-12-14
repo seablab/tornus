@@ -142,6 +142,7 @@ export class IntentExpander {
     manifestName?: string | null;
     scope?: SnapRouteDecision["scope"];
     existingModules?: string[];
+    liveInventory?: string;
     capabilitiesSummary?: string;
     groundingContext?: string;
     signal?: AbortSignal;
@@ -176,6 +177,8 @@ export class IntentExpander {
       "  * Stage 1 = Foundation & Visual/Structural Shell (layout/aesthetic/environment/materials/base state).",
       "  * Stage 2 = Core Interactivity & Primary Mechanics (controls/editing/gameplay/workflows stacking onto Stage 1).",
       "  * Stage 3 (only if needed) = Intelligence, Progression, Audio/Micro-Polish, or Signature Finale (stacking onto Stages 1–2).",
+      "- SCENE & CAST CONTINUITY: Inspect `LIVE_SCENE_INVENTORY` and `EXISTING_SURFACE`. Whenever the user asks to convert, restyle, or reimagine the current scene or app (e.g., 3D -> 2D isometric, genre flip, theme overhaul), AUTOMATICALLY preserve and carry forward every currently active character, prop, and signature behavior into the new visual paradigm unless the user explicitly asked to remove them — the user should NEVER have to re-list entities already on screen.",
+      "- SHARED VIEWPORT / VISUAL RENDER CONTRACT: When Stage 1 creates a custom full-viewport 2D `<canvas>` or new visual renderer, EVERY subsequent stage that adds characters, props, dialogue, or HUD MUST visibly draw and wire them directly onto that same active canvas/renderer (never plan a disconnected audio-only or state-only companion stage that omits visual drawing).",
       "- Stay 100% faithful to the user's request; enrich concrete clarity without inventing unrelated scope creep.",
     ].join("\n");
 
@@ -184,7 +187,8 @@ export class IntentExpander {
       `TARGET_APP: ${params.manifestName || params.mode}`,
       `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
       `CAPABILITIES: ${params.capabilitiesSummary || defaultCaps}`,
-      `EXISTING_SURFACE: ${(params.existingModules ?? []).slice(0, 16).join(", ") || "(starter)"}`,
+      `EXISTING_SURFACE: ${(params.existingModules ?? []).slice(0, 24).join(", ") || "(starter)"}`,
+      ...(params.liveInventory ? [`LIVE_SCENE_INVENTORY (currently live on screen — preserve continuity when converting/reimagining!):\n${params.liveInventory}`] : []),
       ...(params.groundingContext ? [`GROUNDING_CONTEXT:\n${params.groundingContext}`] : []),
       `USER_REQUEST: ${clean}`,
     ].join("\n");

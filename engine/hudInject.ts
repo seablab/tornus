@@ -2351,7 +2351,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         const pr = await fetch("/api/tornus/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ instruction: clean }),
+          body: JSON.stringify({ instruction: clean, liveState: collectLiveSnapshot() }),
           signal: planAbort.signal,
         });
         if (pr.ok) {

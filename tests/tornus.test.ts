@@ -1780,3 +1780,21 @@ test("Layer-1 full-genre 2D takeover (suspendOtherModules + hideWebGLCanvas), un
   assert.doesNotMatch(execTxt, /LIGHTING DIRECTIVE/, "Additive executor grounding must not inject sky/wall lighting directive");
   assert.match(execTxt, /ADDITIVE SCENE RULE/, "Additive executor grounding must preserve existing scene");
 });
+
+test("Live Scene Inventory & Single-Viewport Visual Render Contract flow into PreBuildGrounder and IntentExpander", () => {
+  const hudSrc = fs.readFileSync(path.join(repoRoot, "engine/hudInject.ts"), "utf-8");
+  assert.match(hudSrc, /body:\s*JSON\.stringify\(\{\s*instruction:\s*clean,\s*liveState:\s*collectLiveSnapshot\(\)\s*\}\)/, "/api/tornus/plan must send liveState snapshot");
+
+  const viteSrc = fs.readFileSync(path.join(repoRoot, "engine/vitePlugin.ts"), "utf-8");
+  assert.match(viteSrc, /session\.planStages\(String\(body\.instruction \?\? ""\), ac\.signal, body\.liveState\)/, "vitePlugin must forward liveState to planStages");
+
+  const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /SCENE & CAST CONTINUITY/, "IntentExpander must preserve live cast/props across scene conversions");
+  assert.match(expSrc, /SHARED VIEWPORT \/ VISUAL RENDER CONTRACT/, "IntentExpander must require multi-stage entities to draw onto active 2D canvas");
+  assert.match(expSrc, /LIVE_SCENE_INVENTORY/, "IntentExpander must pass LIVE_SCENE_INVENTORY");
+
+  const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /getLiveMalleableModules\(\)/, "Session must include live session-created modules beyond Turn-1 snapshot");
+  assert.match(sessSrc, /formatLiveInventorySummary\(liveState\)/, "Session must summarize mounted modules and visible entities for planner & grounder");
+  assert.match(sessSrc, /SINGLE-VIEWPORT RENDER RULE/, "Executor prompt must enforce drawing Stage 2-3 sprites onto Stage 1's 2D canvas");
+});

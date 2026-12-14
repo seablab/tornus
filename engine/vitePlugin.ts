@@ -474,7 +474,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           });
           try {
             const body = await readJsonBody(req);
-            const plan = await session.planStages(String(body.instruction ?? ""), ac.signal);
+            const plan = await session.planStages(String(body.instruction ?? ""), ac.signal, body.liveState);
             sendJson(res, 200, { plan, status: session.getStatus() });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
