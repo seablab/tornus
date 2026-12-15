@@ -1883,6 +1883,7 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid private host form widgets");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /DEPENDENCY-ORDERED ENGINE-FIRST STAGING/, "IntentExpander must stage foundational live engine + core interaction in Stage 1 instead of a static facade");
   assert.match(expSrc, /DIRECT ON-OBJECT MANIPULATION:/, "IntentExpander must plan direct on-surface grabbing rather than isolated handle dots");
   assert.match(expSrc, /PERSISTENT OBJECT LIFECYCLE & EXPERIENTIAL CRAFT:/, "Wrap IntentExpander must plan persistent converted items and toggleable diagnostic overlays");
   assert.match(expSrc, /NATIVE HOST UI & HUMAN-CALIBRATED FEEL:/, "Wrap IntentExpander must plan native-themed, non-overlapping UI with intuitive default feel");

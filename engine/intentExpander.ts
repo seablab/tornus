@@ -163,24 +163,24 @@ export class IntentExpander {
       (params.scopeConfidence ?? 0) >= 0.8 &&
       clean.length <= 150;
     const stageGuidance = isHighConfSingle
-      ? "This looks like a tightly scoped single feature: return 1 clean stage (or 2 if it combines distinct core logic + UI/interactive layers)."
-      : "Whenever a request combines 2 or more distinct layers (e.g., physics/simulation engine + canvas interaction + controls/visualization, or multi-system overhaul), decompose into 2 or 3 strictly ordered, independently runnable, additive stages so each stage ships cleanly in 40–90s without monolithic reasoning stalls! Only return 1 stage for genuinely small single-layer requests.";
+      ? "This looks like a tightly scoped single-layer feature: return 1 clean stage (only use 2 if it cleanly separates a real live core engine/interaction layer from a distinct control panel or diagnostic overlay)."
+      : "Match stage count strictly to real architectural dependency boundaries—never split tightly coupled core code across artificial stages! Use 1 stage for focused single-layer features; use 2 stages (default for cohesive interactive features like a live physics simulator, GPU shader lens, or interactive tool) where Stage 1 builds the complete real core engine + live rendering + direct manipulation in one coherent pass and Stage 2 layers tuning controls and visualizations on top; reserve 3 stages ONLY for true multi-subsystem overhauls (e.g., recreating a full game level or converting an app into a new genre with separate map/architecture, UI, and AI subsystems).";
 
     const sys = [
       "You are Tornus's universal Intent-to-Spec & Progressive Staged Planner for runtime-malleable software.",
       "Turn a concise human request into a crisp, faithful, app-agnostic progressive build plan grounded in TARGET_APP and CAPABILITIES.",
       stageGuidance,
       "Return ONLY raw JSON (no markdown fences, no commentary):",
-      '{"expand":true,"title":"<3-7 word plan title>","stages":[{"title":"<2-5 word stage title>","goal":"<1 short line describing what becomes live after this stage>","brief":"<40-75 word crisp plain-English spec with ONLY 3-4 concrete deliverables for THIS stage>"}]}',
+      '{"expand":true,"title":"<3-7 word plan title>","stages":[{"title":"<2-5 word stage title>","goal":"<1 short line describing what becomes live after this stage>","brief":"<45-85 word crisp plain-English spec with concrete deliverables for THIS stage>"}]}',
       "If the request is already a tiny unambiguous tweak that needs no planning, return {\"expand\":false,\"title\":\"\",\"stages\":[]}.",
       "Rules:",
       "- Keep internal reasoning tiny (under 50 words) and emit JSON immediately.",
       "- Write ONLY in clear plain English — NEVER invent internal function names, file paths, or code syntax.",
-      "- STRICT PER-STAGE BUDGET: every stage's `brief` MUST be 40–75 words and cover ONLY 3–4 concrete deliverables (never 8–12 sub-items!) so the live code engine ships each stage cleanly in 1–2 minutes without over-planning.",
-      "- EVERY stage MUST leave the running application complete, visual, and usable on its own:",
-      "  * Stage 1 = Foundation & Visual/Structural Shell (layout/aesthetic/environment/materials/base state).",
-      "  * Stage 2 = Core Interactivity & Primary Mechanics (controls/editing/gameplay/workflows stacking onto Stage 1).",
-      "  * Stage 3 (only if needed) = Intelligence, Progression, Audio/Micro-Polish, or Signature Finale (stacking onto Stages 1–2).",
+      "- STRICT PER-STAGE BUDGET: every stage's `brief` MUST be 45–85 words and cover ONLY 3–5 concrete deliverables so the live code engine ships each stage cleanly without over-planning.",
+      "- DEPENDENCY-ORDERED ENGINE-FIRST STAGING — EVERY stage MUST leave the running application real, visual, and usable on its own (NEVER plan a throwaway static illustration or CSS mockup in Stage 1 that Stage 2 has to rip out and replace!):",
+      "  * Stage 1 = Working Core Engine, Foundation & Direct Interaction: build the deepest foundational bones together in ONE coherent pass—the real live simulation/solver/data engine ticking on frames, persistent object lifecycle, live viewport rendering, and direct on-surface manipulation (such as grabbing, stretching, tearing, or editing) so nothing downstream ever has to retrofit Stage 1's substrate.",
+      "  * Stage 2 = Native Controls, Tuning & Toggleable Visualizations (or secondary mechanics): cleanly layer theme-matched sliders, presets, and optional diagnostic overlays (heatmaps, legends, metrics) directly onto Stage 1's already-running engine.",
+      "  * Stage 3 (ONLY for genuinely multi-subsystem worlds/overhauls) = Autonomous Intelligence, AI Cast, Progression, or Signature Finale stacking cleanly onto Stages 1–2.",
       "- EXPLICIT USER TRIGGERS & NON-DESTRUCTIVE UX: Whenever the user says 'let me turn X into Y', 'let me do X', or asks for a new mode/tool inside an existing app, ALWAYS plan a clearly labeled explicit UI trigger (a floating control panel button or toolbar toggle acting on the currently selected item) — NEVER hijack a core native app gesture with an invisible automatic side-effect. For real-time physics, live visual shaders, or continuous simulations inside an existing web app, plan a dedicated transparent 60fps overlay canvas + floating panel mounted cleanly in one place rather than hacking static document/vector shapes. DIRECT ON-OBJECT MANIPULATION: when the user asks to grab, drag, pull, or manipulate an object directly on screen, plan direct pointer grabbing anywhere on the object's surface—never restrict interaction to 2–3 isolated handle dots unless the user explicitly asked for handles.",
       ...(params.mode === "wrap"
         ? [
