@@ -1908,6 +1908,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     let reasoningBuf = "";
     let turnConsultedBank = null;
+    let stageHmrMarkMs = performance.now();
+    if (wrapHmrSyncTimer) {
+      window.clearTimeout(wrapHmrSyncTimer);
+      wrapHmrSyncTimer = null;
+    }
     activeAbortController = new AbortController();
     try {
       const resp =
@@ -1963,6 +1968,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             activeStageIdx = evt.stageIndex || 1;
             reasoningBuf = "";
             progressStart = performance.now();
+            stageHmrMarkMs = performance.now();
             renderStageStrip();
             progressPhase.textContent = "Stage " + evt.stageIndex + "/" + evt.totalStages + ": " + (evt.title || "Building...");
             if (evt.goal) thoughtStream.textContent = "Goal: " + evt.goal;
@@ -2064,6 +2070,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             if (rec && !(body && body.isAutoHeal) && Array.isArray(rec.filesChanged) && rec.filesChanged.length > 0) {
               armPostHmrWatch(rec.filesChanged);
             }
+            if (rec && Array.isArray(rec.filesChanged) && rec.filesChanged.length > 0) {
+              const commitMarkMs = Math.max(stageHmrMarkMs, performance.now() - 1200);
+              armWrapHmrDeliveryCheck(commitMarkMs, rec.filesChanged, "mut:" + (rec.id ?? Date.now()));
+            }
           } else if (evt.type === "error") {
             activeConsultingBankId = null;
             throw new Error(evt.message || "Mutation failed");
@@ -2104,6 +2114,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let postHmrErrors = [];
   let postHmrTimer = null;
   let postHmrVisualTimer = null;
+  let wrapHmrSyncTimer = null;
 
   function recordRuntimeError(source, message, file) {
     const cleanMsg = String(message || "Unknown runtime error").slice(0, 320);
@@ -2228,6 +2239,55 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         // Ignore cross-origin tainted canvases
       }
     }
+  }
+
+  function armWrapHmrDeliveryCheck(sincePerfMs, filesChanged, syncKey) {
+    if (${JSON.stringify(mode)} !== "wrap") return;
+    if (!Array.isArray(filesChanged) || filesChanged.length === 0) return;
+    const hasFrontendFile = filesChanged.some((f) =>
+      /\\.(m?[jt]sx?|css|scss|less|sass|html|vue|svelte)$/i.test(String(f || ""))
+    );
+    if (!hasFrontendFile) return;
+    try {
+      if (window.sessionStorage.getItem("tornus_wrap_hmr_synced") === syncKey) return;
+    } catch {
+      // ignore storage restrictions
+    }
+    if (wrapHmrSyncTimer) {
+      window.clearTimeout(wrapHmrSyncTimer);
+      wrapHmrSyncTimer = null;
+    }
+    wrapHmrSyncTimer = window.setTimeout(() => {
+      wrapHmrSyncTimer = null;
+      if (pageUnloading || busy) return;
+      const entries =
+        typeof performance !== "undefined" && typeof performance.getEntriesByType === "function"
+          ? performance.getEntriesByType("resource")
+          : [];
+      const basenames = filesChanged
+        .map((f) => String(f || "").split(/[\\\\/]/).pop() || "")
+        .filter((b) => b.length >= 3);
+      const sawHmrFetch = entries.some((entry) => {
+        if (!entry || typeof entry.startTime !== "number" || entry.startTime < sincePerfMs) return false;
+        const name = String(entry.name || "");
+        if (!name || name.includes("/api/tornus/") || name.includes("/@tornus/")) return false;
+        if (/([?&]t=\\d+|hot-update)/i.test(name)) return true;
+        return basenames.some((b) => name.includes(b));
+      });
+      if (sawHmrFetch) return;
+      try {
+        window.sessionStorage.setItem("tornus_wrap_hmr_synced", syncKey);
+      } catch {
+        // ignore
+      }
+      progressCard.classList.add("active");
+      progressPhase.textContent = "Syncing updated module...";
+      thoughtStream.textContent =
+        "External dev server did not push HMR for workspace file — reloading live view cleanly...";
+      window.setTimeout(() => {
+        if (!pageUnloading) window.location.reload();
+      }, 350);
+    }, 2000);
   }
 
   function armPostHmrWatch(filesChanged) {
@@ -3186,11 +3246,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   undoBtn.addEventListener("click", async () => {
     if (busy) return;
+    const undoMarkMs = performance.now();
     try {
       const r = await fetch("/api/tornus/undo", { method: "POST" });
       if (r.ok) {
         const data = await r.json();
         renderStatus(data.status);
+        if (Array.isArray(data?.revertedFiles) && data.revertedFiles.length > 0) {
+          armWrapHmrDeliveryCheck(undoMarkMs, data.revertedFiles, "undo:" + (data.undoneId ?? Date.now()));
+        }
       }
     } catch {
       // ignore

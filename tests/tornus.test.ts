@@ -1850,3 +1850,22 @@ test("Universal Post-HMR Visual Sanity Self-Heal, pre-unload toast suppression, 
   assert.match(sessSrc, /NEVER fake live conversation with static hardcoded dialogue arrays/);
   assert.match(sessSrc, /END-TO-END STATE-FLOW & STUB-REMOVAL CONTRACT/, "Stage 2/3 must enforce tracing input->state->consumer and removing Stage-1 placeholder guards");
 });
+
+test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invariant, and valid generated HUD JS", () => {
+  const worldHud = buildHudScript("world");
+  const wrapHud = buildHudScript("wrap");
+
+  // Both generated browser HUD bundles must parse cleanly as valid JavaScript
+  assert.doesNotThrow(() => new Function(worldHud), "world HUD script must parse as valid JS");
+  assert.doesNotThrow(() => new Function(wrapHud), "wrap HUD script must parse as valid JS");
+
+  // Missed-HMR check must only activate in wrap mode and inspect HMR resource fetches + undo
+  assert.match(wrapHud, /function armWrapHmrDeliveryCheck\(/);
+  assert.match(wrapHud, /if \("wrap" !== "wrap"\) return;/);
+  assert.match(worldHud, /if \("world" !== "wrap"\) return;/);
+  assert.match(wrapHud, /tornus_wrap_hmr_synced/);
+
+  const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
+  assert.match(sessSrc, /7\. HMR-SAFE LOOPS & EFFECTS:/, "Wrap system prompt must require ref-dispatched or revision-keyed loops across Fast Refresh");
+});
