@@ -1354,7 +1354,7 @@ export class TornusSession {
           const stageReasoningCap = isMultiStage
             ? 8_500
             : snapRoute?.scope === "quick_tweak"
-              ? 3_500
+              ? 5_000
               : 9_000;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
@@ -1518,12 +1518,15 @@ export class TornusSession {
               const repairRes = await this.client.chatStream(this.messages, {
                 runName: `tornus_repair_${stageTurnId}_p${repairPass}`,
                 maxTokens: 32_768,
-                ...(repairPass >= 2 ? { reasoningEffort: "low" as const } : {}),
-                maxReasoningTokens: canSurgicalPatchInMemory ? 2_200 : 3_800,
+                ...(canSurgicalPatchInMemory || repairPass >= 2 ? { reasoningEffort: "low" as const } : {}),
+                maxReasoningTokens: canSurgicalPatchInMemory ? 6_000 : 8_000,
                 timeoutMs: 300_000,
                 signal,
                 callbacks: {
                   onPhase: (phase) => {
+                    if (phase === "reasoning" || phase === "streaming") {
+                      this.lastCacheTouchAt = Date.now();
+                    }
                     const label =
                       phase === "reasoning"
                         ? `${stageTag}Self-repair (${repairPass}/2): Savant reasoning over error...`
@@ -2197,7 +2200,7 @@ export class TornusSession {
         runName: `tornus_discuss_${this.nextCoCreationTurnId}`,
         maxTokens: 2_048,
         reasoningEffort: "low",
-        maxReasoningTokens: 1_800,
+        maxReasoningTokens: 3_500,
         timeoutMs: 180_000,
         signal,
       });
