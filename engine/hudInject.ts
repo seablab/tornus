@@ -1010,7 +1010,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       </div>
       <div id="plan-grounding" class="plan-grounding"></div>
       <div id="plan-stages-list" class="plan-stages-list"></div>
-      <input id="plan-notes-input" class="plan-input" type="text" placeholder="Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..." />
+      <input id="plan-notes-input" class="plan-input" type="text" placeholder="${mode === "wrap" ? "Optional note or adjustment for Brain A (e.g., keep it minimal, dock on right edge)..." : "Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..."}" />
       <div class="plan-actions">
         <button id="plan-discuss-btn" class="btn-sm" style="border-color:rgba(167,139,250,0.55);color:#e9d8fd;">Discuss Plan First</button>
         <div style="display:flex;gap:6px;">

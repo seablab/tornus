@@ -1867,7 +1867,14 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
+  assert.match(sessSrc, /TOPOLOGY-SYNCED RENDERING:/, "Wrap system prompt must gate fills/heatmaps/strokes on live connectivity");
+  assert.match(sessSrc, /HUMAN-CALIBRATED DEFAULTS & TACTILE FEEL:/, "Wrap system prompt must calibrate default interaction feel and intuitive slider semantics");
   assert.match(sessSrc, /7\. HMR-SAFE LOOPS & EFFECTS:/, "Wrap system prompt must require ref-dispatched or revision-keyed loops across Fast Refresh");
+  assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid covering host sidebars");
+
+  const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /NATIVE HOST UI & HUMAN-CALIBRATED FEEL:/, "Wrap IntentExpander must plan native-themed, non-overlapping UI with intuitive default feel");
+  assert.doesNotMatch(wrapHud, /use dark glass panel/, "Wrap plan placeholder must not nudge dark-glass styling onto light host apps");
 
   // macOS + Node >= 22 dev server env must preload fsWatchCompat.cjs so legacy fsevents@2.3.x does not freeze HMR
   const macNode24 = buildDevServerEnv({}, {}, "darwin", "v24.20.0");
