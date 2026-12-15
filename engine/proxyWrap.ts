@@ -1,10 +1,42 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import type { FabricBankSpec } from "./cacheFabric";
 import type { MalleabilityTier } from "./manifest";
 import { createTornusHttpRuntime, type TornusHttpRuntime } from "./vitePlugin";
+
+/**
+ * Build child dev-server environment for `tornus wrap`.
+ * On macOS + Node >= 22, legacy native `fsevents@2.3.x` bindings used by chokidar v3
+ * (Vite 4/5, Webpack, etc.) can silently drop all filesystem events, freezing HMR and
+ * serving stale in-memory transforms. Preloading `fsWatchCompat.cjs` falls back cleanly
+ * to Node's native `fs.watch` without modifying a single file in the target app.
+ */
+export function buildDevServerEnv(
+  devEnv: Record<string, string>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  nodeVersion: string = process.version
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...baseEnv, BROWSER: "none", ...devEnv };
+  const major = Number.parseInt(nodeVersion.replace(/^v/i, "").split(".")[0] || "0", 10);
+  if (platform === "darwin" && major >= 22 && merged.TORNUS_KEEP_FSEVENTS !== "1") {
+    const shimPath = path.resolve(import.meta.dirname, "fsWatchCompat.cjs");
+    if (fs.existsSync(shimPath)) {
+      const flag = shimPath.includes(" ") ? `--require "${shimPath}"` : `--require ${shimPath}`;
+      const existing = String(merged.NODE_OPTIONS ?? "").trim();
+      if (!existing.includes("fsWatchCompat.cjs")) {
+        merged.NODE_OPTIONS = existing ? `${existing} ${flag}` : flag;
+      }
+      if (merged.CHOKIDAR_USEPOLLING === undefined) {
+        merged.CHOKIDAR_USEPOLLING = "false";
+      }
+    }
+  }
+  return merged;
+}
 
 export interface ProxyWrapOptions {
   port: number;
@@ -152,7 +184,7 @@ export async function startProxyWrapServer(opts: ProxyWrapOptions): Promise<Runn
     console.log(`[Tornus Proxy] Starting app dev server in ${cwd}: ${devCommand}`);
     child = spawn("sh", ["-c", devCommand], {
       cwd,
-      env: { ...process.env, BROWSER: "none", ...devEnv },
+      env: buildDevServerEnv(devEnv),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

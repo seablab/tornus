@@ -38,7 +38,7 @@ import {
   parseGroundingProbeJson,
   type PreBuildGroundingBundle,
 } from "../engine/preBuildGrounding";
-import { startProxyWrapServer } from "../engine/proxyWrap";
+import { buildDevServerEnv, startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { parseCoCreationReply, TornusSession } from "../engine/session";
 import { heuristicRoute } from "../engine/snapRouter";
@@ -1868,4 +1868,13 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
   assert.match(sessSrc, /7\. HMR-SAFE LOOPS & EFFECTS:/, "Wrap system prompt must require ref-dispatched or revision-keyed loops across Fast Refresh");
+
+  // macOS + Node >= 22 dev server env must preload fsWatchCompat.cjs so legacy fsevents@2.3.x does not freeze HMR
+  const macNode24 = buildDevServerEnv({}, {}, "darwin", "v24.20.0");
+  assert.match(String(macNode24.NODE_OPTIONS || ""), /fsWatchCompat\.cjs/, "macOS Node 24 must preload fsWatchCompat.cjs");
+  assert.equal(macNode24.CHOKIDAR_USEPOLLING, "false");
+  const linuxNode24 = buildDevServerEnv({}, {}, "linux", "v24.20.0");
+  assert.doesNotMatch(String(linuxNode24.NODE_OPTIONS || ""), /fsWatchCompat\.cjs/, "Linux must not preload macOS shim");
+  const optOut = buildDevServerEnv({ TORNUS_KEEP_FSEVENTS: "1" }, {}, "darwin", "v24.20.0");
+  assert.doesNotMatch(String(optOut.NODE_OPTIONS || ""), /fsWatchCompat\.cjs/, "TORNUS_KEEP_FSEVENTS=1 must opt out cleanly");
 });
