@@ -1866,9 +1866,12 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(wrapHud, /tornus_wrap_hmr_synced/);
   assert.match(wrapHud, /canvases:\s*canvasesInfo/, "HUD live snapshot must expose host canvas z-index stack");
   assert.match(wrapHud, /is occluded behind the host app's opaque <canvas>/, "Visual sanity probe must detect and auto-heal occluded overlay canvases");
+  assert.match(wrapHud, /inherited pointer-events: none from an overlay wrapper/, "Visual sanity probe must detect dead interactive grab targets inheriting pointer-events: none");
   assert.match(wrapHud, /MODE !== "wrap" && el\.id !== "controls-hint"/, "Wrap mode must not emit phantom top-right Tornus bar overlap warnings");
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /Upcoming stages \(substrate context ONLY/, "Stage 1 must receive 1-line read-only roadmap preview to pick the right foundational substrate");
+  assert.match(sessSrc, /const stageMaxTokens = 48_000;/, "Stage max_tokens must provide 48K headroom for reasoning + multi-file patches");
   assert.match(sessSrc, /dom\.canvases/, "Wrap system prompt must direct Savant to inspect dom.canvases z-index stack");
   assert.match(sessSrc, /Tornus docks at the bottom, NOT the top-right/, "Wrap system prompt must not warn about a phantom top-right Tornus bar");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");

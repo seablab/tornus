@@ -2309,6 +2309,39 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         }
       }
     }
+
+    // Universal dead-pointer check: catch interactive elements (cursor: grab/grabbing) silently inheriting pointer-events: none from an overlay wrapper
+    if (!autoHealedForLastTurn && document.body) {
+      const allNodes = document.body.querySelectorAll("*");
+      for (let i = 0; i < allNodes.length; i++) {
+        const el = allNodes[i];
+        if (el.id === "tornus-hud-host" || el.closest("#tornus-hud-host")) continue;
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
+        if (el.closest("button, a, label")) continue;
+        const st = window.getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.1) continue;
+        if (st.pointerEvents !== "none") continue;
+        if (st.cursor !== "grab" && st.cursor !== "grabbing") continue;
+        const parentSt = el.parentElement ? window.getComputedStyle(el.parentElement) : null;
+        if (!parentSt || parentSt.pointerEvents !== "none") continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 16) continue;
+        const cls = typeof el.className === "string" ? el.className.trim() : (el.getAttribute("class") || "");
+        autoHealedForLastTurn = true;
+        void submitInstruction(
+          "Post-HMR visual sanity self-heal: after applying your previous change to [" +
+            lastMutationFiles.join(", ") +
+            "], interactive element (<" +
+            el.tagName.toLowerCase() +
+            (cls ? ' class="' + cls.slice(0, 60) + '"' : "") +
+            ">, cursor=" +
+            st.cursor +
+            ") inherited pointer-events: none from an overlay wrapper, making it impossible for the user to grab or drag. Set explicit pointer-events: auto on that interactive surface/element (or wire capture-phase pointer listeners on the interactive canvas/window) so grabbing and dragging work immediately.",
+          { isAutoHeal: true }
+        );
+        return;
+      }
+    }
   }
 
   function armWrapHmrDeliveryCheck(sincePerfMs, filesChanged, syncKey) {
