@@ -1889,6 +1889,7 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.equal(shouldExpandIntent({ instruction: "Move Tornus HUD bar to top", enabled: true, snapRoute: highConfHud }), false, "Live Snap hud_ui >=90% must take HUD fast-path");
   assert.match(sessSrc, /Tornus docks at the bottom, NOT the top-right/, "Wrap system prompt must not warn about a phantom top-right Tornus bar");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
+  assert.match(sessSrc, /HOST TOOL RESPECT & NARROW-PHASE HIT-TESTING:/, "Wrap system prompt must respect host active drawing tools and require narrow-phase grab radius checks");
   assert.match(sessSrc, /PERSISTENT KEYED LIFECYCLE:/, "Wrap system prompt must persist converted items across deselection");
   assert.match(sessSrc, /TOPOLOGY-SYNCED RENDERING:/, "Wrap system prompt must gate fills/heatmaps/strokes on live connectivity");
   assert.match(sessSrc, /HUMAN-CALIBRATED DEFAULTS & EXPERIENTIAL CRAFT:/, "Wrap system prompt must calibrate experiential realism and default interaction feel");
