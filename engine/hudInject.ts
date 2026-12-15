@@ -2170,8 +2170,26 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const pctx = probeCanvas.getContext("2d", { willReadFrequently: true });
     if (!pctx) return;
 
+    const getEffectiveZ = (el) => {
+      let cur = el;
+      let ownZ = Number.parseInt(window.getComputedStyle(el).zIndex, 10);
+      if (Number.isNaN(ownZ)) ownZ = 0;
+      let topCtxZ = ownZ;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const st = window.getComputedStyle(cur);
+        const z = Number.parseInt(st.zIndex, 10);
+        if (st.position !== "static" && !Number.isNaN(z)) {
+          topCtxZ = z;
+        }
+        cur = cur.parentElement;
+      }
+      return topCtxZ;
+    };
+
     const canvases = Array.from(document.querySelectorAll("canvas"));
-    for (const c of canvases) {
+    const measuredCanvases = [];
+    for (let ci = 0; ci < canvases.length; ci++) {
+      const c = canvases[ci];
       if (c.closest("#tornus-hud-host")) continue;
       const style = window.getComputedStyle(c);
       if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.05) continue;
@@ -2183,7 +2201,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         pctx.clearRect(0, 0, 10, 10);
         pctx.drawImage(c, 0, 0, 10, 10);
         const data = pctx.getImageData(0, 0, 10, 10).data;
-        let sumR = 0, sumG = 0, sumB = 0, sumA = 0, n = 0;
+        let sumR = 0, sumG = 0, sumB = 0, sumA = 0, maxA = 0, n = 0;
         const samples = [];
         const buckets = new Set();
         // Sample interior 8x8 grid (x=1..8, y=1..8) so decorative outer borders/frames don't mask a blank interior
@@ -2192,12 +2210,24 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             const idx = (y * 10 + x) * 4;
             const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
             sumR += r; sumG += g; sumB += b; sumA += a; n++;
+            if (a > maxA) maxA = a;
             samples.push([r, g, b]);
             buckets.add((r >> 3) + "," + (g >> 3) + "," + (b >> 3));
           }
         }
         const avgA = sumA / Math.max(1, n);
-        // Transparent overlays & default preserveDrawingBuffer:false WebGL canvases return avgA ~= 0 -> skip cleanly!
+        const ownZ = Number.parseInt(style.zIndex, 10);
+        measuredCanvases.push({
+          cls: typeof c.className === "string" ? c.className.trim().slice(0, 48) : "",
+          rect,
+          ownZ: Number.isNaN(ownZ) ? 0 : ownZ,
+          effectiveZ: getEffectiveZ(c),
+          domOrder: ci,
+          avgA,
+          maxA,
+          pointerEvents: style.pointerEvents || "auto",
+        });
+        // Transparent overlays & default preserveDrawingBuffer:false WebGL canvases return avgA ~= 0 -> skip monochrome check!
         if (avgA < 240) continue;
         const meanR = sumR / n, meanG = sumG / n, meanB = sumB / n;
         // Skip deliberately blank pure-white drawing boards in wrap mode
@@ -2237,6 +2267,46 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         }
       } catch {
         // Ignore cross-origin tainted canvases
+      }
+    }
+
+    // Universal occluded-overlay check: detect a transparent overlay <canvas> buried behind an opaque host <canvas>
+    if (!autoHealedForLastTurn && measuredCanvases.length >= 2) {
+      const opaques = measuredCanvases.filter((m) => m.avgA >= 240);
+      const overlays = measuredCanvases.filter(
+        (m) => m.avgA < 240 && (m.maxA > 0 || m.pointerEvents === "none")
+      );
+      for (const ov of overlays) {
+        const blocker = opaques.find((op) => {
+          if (!rectsOverlap(ov.rect, op.rect)) return false;
+          const overlapW = Math.max(0, Math.min(ov.rect.right, op.rect.right) - Math.max(ov.rect.left, op.rect.left));
+          const overlapH = Math.max(0, Math.min(ov.rect.bottom, op.rect.bottom) - Math.max(ov.rect.top, op.rect.top));
+          const cov = (overlapW * overlapH) / Math.max(1, ov.rect.width * ov.rect.height);
+          if (cov < 0.7) return false;
+          return ov.effectiveZ < op.effectiveZ || (ov.effectiveZ === op.effectiveZ && ov.domOrder < op.domOrder);
+        });
+        if (blocker) {
+          autoHealedForLastTurn = true;
+          void submitInstruction(
+            "Post-HMR visual sanity self-heal: after applying your previous change to [" +
+              lastMutationFiles.join(", ") +
+              "], the overlay <canvas> (" +
+              (ov.cls || "overlay canvas") +
+              ", z-index=" +
+              ov.ownZ +
+              ") is occluded behind the host app's opaque <canvas> (" +
+              (blocker.cls || "host canvas") +
+              ", z-index=" +
+              blocker.ownZ +
+              "). Raise the overlay <canvas> z-index strictly above " +
+              blocker.effectiveZ +
+              " (e.g., z-index: " +
+              (blocker.effectiveZ + 2) +
+              ", still below interactive UI controls) so the live overlay visuals are visible on screen.",
+            { isAutoHeal: true }
+          );
+          return;
+        }
       }
     }
   }
@@ -2329,6 +2399,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const headings = [];
     const controls = [];
     const fixedOverlays = [];
+    const canvasesInfo = [];
     const layoutWarnings = [];
     let domNodes = 0;
     let canvasCount = 0;
@@ -2348,6 +2419,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) continue;
+
+        if (tag === "CANVAS" && canvasesInfo.length < 8 && rect.width >= 120 && rect.height >= 80) {
+          const parsedZ = Number.parseInt(style.zIndex, 10);
+          canvasesInfo.push({
+            cls: typeof el.className === "string" ? el.className.trim().slice(0, 48) : "",
+            zIndex: Number.isNaN(parsedZ) ? 0 : parsedZ,
+            w: Math.round(rect.width),
+            h: Math.round(rect.height),
+            pointerEvents: style.pointerEvents || "auto",
+          });
+        }
 
         if ((tag === "H1" || tag === "H2" || tag === "H3") && headings.length < 10) {
           const txt = (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 64);
@@ -2391,7 +2473,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             if (rect.bottom > vh + 4 || rect.right > vw + 4) {
               layoutWarnings.push("Fixed overlay " + (el.id || tag) + " overflows viewport (" + Math.round(rect.right) + "x" + Math.round(rect.bottom) + " vs " + vw + "x" + vh + ")");
             }
-            if (el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, topRightSafe)) {
+            if (MODE !== "wrap" && el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, topRightSafe)) {
               layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus top-right bar (use top >= 68px)");
             }
             if (el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, bottomDockSafe)) {
@@ -2408,6 +2490,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       viewport: { width: vw, height: vh },
       domNodes,
       canvasCount,
+      canvases: canvasesInfo,
       headings,
       controls,
       fixedOverlays,

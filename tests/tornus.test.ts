@@ -1864,8 +1864,13 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(wrapHud, /if \("wrap" !== "wrap"\) return;/);
   assert.match(worldHud, /if \("world" !== "wrap"\) return;/);
   assert.match(wrapHud, /tornus_wrap_hmr_synced/);
+  assert.match(wrapHud, /canvases:\s*canvasesInfo/, "HUD live snapshot must expose host canvas z-index stack");
+  assert.match(wrapHud, /is occluded behind the host app's opaque <canvas>/, "Visual sanity probe must detect and auto-heal occluded overlay canvases");
+  assert.match(wrapHud, /MODE !== "wrap" && el\.id !== "controls-hint"/, "Wrap mode must not emit phantom top-right Tornus bar overlap warnings");
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
+  assert.match(sessSrc, /dom\.canvases/, "Wrap system prompt must direct Savant to inspect dom.canvases z-index stack");
+  assert.match(sessSrc, /Tornus docks at the bottom, NOT the top-right/, "Wrap system prompt must not warn about a phantom top-right Tornus bar");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
   assert.match(sessSrc, /PERSISTENT KEYED LIFECYCLE:/, "Wrap system prompt must persist converted items across deselection");
   assert.match(sessSrc, /TOPOLOGY-SYNCED RENDERING:/, "Wrap system prompt must gate fills/heatmaps/strokes on live connectivity");
@@ -1875,6 +1880,7 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid private host form widgets");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /DIRECT ON-OBJECT MANIPULATION:/, "IntentExpander must plan direct on-surface grabbing rather than isolated handle dots");
   assert.match(expSrc, /PERSISTENT OBJECT LIFECYCLE & EXPERIENTIAL CRAFT:/, "Wrap IntentExpander must plan persistent converted items and toggleable diagnostic overlays");
   assert.match(expSrc, /NATIVE HOST UI & HUMAN-CALIBRATED FEEL:/, "Wrap IntentExpander must plan native-themed, non-overlapping UI with intuitive default feel");
   assert.doesNotMatch(wrapHud, /use dark glass panel/, "Wrap plan placeholder must not nudge dark-glass styling onto light host apps");
