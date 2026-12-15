@@ -245,10 +245,12 @@ export function formatGroundingForExpander(
     );
   }
 
-  // Only emit speculative pre-fetch checklist when rich verified walkthrough/blueprint text wasn't retrieved
-  if (totalRefChars < 1200 && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+  // In wrap mode, ALWAYS preserve experiential/lifecycle fidelityChecklist; in world mode only emit when rich walkthrough text wasn't retrieved
+  if ((mode === "wrap" || totalRefChars < 1200) && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
     parts.push(
-      `FIDELITY & SPATIAL CHECKLIST (make sure the stages deliver these recognizable landmarks, vantage points, and mechanics faithfully):\n` +
+      (mode === "wrap"
+        ? `EXPERIENTIAL & LIFECYCLE INTENT ANCHORS (make sure the stages deliver this authentic look, persistence lifecycle, and interactive feel):\n`
+        : `FIDELITY & SPATIAL CHECKLIST (make sure the stages deliver these recognizable landmarks, vantage points, and mechanics faithfully):\n`) +
         bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
     );
   }
@@ -294,9 +296,11 @@ export function formatGroundingForExecutor(
   }
 
   const totalExecRefChars = bundle.references.reduce((s, r) => s + r.blueprint.length, 0);
-  if (totalExecRefChars < 1200 && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
+  if ((mode === "wrap" || totalExecRefChars < 1200) && bundle.fidelityChecklist && bundle.fidelityChecklist.length > 0) {
     parts.push(
-      `FIDELITY & LAYOUT INVARIANTS (deliver these specific recognizable spatial/visual/mechanical anchors faithfully):\n` +
+      (mode === "wrap"
+        ? `EXPERIENTIAL & LIFECYCLE INTENT INVARIANTS (deliver this authentic physical/visual feel, persistent object lifecycle, and toggleable overlays faithfully):\n`
+        : `FIDELITY & LAYOUT INVARIANTS (deliver these specific recognizable spatial/visual/mechanical anchors faithfully):\n`) +
         bundle.fidelityChecklist.map((c) => `- ${c}`).join("\n")
     );
   }
@@ -415,18 +419,27 @@ export class PreBuildGrounder {
         ? `For 3D scenes, request up to 4 concrete CC0 Poly Haven assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (concrete, stone, asphalt, metal, wood, snow), and 1-2 "model" (real props like "barrel", "crate", "lamp post", "tree", "bench", "rock"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names like "GoldenEye soldier" in Poly Haven!).`
         : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs) if the user explicitly asks for real external photography, portraits, planets, maps, or historical diagrams—NEVER request 3D PBR "texture" or "model" assets for 2D simulations, physics, UI tools, or editors! When the user explicitly asks for a multi-item real photo set (e.g. multiple planets or landmarks), emit 3-4 DISTINCT specific "image" queries. Return [] for pure code/UI/physics/shader/data tools.`;
 
+    const checklistHint =
+      params.mode === "wrap"
+        ? "- fidelityChecklist (3-5 concrete bullets): unpack the user's IMPLICIT experiential and lifecycle expectations so the feature feels unmistakably real rather than a sterile grid/tech-demo: (1) sensory & physical authenticity (what makes a human instantly recognize and feel it—e.g. natural scalloped drape/folds/sway from discrete anchor points rather than a flat rigid grid, smooth responsive manipulation), (2) persistent object lifecycle (converted/created items persist live on canvas in a keyed collection even after deselection or using other tools, hiding the static original until reverted—never vanishing or resetting on deselect), (3) optional diagnostic overlays (heatmaps/wireframes/metrics ship with an explicit toggle switch so the natural look shines first), (4) responsive defaults that work effortlessly on a casual drag."
+        : "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable zone-by-zone map progression, iconic silhouettes, atmospheric lighting/color mood, and signature mechanics so the build feels unmistakable rather than generic! When converting/reimagining the CURRENT running scene or app (e.g. 'turn this courtyard into an isometric game'), inspect LIVE_SCENE_INVENTORY and automatically include every currently live character, prop, and signature behavior so nothing already on screen gets dropped.";
+    const refQueryHint =
+      params.mode === "wrap"
+        ? '- referenceQueries (0-2 items): ONLY add when the user explicitly names a specific real-world subject, historical figure, planet, place, or technical standard where external factual lookup adds real value. Return [] for standard interactive software/physics/UI/simulation features (like cloth, fluids, particles, charts, or editors) so we stay fast and rely on experiential intent anchors instead of textbook articles.'
+        : '- referenceQueries (0-3 items): ONLY add when referencing a real game level, fictional location, landmark, historical subject, or scientific/engineering system. CRITICAL SOURCE SELECTION: for ANY video game level/mission/map, query BOTH `"wikiHost":"strategywiki.org"` (for zone-by-zone walkthrough/map layout) AND the franchise Fandom wiki `"wikiHost":"<franchise>.fandom.com"` (e.g., `goldeneye.fandom.com`, `zelda.fandom.com`, `half-life.fandom.com`, `counterstrike.fandom.com`, `halo.fandom.com` — which also supply real level reference screenshots for automatic color/mood extraction!); for real-world landmarks/science/history, use `"wikiHost":"en.wikipedia.org"`. Return [] for generic UI/abstract prompts.';
+
     const sys = [
       "You are Tornus's universal Pre-Build Grounding & Intent Analyzer for runtime-malleable software.",
       "Given USER_REQUEST and APP_MODE, decide four things in ONE tiny JSON object (no markdown fences):",
-      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","fidelityChecklist":["<concrete landmark, starting vantage point, architectural silhouette, color/lighting mood, or signature mechanic the user expects>"],"referenceQueries":[{"topic":"<exact page/subject title>","focus":"<zone progression, level layout, architecture, enemies, weapons, specs>","wikiHost":"en.wikipedia.org|strategywiki.org|<franchise>.fandom.com"}],"assetQueries":[{"query":"<simple 1-3 word CC0/Wikimedia search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
+      '{"sceneIntent":"additive|replace_world|replace_feature","sceneIntentReason":"<short reason>","fidelityChecklist":["<concrete experiential, lifecycle, visual, or mechanical anchor the user expects>"],"referenceQueries":[{"topic":"<exact page/subject title>","focus":"<zone progression, level layout, architecture, enemies, weapons, specs>","wikiHost":"en.wikipedia.org|strategywiki.org|<franchise>.fandom.com"}],"assetQueries":[{"query":"<simple 1-3 word CC0/Wikimedia search term>","kind":"hdri|texture|model|image","purpose":"<where used>"}]}',
       "Rules:",
       "- Keep internal reasoning tiny (<45 words) and emit JSON immediately.",
       "- sceneIntent:",
       '  * "replace_world" (ONLY in world mode): user wants a distinct full scene, recreated game level, real-world landmark/environment, or complete world conversion where the starter stone courtyard & floating orb should be cleanly hidden (Undo restores it).',
       '  * "replace_feature": user asks to redesign/replace a specific existing component or subsystem.',
       '  * "additive": user wants to add a feature, tool, prop, NPC, vehicle, or panel onto the existing app/world.',
-      "- fidelityChecklist (0-5 concrete bullets): when recreating a known game level, real landmark, or domain-authentic tool, list the exact recognizable zone-by-zone map progression, iconic silhouettes, atmospheric lighting/color mood, and signature mechanics so the build feels unmistakable rather than generic! When converting/reimagining the CURRENT running scene or app (e.g. 'turn this courtyard into an isometric game'), inspect LIVE_SCENE_INVENTORY and automatically include every currently live character, prop, and signature behavior so nothing already on screen gets dropped.",
-      '- referenceQueries (0-3 items): ONLY add when referencing a real game level, fictional location, landmark, historical subject, or scientific/engineering system. CRITICAL SOURCE SELECTION: for ANY video game level/mission/map, query BOTH `"wikiHost":"strategywiki.org"` (for zone-by-zone walkthrough/map layout) AND the franchise Fandom wiki `"wikiHost":"<franchise>.fandom.com"` (e.g., `goldeneye.fandom.com`, `zelda.fandom.com`, `half-life.fandom.com`, `counterstrike.fandom.com`, `halo.fandom.com` — which also supply real level reference screenshots for automatic color/mood extraction!); for real-world landmarks/science/history, use `"wikiHost":"en.wikipedia.org"`. Return [] for generic UI/abstract prompts.',
+      checklistHint,
+      refQueryHint,
       `- assetQueries (0-4 items): ${assetHint}`,
     ].join("\n");
 
