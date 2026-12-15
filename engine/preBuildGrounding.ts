@@ -7,7 +7,7 @@ import type {
   VisualPaletteSample,
 } from "./knowledgePipeline";
 import { SavantClient } from "./savantClient";
-import type { SnapRouteDecision } from "./snapRouter";
+import { SNAP_CASCADE_CONFIDENCE_THRESHOLD, type SnapRouteDecision } from "./snapRouter";
 
 export type SceneIntent = "additive" | "replace_world" | "replace_feature";
 
@@ -396,14 +396,18 @@ export class PreBuildGrounder {
     mode: "world" | "wrap";
     manifestName?: string | null;
     scope?: SnapRouteDecision["scope"];
+    scopeConfidence?: number;
     liveInventory?: string;
     signal?: AbortSignal;
   }): Promise<PreBuildGroundingBundle> {
     const clean = params.instruction.trim();
     const t0 = performance.now();
     const explicit = detectExplicitSceneIntent(clean, params.mode);
+    const highConfQuickTweak =
+      params.scope === "quick_tweak" &&
+      (params.scopeConfidence ?? 0) >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
 
-    if (!clean || clean.length < 14 || params.scope === "quick_tweak") {
+    if (!clean || clean.length < 14 || highConfQuickTweak) {
       return {
         sceneIntent: explicit?.intent ?? "additive",
         sceneIntentReason: explicit?.reason ?? "Quick tweak or short prompt — additive.",
@@ -443,10 +447,11 @@ export class PreBuildGrounder {
       `- assetQueries (0-4 items): ${assetHint}`,
     ].join("\n");
 
+    const snapTrusted = (params.scopeConfidence ?? 0) >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
     const userMsg = [
       `APP_MODE: ${params.mode}`,
       `TARGET_APP: ${params.manifestName || params.mode}`,
-      `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
+      `SNAP_SCOPE: ${snapTrusted && params.scope ? `${params.scope} (${Math.round((params.scopeConfidence ?? 0) * 100)}%)` : "escalated_to_savant (<90%)"}`,
       ...(params.liveInventory ? [`LIVE_SCENE_INVENTORY:\n${params.liveInventory}`] : []),
       `USER_REQUEST: ${clean.slice(0, 900)}`,
     ].join("\n");

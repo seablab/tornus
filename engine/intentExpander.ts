@@ -1,6 +1,6 @@
 import type { TornusConfig } from "./config";
 import { SavantClient } from "./savantClient";
-import type { SnapRouteDecision } from "./snapRouter";
+import { SNAP_CASCADE_CONFIDENCE_THRESHOLD, type SnapRouteDecision } from "./snapRouter";
 
 export interface SpecStage {
   title: string;
@@ -37,9 +37,18 @@ export function shouldExpandIntent(params: {
   if (!params.enabled || params.isAutoHeal) return false;
   const clean = params.instruction.trim();
   if (clean.length < 10 || clean.length > 1200) return false;
-  if (params.snapRoute?.surface === "hud_ui") return false;
-  if (params.snapRoute?.scope === "quick_tweak") return false;
-  if (!params.snapRoute && clean.length < 70 && TINY_TWEAK_RE.test(clean)) return false;
+  const rt = params.snapRoute;
+  const hudTrusted =
+    rt &&
+    rt.surface === "hud_ui" &&
+    (rt.fallback || rt.surfaceConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD);
+  if (hudTrusted) return false;
+  const quickTweakTrusted =
+    rt &&
+    rt.scope === "quick_tweak" &&
+    (rt.fallback || rt.scopeConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD);
+  if (quickTweakTrusted) return false;
+  if (!rt && clean.length < 70 && TINY_TWEAK_RE.test(clean)) return false;
   return true;
 }
 
@@ -158,9 +167,10 @@ export class IntentExpander {
         ? "Interactive real-time 3D WebGL world (Three.js + JSM Sky/Water/Reflector/MarchingCubes, Cannon-es physics, Tone.js procedural synth/sound effects, Layer-1 CC0 Asset Bridge for real PBR materials / HDRI skies / GLTF models / open images, SubQ Snap real-time NPC decision making, custom HUD overlays & input controls)."
         : "Live interactive software application (direct UI/component/logic editing, live hot-reload, state management, keyboard shortcuts, data visualization, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media).";
 
+    const snapScopeTrusted = (params.scopeConfidence ?? 0) >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
     const isHighConfSingle =
+      snapScopeTrusted &&
       params.scope === "single_feature" &&
-      (params.scopeConfidence ?? 0) >= 0.8 &&
       clean.length <= 150;
     const stageGuidance = isHighConfSingle
       ? "This looks like a tightly scoped single-layer feature: return 1 clean stage (only use 2 if it cleanly separates a real live core engine/interaction layer from a distinct control panel or diagnostic overlay)."
@@ -193,10 +203,14 @@ export class IntentExpander {
       "- Stay 100% faithful to the user's request; enrich concrete clarity without inventing unrelated scope creep.",
     ].join("\n");
 
+    const scopeLine =
+      snapScopeTrusted && params.scope
+        ? `SNAP_SCOPE: ${params.scope} (${Math.round((params.scopeConfidence ?? 0) * 100)}% confident — Snap >=90% cascade)`
+        : `SNAP_SCOPE: uncertain (Snap ${Math.round((params.scopeConfidence ?? 0) * 100)}% < 90% — escalated to Savant to judge scope & stages)`;
     const userMsg = [
       `APP_MODE: ${params.mode}`,
       `TARGET_APP: ${params.manifestName || params.mode}`,
-      `SNAP_SCOPE: ${params.scope ?? "unknown"}`,
+      scopeLine,
       `CAPABILITIES: ${params.capabilitiesSummary || defaultCaps}`,
       `EXISTING_SURFACE: ${(params.existingModules ?? []).slice(0, 24).join(", ") || "(starter)"}`,
       ...(params.liveInventory ? [`LIVE_SCENE_INVENTORY (currently live on screen — preserve continuity when converting/reimagining!):\n${params.liveInventory}`] : []),

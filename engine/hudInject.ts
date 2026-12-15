@@ -1953,7 +1953,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             const rt = evt.route;
             const showSnap = !lastStatusSnapshot?.hudTheme || lastStatusSnapshot.hudTheme.showSnapRoutePill !== false;
             if (showSnap) {
-              snapRoutePill.textContent = "SNAP " + rt.latencyMs + "ms · " + rt.scope + " (" + Math.round((rt.scopeConfidence || 0) * 100) + "%)";
+              const pct = Math.round((rt.scopeConfidence || 0) * 100);
+              const escalated = Boolean(rt.escalatedToSavant || (rt.scopeConfidence || 0) < 0.9);
+              snapRoutePill.textContent = escalated
+                ? "SNAP " + rt.latencyMs + "ms · escalated (" + pct + "% < 90%)"
+                : "SNAP " + rt.latencyMs + "ms · " + rt.scope + " (" + pct + "%)";
               snapRoutePill.style.display = "";
             }
           } else if (evt.type === "spec_expanded") {

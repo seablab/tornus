@@ -41,7 +41,7 @@ import {
 import { buildDevServerEnv, startProxyWrapServer } from "../engine/proxyWrap";
 import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { parseCoCreationReply, TornusSession } from "../engine/session";
-import { heuristicRoute } from "../engine/snapRouter";
+import { heuristicRoute, SNAP_CASCADE_CONFIDENCE_THRESHOLD } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -1058,8 +1058,8 @@ test("IntentExpander gate, JSON parser, and zero-cache-bust Auto-Spec toggle beh
   // Verify 450s socket idle timeout, recalibrated reasoning breaker, & HUD stage strip wiring
   const sessionSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessionSrc, /timeoutMs:\s*450_000/, "Live mutations must allow 450s socket idle tolerance");
-  assert.match(sessionSrc, /8_500/, "Multi-stage reasoning breaker must allow healthy 13K-17K Stage-1 wrap builds");
-  assert.match(sessionSrc, /9_000/, "Complex single-stage reasoning breaker must allow healthy Turn-1 builds");
+  assert.match(sessionSrc, /const stageReasoningCap: number \| undefined = undefined;/, "Foundational passes must not abort mid-thought with an arbitrary client reasoning cutoff");
+  assert.match(sessionSrc, /useLightReasoning \? \{ reasoningEffort: "low" as const \} : \{\}/, "Dependent Stage 2+ and >=90% quick tweaks must run fast low reasoning");
   assert.match(sessionSrc, /type:\s*"stage_done"/, "Session must emit stage_done after each progressive stage");
   const hudJs = buildHudScript("world");
   assert.match(hudJs, /stage-strip/, "HUD must render progressive stage chips");
@@ -1871,8 +1871,22 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /Upcoming stages \(substrate context ONLY/, "Stage 1 must receive 1-line read-only roadmap preview to pick the right foundational substrate");
-  assert.match(sessSrc, /const stageMaxTokens = 48_000;/, "Stage max_tokens must provide 48K headroom for reasoning + multi-file patches");
+  assert.match(sessSrc, /const useLightReasoning = isDependentStage \|\| highConfQuickTweak;/, "Asymmetric reasoning must run Stage 1 deep and Stage 2+ / >=90% quick_tweak light");
+  assert.match(sessSrc, /const stageMaxTokens = useLightReasoning \? 32_768 : 48_000;/, "Foundational Stage 1 must retain full 48K output headroom");
+  assert.match(sessSrc, /const stageReasoningCap: number \| undefined = undefined;/, "Foundational Stage 1 must not abort mid-thought with an arbitrary client reasoning cutoff");
+  assert.match(sessSrc, /SNAP_CASCADE_CONFIDENCE_THRESHOLD/, "Session must enforce 90% Snap cascade confidence gate");
   assert.match(sessSrc, /dom\.canvases/, "Wrap system prompt must direct Savant to inspect dom.canvases z-index stack");
+
+  // Calibrated >=90% Snap cascade tests (live fallback=false)
+  assert.equal(SNAP_CASCADE_CONFIDENCE_THRESHOLD, 0.9);
+  const lowConfTweak = { ...heuristicRoute({ instruction: "Make cloth", hasSpecialist: false }), fallback: false, scope: "quick_tweak" as const, scopeConfidence: 0.78, surface: "content_2a" as const, surfaceConfidence: 0.8 };
+  const highConfTweak = { ...lowConfTweak, scopeConfidence: 0.94 };
+  const lowConfHud = { ...lowConfTweak, scope: "single_feature" as const, surface: "hud_ui" as const, surfaceConfidence: 0.78 };
+  const highConfHud = { ...lowConfHud, surfaceConfidence: 0.95 };
+  assert.equal(shouldExpandIntent({ instruction: "Let me turn rectangles into hanging fabric", enabled: true, snapRoute: lowConfTweak }), true, "Live Snap quick_tweak <90% must escalate to Savant planner");
+  assert.equal(shouldExpandIntent({ instruction: "Change the orb color to gold", enabled: true, snapRoute: highConfTweak }), false, "Live Snap quick_tweak >=90% must take fast-path");
+  assert.equal(shouldExpandIntent({ instruction: "Move the fabric panel to the right", enabled: true, snapRoute: lowConfHud }), true, "Live Snap hud_ui <90% must escalate to Savant");
+  assert.equal(shouldExpandIntent({ instruction: "Move Tornus HUD bar to top", enabled: true, snapRoute: highConfHud }), false, "Live Snap hud_ui >=90% must take HUD fast-path");
   assert.match(sessSrc, /Tornus docks at the bottom, NOT the top-right/, "Wrap system prompt must not warn about a phantom top-right Tornus bar");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
   assert.match(sessSrc, /PERSISTENT KEYED LIFECYCLE:/, "Wrap system prompt must persist converted items across deselection");

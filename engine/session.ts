@@ -32,7 +32,11 @@ import {
   type ChatMessage,
   type SavantUsage,
 } from "./savantClient";
-import type { SnapRouteDecision, SnapRouter } from "./snapRouter";
+import {
+  SNAP_CASCADE_CONFIDENCE_THRESHOLD,
+  type SnapRouteDecision,
+  type SnapRouter,
+} from "./snapRouter";
 import type { SpecialistBrain, SpecialistStatus } from "./specialist";
 
 export interface MutationTurnRecord {
@@ -934,9 +938,16 @@ export class TornusSession {
         onEvent?.({ type: "snap_route", route: snapRoute });
       }
 
-      // 2. Safe Malleable HUD Fast-Path: if Snap detected a request targeting Tornus's own HUD presentation
-      //    (never touching the frozen recovery plane!), reshape HUD theme cleanly in ~3-8s!
-      if (snapRoute && snapRoute.surface === "hud_ui" && snapRoute.surfaceConfidence >= 0.72 && this.hudTheme) {
+      // 2. Safe Malleable HUD Fast-Path: only trust Snap's HUD routing at >= 90% cascade confidence;
+      //    below 90%, escalate cleanly to Savant rather than hijacking an app UI request!
+      const snapScopeTrusted = Boolean(
+        snapRoute && !snapRoute.fallback && snapRoute.scopeConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD
+      );
+      const snapSurfaceTrusted = Boolean(
+        snapRoute && !snapRoute.fallback && snapRoute.surfaceConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD
+      );
+      const highConfQuickTweak = Boolean(snapScopeTrusted && snapRoute?.scope === "quick_tweak");
+      if (snapRoute && snapRoute.surface === "hud_ui" && snapSurfaceTrusted && this.hudTheme) {
         onEvent?.({
           type: "phase",
           phase: "hud_shaping",
@@ -976,11 +987,11 @@ export class TornusSession {
       }
 
       const est = this.getEstimatedMutationRangeMs(cleanInstruction);
-      if (snapRoute?.scope === "quick_tweak") {
+      if (highConfQuickTweak) {
         est.minMs = Math.max(5_000, Math.round(est.minMs * 0.45));
         est.midMs = Math.max(8_000, Math.round(est.midMs * 0.5));
         est.maxMs = Math.max(15_000, Math.round(est.maxMs * 0.55));
-      } else if (snapRoute?.scope === "multi_system") {
+      } else if (snapScopeTrusted && snapRoute?.scope === "multi_system") {
         est.minMs = Math.round(est.minMs * 1.15);
         est.midMs = Math.round(est.midMs * 1.25);
         est.maxMs = Math.round(est.maxMs * 1.35);
@@ -997,7 +1008,7 @@ export class TornusSession {
         cleanInstruction.startsWith(this.lastPlannedGrounding.instruction.slice(0, 60))
       ) {
         activeGrounding = { ...this.lastPlannedGrounding.bundle };
-      } else if (!opts?.isAutoHeal && snapRoute?.scope !== "quick_tweak" && cleanInstruction.length >= 14) {
+      } else if (!opts?.isAutoHeal && !highConfQuickTweak && cleanInstruction.length >= 14) {
         onEvent?.({
           type: "phase",
           phase: "grounding",
@@ -1011,6 +1022,7 @@ export class TornusSession {
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
+          scopeConfidence: snapRoute?.scopeConfidence,
           liveInventory: this.formatLiveInventorySummary(liveState),
           signal,
         });
@@ -1280,15 +1292,18 @@ export class TornusSession {
         const resolvedState =
           (qIdx === 0 ? liveState : undefined) ?? (await this.adapter.snapshot()) ?? undefined;
 
+        const isDependentStage = isMultiStage && item.stageIndex >= 2;
         const latencyGovernorHint = isMultiStage
-          ? `\nLATENCY GOVERNOR (Progressive Stage ${item.stageIndex}/${item.totalStages}): Focused additive stage (3–5 deliverables). Keep internal reasoning brief (~180–350 words max)—confirm Turn-1 APIs, do NOT rehearse full code inside thinking, and stream clean runnable code promptly.`
-          : snapRoute
+          ? isDependentStage
+            ? `\nLATENCY GOVERNOR (Dependent Stage ${item.stageIndex}/${item.totalStages} · low-effort fast pass): Stage 1's foundational engine and API are ALREADY LIVE on disk. Keep reasoning concise and wire controls, tuning, or overlays directly onto Stage 1's existing exports.`
+            : `\nLATENCY GOVERNOR (Foundational Stage 1/${item.totalStages} · deep-architecture pass): Nail the core live simulation/data model, coordinate alignment, persistent lifecycle, and direct interaction cleanly on the first try—avoid drafting full duplicate code inside thinking, then stream clean runnable code.`
+          : snapScopeTrusted && snapRoute
             ? snapRoute.scope === "quick_tweak"
-              ? "\nLATENCY GOVERNOR (Snap System-1 · quick_tweak): Small surgical edit. Keep internal reasoning under ~150 words—do NOT rehearse code in thinking; make the minimal clean edit and emit immediately."
+              ? "\nLATENCY GOVERNOR (Snap >=90% · quick_tweak fast-path): Small surgical edit. Keep internal reasoning brief and emit immediately."
               : snapRoute.scope === "single_feature"
-                ? "\nLATENCY GOVERNOR (Snap System-1 · single_feature): Single self-contained feature. Keep internal reasoning brief (~200–400 words max): confirm exact Turn-1 APIs, do NOT draft code line-by-line inside thinking, and stream clean high-craft code immediately."
-                : "\nLATENCY GOVERNOR (Snap System-1 · multi_system): Multi-system architecture. Outline coordinates, module boundaries, and APIs concisely (~350–650 words max)—do NOT rehearse full code blocks inside thinking; start streaming clean strictly-typed code promptly."
-            : "";
+                ? "\nLATENCY GOVERNOR (Snap >=90% · single_feature): Single self-contained feature. Confirm exact Turn-1 APIs and stream clean high-craft code."
+                : "\nLATENCY GOVERNOR (Snap >=90% · multi_system): Multi-system architecture. Nail module boundaries, coordinates, and APIs cleanly on the first try."
+            : "\nLATENCY GOVERNOR (Escalated to Savant — Snap <90%): Judge scope and architecture directly from the user's request and live codebase.";
 
         let stageSpecBlock = "";
         if (isMultiStage && item.stage) {
@@ -1354,17 +1369,15 @@ export class TornusSession {
           });
 
           let contentChars = 0;
-          // Keep full 32,768 max_tokens so healthy 13K-17K-think + 6K-code builds never clip mid-file;
-          // Empirically SubQ emits ~2.2-2.8 reasoning tokens per redacted SSE heartbeat step, and healthy Turn-1
-          // Excalidraw/complex builds legitimately use 13,273-16,283 reasoning tokens (~5,200-7,000 steps, 180-290s).
-          // Setting 8,500-9,000 steps (~21K-24K tokens) lets healthy Stage-1 builds finish on the 1st try while still
-          // catching true 32K infinite reasoning loops cleanly before max_tokens exhaustion.
-          const stageMaxTokens = 48_000;
-          const stageReasoningCap = isMultiStage
-            ? 8_500
-            : snapRoute?.scope === "quick_tweak"
-              ? 5_000
-              : 9_000;
+          // Asymmetric Reasoning Profile (Accuracy -> Speed -> Cost):
+          // - Foundational Stage 1 (or non-quick_tweak single stage): full default reasoning with NO mid-stream
+          //   cutoff (bounded cleanly by 48K max_tokens + 450s timeout) so the architectural bones are never
+          //   prematurely aborted or downgraded to "low"!
+          // - Dependent Stage 2+ (wiring controls/views onto Stage 1's live exports) and Snap >=90% quick_tweak:
+          //   `reasoningEffort: "low"` right from Attempt 1 for crisp, fast follow-on execution!
+          const useLightReasoning = isDependentStage || highConfQuickTweak;
+          const stageMaxTokens = useLightReasoning ? 32_768 : 48_000;
+          const stageReasoningCap: number | undefined = undefined;
           const makeCallbacks = () => ({
             onPhase: (phase: "connecting" | "prefilling" | "reasoning" | "streaming") => {
               if (phase === "reasoning" || phase === "streaming") {
@@ -1372,7 +1385,7 @@ export class TornusSession {
               }
               const label =
                 phase === "reasoning"
-                  ? `${stageTag}Savant reasoning over full engine & live app...`
+                  ? `${stageTag}Savant ${useLightReasoning ? "fast-wiring" : "reasoning deeply"} over full engine & live app...`
                   : phase === "streaming"
                     ? `${stageTag}Streaming verified Tornus patch...`
                     : phase === "prefilling"
@@ -1403,7 +1416,8 @@ export class TornusSession {
             res = await this.client.chatStream(this.messages, {
               runName: `tornus_mut_${stageTurnId}${isMultiStage ? `_s${item.stageIndex}` : ""}`,
               maxTokens: stageMaxTokens,
-              maxReasoningTokens: stageReasoningCap,
+              ...(useLightReasoning ? { reasoningEffort: "low" as const } : {}),
+              ...(stageReasoningCap ? { maxReasoningTokens: stageReasoningCap } : {}),
               timeoutMs: 450_000,
               signal,
               callbacks: makeCallbacks(),
@@ -1414,11 +1428,11 @@ export class TornusSession {
               streamErr.code === "reasoning_budget_exceeded" &&
               !signal?.aborted
             ) {
-              // Runaway reasoning circuit breaker tripped: retry cleanly with a direct concise emit while preserving Co-Creation context
+              // Fallback only if a caller explicitly supplied a reasoning cap
               onEvent?.({
                 type: "phase",
                 phase: "repairing",
-                message: `${stageTag}Reasoning loop breaker tripped (${stageReasoningCap.toLocaleString()} steps) — retrying with direct concise emit...`,
+                message: `${stageTag}Reasoning cap reached — retrying with direct concise emit...`,
                 estimatedMs: 90_000,
                 estimatedMinMs: 35_000,
                 estimatedMaxMs: 180_000,
@@ -1430,7 +1444,7 @@ export class TornusSession {
                   : cleanInstruction.slice(0, 1_200);
               this.messages.push({
                 role: "user",
-                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? coCreationBlock : ""}\nYour prior attempt spent over ${stageReasoningCap.toLocaleString()} reasoning steps planning without emitting code. Think in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
+                content: `CRITICAL ANTI-LOOP RETRY FOR MUTATION #${stageTurnId}:\nImplement ONLY: ${compactGoal}\n\n${tierRule}${qIdx === 0 ? coCreationBlock : ""}\nThink in <= 5 short bullet points (< 80 words total), do NOT draft code inside thinking, and immediately stream SUMMARY:, SPOKEN:, and clean <<<CREATE/REPLACE ...>>> blocks ending with <<<END>>>.`,
               });
               await new Promise<void>((r) => setTimeout(r, 3_000));
               contentChars = 0;
@@ -1438,7 +1452,6 @@ export class TornusSession {
                 runName: `tornus_mut_${stageTurnId}_direct`,
                 maxTokens: 32_768,
                 reasoningEffort: "low",
-                maxReasoningTokens: 7_500,
                 timeoutMs: 450_000,
                 signal,
                 callbacks: makeCallbacks(),
@@ -1528,7 +1541,6 @@ export class TornusSession {
                 runName: `tornus_repair_${stageTurnId}_p${repairPass}`,
                 maxTokens: 48_000,
                 ...(canSurgicalPatchInMemory || repairPass >= 2 ? { reasoningEffort: "low" as const } : {}),
-                maxReasoningTokens: canSurgicalPatchInMemory ? 6_000 : 8_000,
                 timeoutMs: 300_000,
                 signal,
                 callbacks: {
@@ -1998,6 +2010,7 @@ export class TornusSession {
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
       scope: snapRoute?.scope,
+      scopeConfidence: snapRoute?.scopeConfidence,
       liveInventory,
       signal,
     });

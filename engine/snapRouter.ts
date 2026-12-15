@@ -5,6 +5,9 @@ export type RouteScope = "quick_tweak" | "single_feature" | "multi_system";
 export type RouteSurface = "content_2a" | "systems_2b" | "hud_ui";
 export type RouteClarity = "clear" | "ambiguous";
 
+/** Calibrated cascade confidence threshold: Snap acts directly at >= 90%, otherwise escalates cleanly to Savant. */
+export const SNAP_CASCADE_CONFIDENCE_THRESHOLD = 0.9;
+
 export interface SpecialistBankHint {
   id: string;
   label: string;
@@ -13,13 +16,18 @@ export interface SpecialistBankHint {
 export interface SnapRouteDecision {
   scope: RouteScope;
   scopeConfidence: number;
+  scopeConfident?: boolean;
   surface: RouteSurface;
   surfaceConfidence: number;
+  surfaceConfident?: boolean;
   clarity: RouteClarity;
   clarityConfidence: number;
+  clarityConfident?: boolean;
   consultSpecialist: boolean;
   targetSpecialistBankId: string | null;
   specialistConfidence: number;
+  specialistConfident?: boolean;
+  escalatedToSavant?: boolean;
   fastPath: boolean;
   latencyMs: number;
   inputTokens: number;
@@ -148,22 +156,37 @@ export class SnapRouter {
     const surface = (surfAns?.choice as RouteSurface) || "content_2a";
     const clarity = (clarityAns?.choice as RouteClarity) || "clear";
 
+    const scopeConfidence = scopeAns?.confidence ?? 0.7;
+    const surfaceConfidence = surfAns?.confidence ?? 0.7;
+    const clarityConfidence = clarityAns?.confidence ?? 0.75;
+    const specialistConfidence = specAns?.confidence ?? 0;
+
+    const scopeConfident = scopeConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
+    const surfaceConfident = surfaceConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
+    const clarityConfident = clarityConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
+    const specialistConfident = specialistConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
+
     const chosenBank =
-      banks.length > 0 && specAns?.choice && specAns.choice !== "none" && (specAns.confidence ?? 0) >= 0.55
+      banks.length > 0 && specAns?.choice && specAns.choice !== "none" && specialistConfident
         ? specAns.choice
         : null;
 
     return {
       scope,
-      scopeConfidence: scopeAns?.confidence ?? 0.7,
+      scopeConfidence,
+      scopeConfident,
       surface,
-      surfaceConfidence: surfAns?.confidence ?? 0.7,
+      surfaceConfidence,
+      surfaceConfident,
       clarity,
-      clarityConfidence: clarityAns?.confidence ?? 0.75,
+      clarityConfidence,
+      clarityConfident,
       consultSpecialist: Boolean(chosenBank),
       targetSpecialistBankId: chosenBank,
-      specialistConfidence: specAns?.confidence ?? 0,
-      fastPath: scope === "quick_tweak",
+      specialistConfidence,
+      specialistConfident,
+      escalatedToSavant: !scopeConfident,
+      fastPath: scope === "quick_tweak" && scopeConfident,
       latencyMs: res.latencyMs,
       inputTokens: res.inputTokens,
       estimatedUsd: res.estimatedUsd,
@@ -206,14 +229,19 @@ export function heuristicRoute(params: {
   return {
     scope,
     scopeConfidence: 0.7,
+    scopeConfident: false,
     surface,
     surfaceConfidence: 0.7,
+    surfaceConfident: false,
     clarity: isAmbiguous ? "ambiguous" : "clear",
     clarityConfidence: isAmbiguous ? 0.8 : 0.78,
+    clarityConfident: false,
     consultSpecialist: false,
     targetSpecialistBankId: null,
     specialistConfidence: 0,
-    fastPath: scope === "quick_tweak",
+    specialistConfident: false,
+    escalatedToSavant: true,
+    fastPath: false,
     latencyMs: 1,
     inputTokens: 0,
     estimatedUsd: 0,
