@@ -1915,7 +1915,8 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /Upcoming stages \(substrate context ONLY/, "Stage 1 must receive 1-line read-only roadmap preview to pick the right foundational substrate");
-  assert.match(sessSrc, /const useLightReasoning = isDependentStage \|\| highConfQuickTweak;/, "Asymmetric reasoning must run Stage 1 deep and Stage 2+ / >=90% quick_tweak light");
+  assert.match(sessSrc, /const useLightReasoning = isDependentStage \|\| highConfQuickTweak \|\| highConfCompactSingle;/, "Asymmetric reasoning must run Stage 1 deep and Stage 2+ / >=90% quick_tweak / compact single_feature light");
+  assert.match(sessSrc, /STATE-PRESERVING HOT-RELOAD CONTRACT:/, "Non-browser HttpHostAdapter runtimes must use the runtime-agnostic state-preserving hot-reload system prompt");
   assert.match(sessSrc, /const stageMaxTokens = useLightReasoning \? 32_768 : 48_000;/, "Foundational Stage 1 must retain full 48K output headroom");
   assert.match(sessSrc, /const stageReasoningCap: number \| undefined = undefined;/, "Foundational Stage 1 must not abort mid-thought with an arbitrary client reasoning cutoff");
   assert.match(sessSrc, /SNAP_CASCADE_CONFIDENCE_THRESHOLD/, "Session must enforce 90% Snap cascade confidence gate");

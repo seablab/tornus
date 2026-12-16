@@ -243,11 +243,33 @@ async function runConnect(args: string[]): Promise<void> {
   );
 
   const runTurn = async (text: string) => {
+    let lastPhaseKey = "";
+    let lastProgressAt = 0;
     const rec = await session.mutate(text, undefined, (evt) => {
       if (evt.type === "snap_route") {
         console.log(
           `  [SNAP ${evt.route.latencyMs}ms] scope=${evt.route.scope} (${Math.round(evt.route.scopeConfidence * 100)}%) · surface=${evt.route.surface}`
         );
+      } else if (evt.type === "phase") {
+        const key = `${evt.phase}:${evt.message}`;
+        if (key !== lastPhaseKey) {
+          lastPhaseKey = key;
+          console.log(`  [${evt.phase}] ${evt.message}`);
+        }
+      } else if (evt.type === "reasoning_progress") {
+        const now = Date.now();
+        if (now - lastProgressAt >= 4_000) {
+          lastProgressAt = now;
+          console.log(`  [thinking] ${evt.tokens} steps (${(evt.elapsedMs / 1000).toFixed(1)}s)...`);
+        }
+      } else if (evt.type === "content") {
+        const now = Date.now();
+        if (now - lastProgressAt >= 2_500) {
+          lastProgressAt = now;
+          console.log(`  [streaming] ${evt.chars.toLocaleString()} chars (${(evt.elapsedMs / 1000).toFixed(1)}s)...`);
+        }
+      } else if (evt.type === "retry") {
+        console.log(`  [retry #${evt.attempt}] ${evt.reason} (waiting ${Math.round(evt.waitMs / 1000)}s)...`);
       } else if (evt.type === "repair") {
         console.log(`  [pre-commit self-repair] ${evt.error.slice(0, 180)}`);
       }

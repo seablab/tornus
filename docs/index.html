@@ -266,7 +266,7 @@
     <section class="callout">
       <div class="card-tag">Beyond 4M Tokens &middot; Built-In Preview</div>
       <h2>Staged Prefix Fusion (<code>SPxF</code>) — Disjoint Prefix Residency</h2>
-      <p>Pushing Tornus past Savant's 4M window led to an optional <strong>SPxF</strong> toggle right inside the live HUD. Clicking <code>SPxF</code> keeps Brain A (the live app) hot alongside multiple disjoint frozen prefix banks—full TypeScript/Web Platform specs, docs, and framework source—climbing toward <strong>10M–12M+ simultaneously warm tokens</strong> on one API key. A dedicated technical white paper covering the full architecture, formal bounds, and cross-provider evaluation is releasing separately shortly at <a href="https://lab.seabrook.co/research/">lab.seabrook.co/research</a>.</p>
+      <p>Pushing Tornus past Savant's 4M window led to an optional <strong>SPxF</strong> toggle right inside the live HUD. Clicking <code>SPxF</code> keeps Brain A (the live app) hot alongside multiple disjoint frozen prefix banks—full TypeScript/Web Platform specs, docs, and framework source—climbing live to <strong>9.60M simultaneously hot tokens across 7 prefix banks</strong> in Excalidraw (and 12.94M across 4 larger banks) on one API key. A dedicated technical white paper covering the full architecture, formal bounds, and cross-provider evaluation is releasing separately shortly at <a href="https://lab.seabrook.co/research/">lab.seabrook.co/research</a>.</p>
     </section>
 
     <section class="card">
@@ -313,11 +313,11 @@
               <td class="num">$0.031/turn avg</td>
             </tr>
             <tr>
-              <td>Live Multi-Bank <code>SPxF</code> in Excalidraw (WebGL2 Lens)</td>
-              <td class="num">8.72M</td>
-              <td class="num">99.99%</td>
-              <td class="num">16.5–44.6s/hop</td>
-              <td class="num">$0.008–$0.021/hop</td>
+              <td>Live 7-Bank <code>SPxF</code> in Excalidraw (4-Mode WebGL2 Lens)</td>
+              <td class="num">9.60M</td>
+              <td class="num">100.0% / 99.89%</td>
+              <td class="num">2 stages</td>
+              <td class="num">$0.03–$0.06/stage</td>
             </tr>
             <tr>
               <td><code>SPxF</code> 4-Bank Disjoint Residency Proof</td>
@@ -350,7 +350,11 @@ cp .env.example .env.local   # add SUBQ_API_KEY from console.subq.ai
 npm run world
 
 # Mode 2: Wrap any local Vite/React app (http://localhost:5174)
-npm run wrap -- /path/to/your-vite-app</code></pre>
+npm run wrap -- /path/to/your-vite-app
+
+# Mode 3: Connect to a live non-browser Python TUI (two terminals)
+python3 examples/python-tui/host.py
+npm run connect -- examples/python-tui</code></pre>
     </section>
 
     <footer>

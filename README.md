@@ -2,7 +2,7 @@
 
 > **Project page:** [lab.seabrook.co/tornus](https://lab.seabrook.co/tornus/) · **Repository:** [github.com/seablab/tornus](https://github.com/seablab/tornus)
 
-**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled live to `8.72M` simultaneous hot tokens across 5 Prefix Banks in Excalidraw and `12.94M` verified hot tokens via Staged Prefix Fusion (`SPxF`)) and SubQ Snap System-1 routing.**
+**Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled live to `9.60M` simultaneous hot tokens across 7 Prefix Banks in Excalidraw and `12.94M` verified hot tokens via Staged Prefix Fusion (`SPxF`)) and SubQ Snap System-1 routing.**
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
@@ -14,7 +14,7 @@ Today, repositories sit at the center of software and users sit downstream of fr
 1. **Whole-app + whole-SDK coherence in a single pass:** Tornus packs the entire application source *plus* full runtime SDK internals (`1.55M–1.73M` tokens across `743–1,093` files in a single Turn-1 prefix) so **SubQ Savant (`subq-savant-1.4`)** sees every React hook, state atom, canvas renderer, Three.js shader, Cannon-es physics body, and Tone.js synth API simultaneously—shipping `300–1,600`-line multi-file subsystems (like a live 2D Verlet cloth physics simulator or WebGL2 chromatic shader lens inside Excalidraw) in **1 single pass** with `0` grep/search loops.
 2. **Sub-10s to sub-minute interactive economics via Stratified Prefix Caching:** Locking Layer 1 (frozen engine/SDKs) and Layer 2 (initial codebase) into an immutable Turn-1 prefix lets every live mutation append a tiny delta turn at **`99.5%–99.99%` KV cache reuse** (`8.5s` quick tweaks, `$0.02–$0.03`/turn). Any `1M`-ceiling dense model rejects these snapshots outright (`HTTP 400`).
 3. **Dual-Process Speed with SubQ Snap (`subq-snap-1.3`):** Every user prompt hits Snap first in **`~115–200ms`** (`$0.000003`) to classify scope (`quick_tweak` vs `single_feature` vs `multi_system`), route Safe Malleable HUD edits (`0.94s`), dispatch optional multi-bank `SPxF` consults, and drive live in-world NPC decisions.
-4. **Beyond 4M via Optional Staged Prefix Fusion (`SPxF`):** One click on the **`SPxF`** HUD button activates disjoint prefix residency across multiple isolated cached Prefix Banks—climbing live from `1.58M` to **`8.72M–12M+` simultaneously hot tokens** on a single API key. *(A dedicated technical white paper on Staged Prefix Fusion is publishing separately shortly.)*
+4. **Beyond 4M via Optional Staged Prefix Fusion (`SPxF`):** One click on the **`SPxF`** HUD button activates disjoint prefix residency across multiple isolated cached Prefix Banks—climbing live from `1.54M` to **`9.60M` simultaneously hot tokens across `7/7` prefix banks** on a single API key (with `12.94M` verified across 4 larger banks). *(A dedicated technical white paper on Staged Prefix Fusion is publishing separately shortly.)*
 
 ---
 
@@ -95,7 +95,7 @@ Every spoken/typed prompt first passes through **SubQ Snap (`subq-snap-1.3`, `/v
 
 ### 2. Optional Staged Prefix Fusion (`SPxF`) & Disjoint Prefix Residency — Scaling Past 4M Live (`engine/cacheFabric.ts`, `engine/specialist.ts`)
 When a single 4M context window isn't enough, Tornus can optionally activate **Staged Prefix Fusion (`SPxF`)** via one click on the **`SPxF`** HUD button—staging multiple disjoint, byte-isolated **Prefix Banks** (`1` `mutable-tail` codebase bank + `N` read-only `frozen` reference/SDK banks) in parallel prefix residency under one API key, paced by a rolling-60s TPM scheduler, deadline keep-warms, Stage-1 zero-cost local index pre-checks, and `STATUS: ABSTAIN`-filtered typed `FUSION_PACKET` handoffs routed by SubQ Snap:
-- **Live 5-Bank `SPxF` inside Excalidraw (`8.72M` hot tokens; configurable to `~12M` across 7 bin-packed banks):** Clicking **`SPxF`** spins up per-bank circular loading donuts as the live token counter climbs past Savant's `4M` native ceiling. Verified live building a 60fps WebGL2 chromatic-dispersion **Shader Lens** (`Glass` / `Thermal` / `CRT` / `Emboss`) that consulted a `1.98M` frozen `Web Platform & React` bank (`99.984%` / `99.995%` cached, `$0.021`/hop) and rendered verified cross-bank citations (`[S0106]`, `[S0014]`) despite `node_modules/` occupying `0` tokens in Brain A.
+- **Live 7-Bank `SPxF` inside Excalidraw (`9.60M` hot tokens across `7/7` prefix banks):** Clicking **`SPxF`** spins up per-bank circular loading donuts as the live token counter climbs past Savant's `4M` native ceiling (`1.54M` mutable-tail Excalidraw bank + `6` frozen reference banks at `100.0%` verified cache hit). Verified live building a 4-mode 60fps WebGL2 **Optical Lens** (**Prismatic Glass**, **Black Hole Gravity Warp**, **Neon Blueprint**, **Liquid Ripple**) with a theme-matched light-mode control panel despite `node_modules/` occupying `0` tokens in Brain A.
 - **Dual-Savant Live Code + SDK Pipeline (`5.36M` tokens) & 4-Bank Ceiling Proof (`12.94M` hot tokens):** Verified `5.36M` tokens (`99.996%` / `99.947%` cached) in 3D World and **`12.94M` simultaneous hot tokens** across 4 disjoint `3.1M–3.4M` Prefix Banks (`99.996%` aggregate hit rate, `4/4` midpoint retrievals in `10.0s–13.2s`, `0` evictions).
 - *Note: A standalone technical white paper detailing the full architecture, formal operating bounds, multi-provider benchmarks, and open reproducibility kit for Staged Prefix Fusion (`SPxF`) is releasing separately right after the competition.*
 
@@ -135,7 +135,7 @@ All costs below are computed from verified published SubQ API rates (`subq-savan
 | **Autonomous True-Scale Solar System** (zero `camera.far` hints) | `1,700,228` | **`99.706%`** | `375.9s` | **`$0.03331`** | Self-adjusted `camera.far` · 0 `tsc` err |
 | **Dual-Savant >5.3M Proof** (`Brain A` + `Brain B`, `4,086` files) | **`5,357,069`** | **`99.996%` / `99.947%`** | **Brain B `21.2s`** (`117ms` Snap) | `$0.037` + `$0.021` | **+1.36M past 4M cap** · 0 `tsc` err |
 | **`SPxF` 4-Bank Residency Proof** (4 disjoint `3.1–3.4M` banks) | **`12,939,888`** | **`99.996%`** | **`10.0s–13.2s`/hop** | **`$0.031–$0.034`/hop** | **`4/4` midpoint needles · 0 evictions** |
-| **Live 5-Bank `SPxF` in Excalidraw** (`ShaderLens` + `SceneXRay`) | **`8,720,000`** (`5/5` banks) | **`99.983%–99.995%`** (frozen) | **`16.5s–44.6s`/hop** | **`$0.008–$0.021`/hop** | **WebGL2 Shader Lens citing `[S0106]`/`[S0014]`** · 0 brain-A `node_modules` |
+| **Live 7-Bank `SPxF` in Excalidraw** (`4-Mode WebGL2 Optical Lens`) | **`9,600,000`** (`7/7` banks) | **`100.0%`** (6 frozen) / **`99.89%`** (Brain A) | **2 stages** (`99.75%–99.89%` cached) | **`$0.03–$0.06`/stage** | **Prismatic Glass / Black Hole / Neon Blueprint / Liquid Ripple** · 0 brain-A `node_modules` |
 | **Pre-Build Grounded GoldenEye Dam + Undo** (`replace_world`) | `1.71M–1.73M` | **`99.65%–99.81%`** | **`5.4m`** (3 stages) | **`$0.1028`** (3 stages) | **`18/18` HTTP 200 Poly Haven HDRI/PBR/GLTF** · 3-step Undo 100% restored · `0` err |
 | **Pre-Build Grounded Excalidraw Solar System** (`wrap`) | `1.54M` | **`99.55%–99.83%`** | **`13.8s`** ground + `6.9m` | **`$0.0694`** (3 stages) | **2 Wiki refs + 4 cached NASA thumbs in Plan Review** · `0` repairs · `12/12` HTTP 200 |
 | **3-Genre AAA Stress Test** (RTS + Street Racer + Action-RPG) | `1,695,694` | **`99.4%–99.97%`** | `120s–437s` | **`$0.022–$0.033`** | **`8/8` 1st-try `tsc` PASS (`655–1,605` lines)** · `9/9` Layer-1 adoption |
@@ -189,7 +189,7 @@ npm run connect -- examples/python-tui
 npm run inspect
 npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
-npm test            # 34 unit tests covering packer, manifest, patcher, surgical repair, canvas self-blit guard, tsc gate, Snap, SPxF prefix banks & deadline keep-warm, PreBuildGrounding, Live Scene Inventory & continuity planner, reload-resilient multi-stage streaming, Post-HMR Visual Sanity Self-Heal, reversible replaceStarterScene & 2D takeover, Layer-1 humanoid/FP rigs, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, Co-Creation Fork, HUD, HttpHostAdapter, Layer-1 primitives
+npm test            # 35 unit tests covering packer, manifest, patcher, surgical repair, canvas self-blit guard, tsc gate, Snap, SPxF prefix banks & deadline keep-warm, PreBuildGrounding, Live Scene Inventory & continuity planner, reload-resilient multi-stage streaming, Post-HMR Visual Sanity Self-Heal, reversible replaceStarterScene & 2D takeover, Layer-1 humanoid/FP rigs, IntentClarifier, IntentExpander, AssetBridge, Guardrails, SavantClient circuit breaker, Co-Creation Fork, HUD, HttpHostAdapter, Layer-1 primitives
 npm run typecheck   # 0 TypeScript errors
 npm run bench -- --live
 npm run playtest

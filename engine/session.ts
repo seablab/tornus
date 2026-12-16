@@ -143,6 +143,11 @@ export type StreamEvent =
   | { type: "done"; record: Omit<MutationTurnRecord, "backups">; status: SessionStatus }
   | { type: "error"; message: string };
 
+function formatCompactTok(tokens: number): string {
+  if (tokens >= 100_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
+  return `${Math.max(1, Math.round(tokens / 1_000))}K`;
+}
+
 function buildSystemPrompt(ctx: PackedContext): string {
   if (ctx.mode === "world") {
     return [
@@ -201,6 +206,30 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
       "   - Keep internal reasoning brief and direct — NEVER draft or rehearse full code blocks inside internal thinking; confirm exact APIs from Turn 1, outline your plan concisely, and start emitting clean code promptly. Use concise data arrays and helper functions instead of repetitive boilerplate.",
       "   - Prefer adding ONE clean self-contained module over editing 3–4 existing modules: for cross-cutting interactions (e.g., shooting/damaging trees, pillars, or robots), raycast directly against `runtime.scene.children` and animate/fracture/disable existing scene objects directly rather than rewriting every other module file.",
+    ].join("\n");
+  }
+
+  if (ctx.manifest?.adapter?.type === "http") {
+    return [
+      "You are Tornus, a live runtime-malleable software architect holding the ENTIRE target non-browser application codebase in Turn 1.",
+      "",
+      "CRITICAL CONTRACT:",
+      "1. Emit ONLY the zero-escaping Tornus patch format below (no markdown fences, no commentary):",
+      "   SUMMARY: <1-line technical summary>",
+      "   SPOKEN: <1-sentence reply>",
+      "   <<<CREATE path/to/file>>>",
+      "   <full clean file content>",
+      "   <<<END>>>",
+      "   Or for a small targeted edit to a large file (>180 lines):",
+      "   <<<REPLACE path/to/file>>>",
+      "   <exact verbatim existing lines copied from the file>",
+      "   <<<WITH>>>",
+      "   <replacement lines>",
+      "   <<<END>>>",
+      "   (Also supports <<<DELETE path/to/file>>>.)",
+      "2. For new files or small files under ~180 lines, emit ONE clean <<<CREATE path/to/file>>> block per edited file. Respect the Layer 1 frozen files declared in tornus.json — never modify frozen host/manifest files.",
+      "3. STATE-PRESERVING HOT-RELOAD CONTRACT: This runtime reloads edited Layer-2 modules in-process via POST /reload WITHOUT restarting the host process or resetting live state! Always inspect `LIVE RUNTIME STATE` (fetched from GET /state) and make sure any newly added entities, fields, or behaviors initialize safely against the ALREADY-RUNNING state object (e.g., lazily seeding new entries or defaulting missing keys inside the tick/step/render functions, not only inside `create_initial_state()`) so changes become visibly live on the very next frame while preserving counters, elapsed time, and user state.",
+      "4. PRE-COMMIT VERIFICATION: Every modified file is verified before reload via the project's `tornus.json` `verify.command` (e.g. `python3 -m py_compile`). Keep internal reasoning brief and direct, avoid rehearsing full code inside thinking, and emit clean runnable code on the first try.",
     ].join("\n");
   }
 
@@ -792,8 +821,8 @@ export class TornusSession {
         type: "phase",
         phase: "priming",
         message: forceRewarm
-          ? `Re-warming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix in Savant cache...`
-          : `Priming ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token frozen Turn-1 foundation in Savant cache...`,
+          ? `Re-warming ${formatCompactTok(this.packed.estTokens)}-token Turn-1 prefix in Savant cache...`
+          : `Priming ${formatCompactTok(this.packed.estTokens)}-token frozen Turn-1 foundation in Savant cache...`,
         estimatedMs: est.midMs,
         estimatedMinMs: est.minMs,
         estimatedMaxMs: est.maxMs,
@@ -824,7 +853,7 @@ export class TornusSession {
                   : phase === "streaming"
                     ? "Finishing cache warmup..."
                     : phase === "prefilling"
-                      ? `Prefilling ${(this.packed.estTokens / 1_000_000).toFixed(2)}M-token Turn-1 prefix...`
+                      ? `Prefilling ${formatCompactTok(this.packed.estTokens)}-token Turn-1 prefix...`
                       : "Connecting to SubQ Savant...";
               onEvent?.({
                 type: "phase",
@@ -1008,7 +1037,7 @@ export class TornusSession {
         cleanInstruction.startsWith(this.lastPlannedGrounding.instruction.slice(0, 60))
       ) {
         activeGrounding = { ...this.lastPlannedGrounding.bundle };
-      } else if (!opts?.isAutoHeal && !highConfQuickTweak && cleanInstruction.length >= 14) {
+      } else if (!opts?.isAutoHeal && !highConfQuickTweak && this.adapter.kind !== "http" && cleanInstruction.length >= 14) {
         onEvent?.({
           type: "phase",
           phase: "grounding",
@@ -1103,6 +1132,7 @@ export class TornusSession {
           });
         }
       } else if (
+        !(this.adapter.kind === "http" && snapRoute?.scope !== "multi_system") &&
         shouldExpandIntent({
           instruction: cleanInstruction,
           enabled: this.autoSpecEnabled,
@@ -1121,6 +1151,7 @@ export class TornusSession {
         const exp = await this.intentExpander.expand({
           instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
           mode: this.packed.mode,
+          isNonBrowser: this.adapter.kind === "http",
           manifestName: this.packed.manifest?.name ?? null,
           scope: snapRoute?.scope,
           scopeConfidence: snapRoute?.scopeConfidence,
@@ -1257,10 +1288,13 @@ export class TornusSession {
           : "";
 
       const applyPlanAndVerifyWithAdapter = async (plan: ParsedMutationPlan) => {
+        const verifyCmd = this.packed.manifest?.verify?.command;
         onEvent?.({
           type: "phase",
           phase: "verifying",
-          message: "Verifying syntax, imports & TypeScript types before hot-swap...",
+          message: verifyCmd
+            ? `Verifying via \`${verifyCmd}\` before hot-swap...`
+            : "Verifying syntax, imports & TypeScript types before hot-swap...",
           estimatedMs: 2_500,
         });
         const resApplied = await applyMutationPlan(this.packed.rootDir, this.packed.malleablePrefix, plan, {
@@ -1382,7 +1416,9 @@ export class TornusSession {
         const modeLoopHint =
           this.packed.mode === "world"
             ? "use scope.onUpdate() inside mount() for per-frame logic"
-            : "wire new files cleanly into the wrapped app's live UI/state";
+            : this.adapter.kind === "http"
+              ? "ensure newly added state/entities initialize lazily inside the live step/render functions so hot-reload takes effect immediately without resetting host state"
+              : "wire new files cleanly into the wrapped app's live UI/state";
         const coCreationBlock = this.buildCoCreationHandoffBlock();
         const groundingBlock = formatGroundingForExecutor(activeGrounding, this.packed.mode);
         const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${qIdx === 0 ? groundingBlock : ""}${qIdx === 0 ? coCreationBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
@@ -1394,7 +1430,7 @@ export class TornusSession {
             phase: "prefilling",
             message: this.primed
               ? `${stageTag}Hitting warm Savant cache (${(this.lastMeasuredPromptTokens || this.packed.estTokens).toLocaleString()} tokens)...`
-              : `${stageTag}Priming & running first live mutation over ${(this.packed.estTokens / 1_000_000).toFixed(2)}M tokens...`,
+              : `${stageTag}Priming & running first live mutation over ${formatCompactTok(this.packed.estTokens)} tokens...`,
             estimatedMs: stageEst.midMs,
             estimatedMinMs: stageEst.minMs,
             estimatedMaxMs: stageEst.maxMs,
@@ -1402,12 +1438,19 @@ export class TornusSession {
 
           let contentChars = 0;
           // Asymmetric Reasoning Profile (Accuracy -> Speed -> Cost):
-          // - Foundational Stage 1 (or non-quick_tweak single stage): full default reasoning with NO mid-stream
-          //   cutoff (bounded cleanly by 48K max_tokens + 450s timeout) so the architectural bones are never
-          //   prematurely aborted or downgraded to "low"!
-          // - Dependent Stage 2+ (wiring controls/views onto Stage 1's live exports) and Snap >=90% quick_tweak:
-          //   `reasoningEffort: "low"` right from Attempt 1 for crisp, fast follow-on execution!
-          const useLightReasoning = isDependentStage || highConfQuickTweak;
+          // - Foundational Stage 1 (or large-codebase / uncertain / multi_system single stage): full default reasoning
+          //   with NO mid-stream cutoff (bounded cleanly by 48K max_tokens + 450s timeout) so architectural bones are
+          //   never prematurely aborted or downgraded to "low"!
+          // - Dependent Stage 2+ (wiring controls/views onto Stage 1's live exports), Snap >=90% quick_tweak, and
+          //   Snap >=90% single_feature inside compact (<100K tok) runtimes (CLIs, TUIs, small tools):
+          //   `reasoningEffort: "low"` right from Attempt 1 for crisp, fast execution!
+          const highConfCompactSingle = Boolean(
+            !isMultiStage &&
+              snapScopeTrusted &&
+              snapRoute?.scope === "single_feature" &&
+              this.packed.estTokens < 100_000
+          );
+          const useLightReasoning = isDependentStage || highConfQuickTweak || highConfCompactSingle;
           const stageMaxTokens = useLightReasoning ? 32_768 : 48_000;
           const stageReasoningCap: number | undefined = undefined;
           const makeCallbacks = () => ({

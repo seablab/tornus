@@ -148,6 +148,7 @@ export class IntentExpander {
   async expand(params: {
     instruction: string;
     mode: "world" | "wrap";
+    isNonBrowser?: boolean;
     manifestName?: string | null;
     scope?: SnapRouteDecision["scope"];
     scopeConfidence?: number;
@@ -165,7 +166,9 @@ export class IntentExpander {
     const defaultCaps =
       params.mode === "world"
         ? "Interactive real-time 3D WebGL world (Three.js + JSM Sky/Water/Reflector/MarchingCubes, Cannon-es physics, Tone.js procedural synth/sound effects, Layer-1 CC0 Asset Bridge for real PBR materials / HDRI skies / GLTF models / open images, SubQ Snap real-time NPC decision making, custom HUD overlays & input controls)."
-        : "Live interactive software application (direct UI/component/logic editing, live hot-reload, state management, keyboard shortcuts, data visualization, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media).";
+        : params.isNonBrowser
+          ? "Live non-browser software runtime connected via Tornus HttpHostAdapter (live state snapshot, language verifier command, and state-preserving in-process hot-reload; no browser DOM or HTML canvas)."
+          : "Live interactive software application (direct UI/component/logic editing, live hot-reload, state management, keyboard shortcuts, data visualization, and Tornus's zero-CORS Layer-1 Asset Bridge for real photography/media).";
 
     const snapScopeTrusted = (params.scopeConfidence ?? 0) >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
     const isHighConfSingle =
@@ -192,7 +195,7 @@ export class IntentExpander {
       "  * Stage 2 (ONLY when the user actually asked for tuning controls, sliders, presets, toggleable overlays, or a distinct secondary layer — NEVER invent an unrequested second control panel for a pure single-layer mechanic!) = Native Controls, Tuning & Toggleable Visualizations: cleanly layer theme-matched sliders, presets, and optional diagnostic overlays (heatmaps, legends, metrics) directly onto Stage 1's already-running engine.",
       "  * Stage 3 (ONLY for genuinely multi-subsystem worlds/overhauls) = Autonomous Intelligence, AI Cast, Progression, or Signature Finale stacking cleanly onto Stages 1–2.",
       "- EXPLICIT USER TRIGGERS & NON-DESTRUCTIVE UX: Whenever the user says 'let me turn X into Y', 'let me do X', or asks for a new mode/tool inside an existing app, ALWAYS plan a clearly labeled explicit UI trigger (a floating control panel button or toolbar toggle acting on the currently selected item) — NEVER hijack a core native app gesture with an invisible automatic side-effect. For real-time physics, live visual shaders, or continuous simulations inside an existing web app, plan a dedicated transparent 60fps overlay canvas + floating panel mounted cleanly in one place rather than hacking static document/vector shapes. DIRECT ON-OBJECT MANIPULATION: when the user asks to grab, drag, pull, or manipulate an object directly on screen, plan direct pointer grabbing anywhere on the object's surface—never restrict interaction to 2–3 isolated handle dots unless the user explicitly asked for handles.",
-      ...(params.mode === "wrap"
+      ...(params.mode === "wrap" && !params.isNonBrowser
         ? [
             "- PERSISTENT OBJECT LIFECYCLE & EXPERIENTIAL CRAFT: Whenever the user says 'let me turn any X into Y', selection ONLY picks which item to convert or revert—once converted, Y MUST persist live on the canvas even after deselecting it or drawing other shapes (hiding/replacing the static original while active, never vanishing or resetting on deselect, and supporting multiple converted items). Plan domain-authentic experiential realism so the thing immediately looks and behaves like the real physical/domain object (e.g., natural scalloped drape/folds/sway from discrete anchor points rather than a stiff flat grid). Whenever an analytical or diagnostic overlay (like a strain heatmap, wireframe, or metrics view) is requested alongside a primary look, ALWAYS plan a dedicated on/off toggle switch (defaulting to the clean natural look) rather than locking the diagnostic view permanently on.",
             "- NATIVE HOST UI & HUMAN-CALIBRATED FEEL: Plan every new control panel to match the host app's native light/dark theme and dock in open space clear of existing host sidebars (like left-side property inspectors when an item is selected) and Tornus's bottom bar—never include internal stage labels in UI copy. Plan direct-manipulation controls (grabbing, dragging, stretching, tearing, live heatmaps) so they respond generously and visibly on a casual drag at default settings, with slider directions matching everyday intuition (e.g., thickness = stiffness/resistance, weight = gravity/sag, tear strength = breaking threshold).",
