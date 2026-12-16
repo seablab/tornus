@@ -1865,6 +1865,8 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(worldHud, /if \("world" !== "wrap"\) return;/);
   assert.match(wrapHud, /tornus_wrap_hmr_synced/);
   assert.match(wrapHud, /canvases:\s*canvasesInfo/, "HUD live snapshot must expose host canvas z-index stack");
+  assert.match(wrapHud, /bufW:\s*el\.width/, "HUD live canvas snapshot must expose backing-buffer dimensions alongside CSS size");
+  assert.match(wrapHud, /function clampHiDpiCanvasBlowout\(\)/, "HUD must include <1ms HiDPI <canvas> replaced-element CSS blowout guard");
   assert.match(wrapHud, /is occluded behind the host app's opaque <canvas>/, "Visual sanity probe must detect and auto-heal occluded overlay canvases");
   assert.match(wrapHud, /inherited pointer-events: none from an overlay wrapper/, "Visual sanity probe must detect dead interactive grab targets inheriting pointer-events: none");
   assert.match(wrapHud, /MODE !== "wrap" && el\.id !== "controls-hint"/, "Wrap mode must not emit phantom top-right Tornus bar overlap warnings");
@@ -1892,7 +1894,8 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(sessSrc, /CONTINUOUS SOLID-SURFACE COLLISIONS:/, "Wrap system prompt must require swept segment-crossing checks, approach-side normals, and solid closed shapes");
   assert.match(sessSrc, /HOST TOOL RESPECT & NARROW-PHASE HIT-TESTING:/, "Wrap system prompt must respect host active drawing tools and require narrow-phase grab radius checks");
   assert.match(sessSrc, /PERSISTENT KEYED LIFECYCLE:/, "Wrap system prompt must persist converted items across deselection");
-  assert.match(sessSrc, /TOPOLOGY-SYNCED RENDERING:/, "Wrap system prompt must gate fills/heatmaps/strokes on live connectivity");
+  assert.match(sessSrc, /TOPOLOGY-SYNCED PHYSICS & RENDERING:/, "Wrap system prompt must sever auxiliary constraints across rips, keep detached fragments visible, and gate rendering on live connectivity");
+  assert.match(sessSrc, /CSS replaced element where `position: absolute; inset: 0` alone renders at `dpr×` CSS size/, "Wrap system prompt must require explicit CSS width/height on HiDPI overlay canvases");
   assert.match(sessSrc, /HUMAN-CALIBRATED DEFAULTS & EXPERIENTIAL CRAFT:/, "Wrap system prompt must calibrate experiential realism and default interaction feel");
   assert.match(sessSrc, /CROSS-STAGE RENDER & TOPOLOGY AUDIT:/, "Stage 2/3 wrap handoff must audit earlier render passes when adding tearing/splitting/toggles");
   assert.match(sessSrc, /7\. HMR-SAFE LOOPS, EFFECTS & LIVE INSTANCES:/, "Wrap system prompt must require ref-dispatched loops and HMR-safe live instances across Fast Refresh");

@@ -2166,7 +2166,41 @@ export function buildHudScript(mode: "world" | "wrap"): string {
    * an offscreen buffer cleared & blitted onto itself, or a silent WebGL shader compile failure rendering
    * solid black) while safely ignoring transparent overlays (avgAlpha < 240) and blank whiteboards.
    */
+  // Universal <1ms HiDPI <canvas> replaced-element guard:
+  // When an absolute/fixed overlay <canvas> sets backing-store canvas.width = w * dpr
+  // without explicit CSS width/height, CSS renders it at dpr* viewport size on Retina displays,
+  // shifting visuals diagonally away from pointer coordinates. Clamp it safely to its container box.
+  function clampHiDpiCanvasBlowout() {
+    const dpr = window.devicePixelRatio || 1;
+    if (dpr <= 1.25) return 0;
+    let fixed = 0;
+    const canvases = document.querySelectorAll("canvas");
+    for (let i = 0; i < canvases.length; i++) {
+      const c = canvases[i];
+      if (c.closest("#tornus-hud-host")) continue;
+      if (c.style.width || c.style.height) continue;
+      const st = window.getComputedStyle(c);
+      if (st.display === "none" || (st.position !== "absolute" && st.position !== "fixed")) continue;
+      const parent = c.parentElement;
+      const refW = parent ? parent.getBoundingClientRect().width : window.innerWidth;
+      const refH = parent ? parent.getBoundingClientRect().height : window.innerHeight;
+      if (refW < 120 || refH < 80) continue;
+      const rect = c.getBoundingClientRect();
+      const matchesBuf = Math.abs(rect.width - c.width) <= 4 && Math.abs(rect.height - c.height) <= 4;
+      const scaledByDpr =
+        Math.abs(c.width - refW * dpr) <= refW * dpr * 0.15 &&
+        Math.abs(c.height - refH * dpr) <= refH * dpr * 0.15;
+      if (matchesBuf && scaledByDpr && rect.width > refW * 1.2 && rect.height > refH * 1.2) {
+        c.style.width = "100%";
+        c.style.height = "100%";
+        fixed++;
+      }
+    }
+    return fixed;
+  }
+
   function probePostHmrVisualSanity() {
+    clampHiDpiCanvasBlowout();
     if (autoHealedForLastTurn || busy || pageUnloading || lastMutationFiles.length === 0) return;
     const probeCanvas = document.createElement("canvas");
     probeCanvas.width = 10;
@@ -2464,6 +2498,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             zIndex: Number.isNaN(parsedZ) ? 0 : parsedZ,
             w: Math.round(rect.width),
             h: Math.round(rect.height),
+            bufW: el.width,
+            bufH: el.height,
             pointerEvents: style.pointerEvents || "auto",
           });
         }
@@ -3169,6 +3205,12 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     }
   }, 10000);
+
+  if (MODE === "wrap") {
+    window.setInterval(() => {
+      clampHiDpiCanvasBlowout();
+    }, 1000);
+  }
 
   if (MODE !== "world") {
     muteBtn.style.display = "none";
