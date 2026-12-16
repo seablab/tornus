@@ -211,16 +211,43 @@ export function mergeSurgicalRepairPlan(
         const target = ops[createIdx] as { op: "create"; path: string; content: string };
         const normSearch = rop.search.replace(/\r\n/g, "\n");
         const normContent = target.content.replace(/\r\n/g, "\n");
-        const idx = normContent.indexOf(normSearch);
-        if (idx === -1) {
-          const hint = formatClosestAnchorHint(normContent, normSearch, rop.path);
-          throw new Error(
-            `Surgical repair REPLACE anchor not found in in-memory candidate for "${rop.path}".${hint}`
-          );
-        }
         const normReplace = rop.replace.replace(/\r\n/g, "\n");
-        target.content =
-          normContent.slice(0, idx) + normReplace + normContent.slice(idx + normSearch.length);
+        const idx = normContent.indexOf(normSearch);
+        if (idx !== -1) {
+          target.content =
+            normContent.slice(0, idx) + normReplace + normContent.slice(idx + normSearch.length);
+        } else {
+          // Whitespace-tolerant fallback: match a unique trimmed line sequence so minor indentation drift never kills surgical self-repair
+          const origLines = normContent.split("\n");
+          const searchLines = normSearch.split("\n").map((l) => l.trim());
+          const n = searchLines.length;
+          const matchStarts: number[] = [];
+          if (n > 0 && searchLines.some((l) => l.length > 0)) {
+            for (let i = 0; i <= origLines.length - n; i++) {
+              let matched = true;
+              for (let j = 0; j < n; j++) {
+                if (origLines[i + j].trim() !== searchLines[j]) {
+                  matched = false;
+                  break;
+                }
+              }
+              if (matched) matchStarts.push(i);
+            }
+          }
+          if (matchStarts.length === 1) {
+            const start = matchStarts[0];
+            target.content = [
+              ...origLines.slice(0, start),
+              normReplace,
+              ...origLines.slice(start + n),
+            ].join("\n");
+          } else {
+            const hint = formatClosestAnchorHint(normContent, normSearch, rop.path);
+            throw new Error(
+              `Surgical repair REPLACE anchor not found in in-memory candidate for "${rop.path}".${hint}`
+            );
+          }
+        }
       } else {
         // Reconcile against any prior staged `replace` ops targeting the same disk file so a broken
         // or superseded Attempt-1 `replace` never replays ahead of the repaired `replace`!

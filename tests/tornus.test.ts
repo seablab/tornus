@@ -750,6 +750,24 @@ test("mergeSurgicalRepairPlan splices tiny REPLACE fixes into large in-memory CR
   assert.equal(createOps.length, 1);
   assert.equal(createOps[0].op, "create");
 
+  // Indentation-tolerant unique trimmed-line fallback against in-memory CREATE
+  const indentMerged = mergeSurgicalRepairPlan(originalPlan, {
+    summary: "Fix with shifted indent",
+    spokenReply: "Fixed indent.",
+    operations: [
+      {
+        op: "replace",
+        path: "world/src/modules/drivingGame.ts",
+        search: "    const speed = 10;",
+        replace: "const speed = 42;",
+      },
+    ],
+  });
+  assert.equal(indentMerged.operations[0].op, "create");
+  if (indentMerged.operations[0].op === "create") {
+    assert.match(indentMerged.operations[0].content, /const speed = 42;/);
+  }
+
   // Failing control: non-matching REPLACE anchor against in-memory CREATE must throw explicitly
   assert.throws(
     () =>
@@ -1873,6 +1891,7 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(worldHud, /function liftDockOccludedUi\(\)/, "HUD must include <1ms Tornus bottom-dock occlusion lift guard in world and wrap modes");
   assert.match(wrapHud, /function setProgressMicroPhase\(/, "HUD must use honest phase-driven progress trail + orbiting thinking ring on mutations");
   assert.match(worldHud, /tornusDonutOrbit/, "HUD must animate continuous orbiting sweep during open-ended thinking instead of stalling at 85%");
+  assert.match(worldHud, /phase-step err/, "HUD phase trail must mark the active failed step red instead of green on error");
   assert.match(wrapHud, /function toggleVoiceDictation\(/, "HUD must provide shared voice dictation across all input fields");
   assert.match(wrapHud, /id="plan-notes-mic-btn"/, "Plan Review notes input must include a microphone dictation button");
   assert.match(worldHud, /id="chat-mic-btn"/, "Co-Creation chat panel must include its own input and microphone dictation button");
@@ -1913,6 +1932,7 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(sessSrc, /VIEWPORT-PROPORTIONAL 2D FRAMING & PLAYER AGENCY:/, "World prompt must scale 2D views proportionally to viewport and never auto-wander the player avatar");
   assert.match(sessSrc, /real movement\/state actuators/, "World prompt must map Snap behavioral choices to real movement/state actuators");
   assert.match(sessSrc, /phase:\s*"verifying"/, "Session must emit verifying phase before atomic patch + tsc verification");
+  assert.match(sessSrc, /const priorAnchorMismatch =/, "Repair pass 2 must fall back to full CREATE after an anchor mismatch");
   assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid private host form widgets");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");

@@ -258,6 +258,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .phase-step { display: inline-flex; align-items: center; gap: 3px; }
       .phase-step.active { color: #90cdf4; font-weight: 600; }
       .phase-step.done { color: #68d391; }
+      .phase-step.err { color: #fc8181; font-weight: 600; }
       .phase-sep { opacity: 0.35; }
       .donut-center {
         position: absolute;
@@ -1457,6 +1458,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let progressDeterministic = false;
   let progressLiveFrac = 0.08;
   let progressOrbiting = false;
+  let progressMicroIdx = 0;
   const MICRO_PHASES = [
     { id: "route", label: "Route" },
     { id: "think", label: "Think" },
@@ -1464,7 +1466,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     { id: "verify", label: "Verify" },
   ];
 
-  function renderPhaseTrail(activeIdx, allDone) {
+  function renderPhaseTrail(activeIdx, state) {
     if (progressDeterministic) {
       phaseTrail.classList.remove("visible");
       phaseTrail.innerHTML = "";
@@ -1472,10 +1474,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
     phaseTrail.classList.add("visible");
     phaseTrail.innerHTML = MICRO_PHASES.map((step, i) => {
-      const done = allDone || i < activeIdx;
-      const active = !allDone && i === activeIdx;
-      const cls = done ? "phase-step done" : active ? "phase-step active" : "phase-step";
-      const icon = done ? "✓" : active ? "●" : "○";
+      const done = state === "done" || i < activeIdx;
+      const failed = state === "error" && i === activeIdx;
+      const active = state === "running" && i === activeIdx;
+      const cls = failed ? "phase-step err" : done ? "phase-step done" : active ? "phase-step active" : "phase-step";
+      const icon = failed ? "✕" : done ? "✓" : active ? "●" : "○";
       const sep = i < MICRO_PHASES.length - 1 ? '<span class="phase-sep">›</span>' : "";
       return '<span class="' + cls + '">' + icon + " " + step.label + "</span>" + sep;
     }).join("");
@@ -1485,7 +1488,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (progressDeterministic) return;
     const idx = MICRO_PHASES.findIndex((p) => p.id === stepId);
     const safeIdx = idx >= 0 ? idx : 0;
-    renderPhaseTrail(safeIdx, false);
+    progressMicroIdx = safeIdx;
+    renderPhaseTrail(safeIdx, "running");
     if (pillText) progressEta.textContent = pillText;
     const shouldOrbit = stepId === "route" || stepId === "think";
     progressOrbiting = shouldOrbit;
@@ -1566,7 +1570,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     donutFg.classList.toggle("done", ok);
     donutFg.classList.toggle("err", !ok);
     if (!progressDeterministic) {
-      renderPhaseTrail(MICRO_PHASES.length, ok);
+      renderPhaseTrail(ok ? MICRO_PHASES.length : progressMicroIdx, ok ? "done" : "error");
       progressEta.textContent = ok ? "Live" : "Stopped";
     }
     cancelBtn.style.display = "none";

@@ -1510,7 +1510,10 @@ export class TornusSession {
             let lastApplied: Awaited<ReturnType<typeof applyPlanAndVerifyWithAdapter>> | null = null;
             for (let repairPass = 1; repairPass <= 2; repairPass++) {
               const errMsg = currentErr instanceof Error ? currentErr.message : String(currentErr);
+              const priorAnchorMismatch =
+                repairPass >= 2 && /REPLACE anchor not found|Replace anchor not found/i.test(errMsg);
               const canSurgicalPatchInMemory =
+                !priorAnchorMismatch &&
                 activeCandidatePlan !== null &&
                 activeCandidatePlan.operations.some((op) => op.op === "create" && op.content.split(/\r?\n/).length > 80);
 
