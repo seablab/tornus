@@ -1226,6 +1226,14 @@ export class TornusSession {
               ...this.pinnedSpecialistBriefs.filter((b) => b.bankId !== specRes.bankId),
               { bankId: specRes.bankId, label: specRes.label, packet: specialistBriefBlock.trim() },
             ].slice(-2);
+          } else {
+            onEvent?.({
+              type: "phase",
+              phase: "specialist_abstain",
+              bankId: specRes.bankId,
+              message: `SPxF bank "${specRes.label}" abstained — Brain A building directly...`,
+              estimatedMs: est.midMs,
+            });
           }
         }
       }

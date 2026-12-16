@@ -546,19 +546,71 @@ export class KvCacheFabric {
   }
 
   /**
-   * Stage-1 zero-cost local index pre-check (<1ms, $0) ranking attached frozen banks by path/symbol overlap.
+   * Stage-1 zero-cost local index pre-check (<1ms, $0) ranking attached frozen banks by IDF-weighted
+   * path & declared-symbol specificity (tokens unique to 1 bank weigh 3x higher than generic words present across many banks).
    */
   rankBanksByLocalIndex(
     query: string
   ): Array<{ bankId: string; label: string; score: number; matchedTokens: string[]; primed: boolean }> {
-    const ranked = Array.from(this.banks.values()).map(({ id, brain }) => {
+    const entries = Array.from(this.banks.values());
+    if (entries.length <= 1) {
+      return entries.map(({ id, brain }) => {
+        const st = brain.getStatus();
+        const m = brain.scoreLocalIndexMatch(query);
+        return { bankId: id, label: st.label, score: m.score, matchedTokens: m.matchedTokens, primed: st.primed };
+      });
+    }
+    const stop = new Set([
+      "the", "and", "for", "with", "that", "this", "from", "into", "onto", "your", "make", "add",
+      "build", "create", "show", "using", "live", "canvas", "panel", "button", "mode", "tool",
+      "real", "simple", "plus", "over", "lines", "which", "used", "tiny", "badge",
+    ]);
+    const qTokens = Array.from(
+      new Set(
+        query
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !stop.has(t))
+      )
+    );
+    const bankHits = entries.map(({ id, brain }) => {
+      const hits: Array<{ tok: string; kind: "path" | "symbol" }> = [];
+      for (const tok of qTokens) {
+        const kind = brain.classifyTokenMatch(tok);
+        if (kind !== "none") hits.push({ tok, kind });
+      }
+      return { id, brain, hits };
+    });
+    const docFreq = new Map<string, number>();
+    for (const bh of bankHits) {
+      for (const h of bh.hits) {
+        docFreq.set(h.tok, (docFreq.get(h.tok) ?? 0) + 1);
+      }
+    }
+    const totalBanks = entries.length;
+    const avgVocab =
+      entries.reduce((sum, e) => sum + Math.max(1, e.brain.getIndexVocabSize()), 0) / Math.max(1, totalBanks);
+    const ranked = bankHits.map(({ id, brain, hits }) => {
       const st = brain.getStatus();
-      const m = brain.scoreLocalIndexMatch(query);
+      const vocabNorm = 0.65 + 0.35 * (Math.max(1, brain.getIndexVocabSize()) / Math.max(1, avgVocab));
+      let score = 0;
+      const matchedTokens: string[] = [];
+      for (const h of hits) {
+        const df = docFreq.get(h.tok) ?? 1;
+        // Pure cross-bank IDF specificity: unique bank token (df=1) carries full weight; ubiquity decays cleanly
+        const specificity = df === 1 ? 3 : df === 2 ? 1.4 : Math.max(0.2, 1 / df);
+        const base = h.kind === "path" ? 1.4 : 1.0;
+        const lenBonus = h.tok.length >= 5 && df <= 2 ? 1.25 : 1.0;
+        if (df < totalBanks || totalBanks <= 2) {
+          score += (base * specificity * lenBonus) / vocabNorm;
+          matchedTokens.push(h.tok);
+        }
+      }
       return {
         bankId: id,
         label: st.label,
-        score: m.score,
-        matchedTokens: m.matchedTokens,
+        score: Number(score.toFixed(2)),
+        matchedTokens,
         primed: st.primed,
       };
     });
@@ -614,9 +666,9 @@ export class KvCacheFabric {
       }
     }
     if (primedCount === 0) return null;
-    // Dynamic deadline horizon: exact windows needed to sweep all primed banks + 35s safety buffer (clamped 80s..165s)
+    // Dynamic deadline horizon: start warming with an extra window of headroom so all 7 banks stay green during active multi-stage builds
     const sweepWindows = Math.max(1, Math.ceil(totalPrimedTok / safeWindowCap));
-    const deadlineHorizonMs = Math.min(165_000, Math.max(80_000, sweepWindows * 42_000 + 35_000));
+    const deadlineHorizonMs = Math.min(195_000, Math.max(95_000, sweepWindows * 50_000 + 40_000));
 
     let mostUrgent: { id: string; brain: SpecialistBrain; remainingMs: number; tok: number } | null = null;
     for (const { id, brain } of this.banks.values()) {
@@ -631,7 +683,8 @@ export class KvCacheFabric {
       }
     }
     if (!mostUrgent) return null;
-    if (!this.canFitInTpmBudget(mostUrgent.tok, 0.86)) {
+    const tpmCapFrac = mostUrgent.remainingMs < 75_000 ? 0.9 : 0.86;
+    if (!this.canFitInTpmBudget(mostUrgent.tok, tpmCapFrac)) {
       return null; // Wait for rolling TPM window to clear instead of tripping 429
     }
     const reservation = this.reserveInFlightTokens(mostUrgent.tok);

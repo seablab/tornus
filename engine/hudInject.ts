@@ -2165,7 +2165,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             progressPhase.textContent = evt.message || evt.phase;
             const prevConsult = activeConsultingBankId;
             activeConsultingBankId = evt.phase === "specialist" && evt.bankId ? evt.bankId : null;
-            if (activeConsultingBankId) {
+            if (evt.phase === "specialist_abstain") {
+              turnConsultedBank = null;
+            } else if (activeConsultingBankId) {
               const liveB = spxfLiveMap.get(activeConsultingBankId);
               const snapB = lastStatusSnapshot?.fabric?.banks?.find((b) => b.id === activeConsultingBankId);
               turnConsultedBank = {

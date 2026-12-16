@@ -187,14 +187,14 @@ export class SpecialistBrain {
     for (const tok of this.label.toLowerCase().split(/[^a-z0-9]+/)) {
       if (tok.length >= 3) this.indexedTokens.add(tok);
     }
-    // Lightweight symbol index (<15ms at pack time): extract declared API/type/class identifiers + CamelCase parts
-    // so Stage-1 local ranking matches domain symbols (e.g. WebGL2RenderingContext, shader) inside generic filenames like lib.dom.d.ts.
+    // Lightweight symbol index (<30ms at pack time): extract declared API/type/class identifiers + CamelCase parts
+    // across the full file (up to 12,000 symbols/file so large alphabetical specs like lib.dom.d.ts index A–Z including WebGL*).
     const declRe = /(?:^|\n)\s*(?:export\s+)?(?:declare\s+)?(?:interface|class|type|function|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]{2,48})/g;
     for (const f of files) {
       declRe.lastIndex = 0;
       let count = 0;
       let m: RegExpExecArray | null;
-      while ((m = declRe.exec(f.content)) !== null && count < 300) {
+      while ((m = declRe.exec(f.content)) !== null && count < 12_000) {
         count++;
         const ident = m[1];
         const low = ident.toLowerCase();
@@ -269,6 +269,22 @@ export class SpecialistBrain {
       }
     }
     return { score, matchedTokens };
+  }
+
+  /** Fast whole-token check used by KvCacheFabric cross-bank IDF ranking (avoids false substring hits like "white" in "whitespace"). */
+  classifyTokenMatch(token: string): "path" | "symbol" | "none" {
+    const singular = token.endsWith("s") && token.length >= 5 ? token.slice(0, -1) : "";
+    if (this.indexedTokens.has(token) || (singular && this.indexedTokens.has(singular))) {
+      return "path";
+    }
+    if (this.indexedSymbolTokens.has(token) || (singular && this.indexedSymbolTokens.has(singular))) {
+      return "symbol";
+    }
+    return "none";
+  }
+
+  getIndexVocabSize(): number {
+    return this.indexedTokens.size + this.indexedSymbolTokens.size;
   }
 
   getStatus(): SpecialistStatus {

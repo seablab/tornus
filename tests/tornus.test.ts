@@ -1771,10 +1771,12 @@ test("SPxF Prefix-Bank Hardening: Stage-1 zero-cost local index ranking, STATUS:
 
   const fabSrc = fs.readFileSync(path.join(repoRoot, "engine/cacheFabric.ts"), "utf-8");
   assert.match(fabSrc, /deadlineHorizonMs/, "Deadline-driven keep-warm must schedule by remaining TTL horizon");
+  assert.match(fabSrc, /const docFreq = new Map/, "Stage-1 local ranking must apply cross-bank IDF specificity across attached banks");
   assert.match(fabSrc, /const reservation = this\.reserveInFlightTokens\(estTok\)/, "consult() must reserve ITPM at dispatch start");
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /if \(!specRes\.abstained\)/, "Session must filter STATUS: ABSTAIN replies cleanly");
+  assert.match(sessSrc, /phase:\s*"specialist_abstain"/, "Session must emit specialist_abstain so HUD clears abstained bank attribution");
   assert.match(sessSrc, /verification_rule:/, "Session must frame SPxF packets as unverified candidate evidence for skeptical coordinator check");
   assert.match(sessSrc, /candidate_evidence:/, "Session must pass candidate_evidence rather than blindly trusting verified_facts");
   assert.match(sessSrc, /pinnedSpecialistBriefs/, "Session must pin accepted specialist briefs across follow-up turns");
