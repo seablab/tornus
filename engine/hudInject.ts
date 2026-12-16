@@ -217,6 +217,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         width: 58px;
         height: 58px;
       }
+      @keyframes tornusDonutOrbit {
+        from { transform: rotate(-90deg); }
+        to { transform: rotate(270deg); }
+      }
+      .donut-wrap svg.orbiting {
+        animation: tornusDonutOrbit 1.35s linear infinite;
+      }
       .donut-bg {
         fill: none;
         stroke: rgba(255, 255, 255, 0.12);
@@ -229,9 +236,29 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         stroke-linecap: round;
         transition: stroke-dashoffset 0.18s linear, stroke 0.25s ease;
       }
+      .donut-fg.orbit {
+        stroke-dasharray: 46 164 !important;
+        stroke-dashoffset: 0 !important;
+        transition: stroke 0.25s ease;
+      }
       .donut-fg.done { stroke: #48bb78; }
       .donut-fg.warn { stroke: #f6ad55; }
       .donut-fg.err { stroke: #fc8181; }
+      .phase-trail {
+        display: none;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 1px;
+        font-size: 10.5px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: rgba(203, 213, 225, 0.45);
+      }
+      .phase-trail.visible { display: flex; }
+      .phase-step { display: inline-flex; align-items: center; gap: 3px; }
+      .phase-step.active { color: #90cdf4; font-weight: 600; }
+      .phase-step.done { color: #68d391; }
+      .phase-sep { opacity: 0.35; }
       .donut-center {
         position: absolute;
         inset: 0;
@@ -1040,7 +1067,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     <div id="progress-card" class="progress-card interactive">
       <div class="donut-wrap">
-        <svg viewBox="0 0 64 64">
+        <svg id="donut-svg" viewBox="0 0 64 64">
           <circle class="donut-bg" cx="32" cy="32" r="26"></circle>
           <circle id="donut-fg" class="donut-fg" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="163.36"></circle>
         </svg>
@@ -1051,12 +1078,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           <span id="progress-phase">Working...</span>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="snap-route-pill" class="pill" style="display:none;color:#c4b5fd;background:rgba(139,92,246,0.2);border:1px solid rgba(167,139,250,0.4);"></span>
-            <span id="progress-eta" class="pill">~30s</span>
+            <span id="progress-eta" class="pill">Routing…</span>
             <button id="cancel-btn" class="btn-sm" title="Cancel active request">Cancel</button>
             <button id="close-progress-btn" class="btn-sm" style="display:none;" title="Dismiss message">Close</button>
           </div>
         </div>
         <div id="stage-strip" class="stage-strip"></div>
+        <div id="phase-trail" class="phase-trail"></div>
         <div id="thought-stream" class="thought-stream">Waiting for Savant stream...</div>
       </div>
     </div>
@@ -1143,6 +1171,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const layersContent = $("layers-content");
   const historyContent = $("history-content");
   const progressCard = $("progress-card");
+  const donutSvg = $("donut-svg");
   const donutFg = $("donut-fg");
   const donutCenter = $("donut-center");
   const progressPhase = $("progress-phase");
@@ -1151,6 +1180,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const cancelBtn = $("cancel-btn");
   const closeProgressBtn = $("close-progress-btn");
   const stageStrip = $("stage-strip");
+  const phaseTrail = $("phase-trail");
   const thoughtStream = $("thought-stream");
   const chipsEl = $("chips");
   const micBtn = $("mic-btn");
@@ -1368,6 +1398,48 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   let activePlanStages = [];
   let activeStageIdx = 0;
+  let progressDeterministic = false;
+  let progressLiveFrac = 0.08;
+  let progressOrbiting = false;
+  const MICRO_PHASES = [
+    { id: "route", label: "Route" },
+    { id: "think", label: "Think" },
+    { id: "code", label: "Code" },
+    { id: "verify", label: "Verify" },
+  ];
+
+  function renderPhaseTrail(activeIdx, allDone) {
+    if (progressDeterministic) {
+      phaseTrail.classList.remove("visible");
+      phaseTrail.innerHTML = "";
+      return;
+    }
+    phaseTrail.classList.add("visible");
+    phaseTrail.innerHTML = MICRO_PHASES.map((step, i) => {
+      const done = allDone || i < activeIdx;
+      const active = !allDone && i === activeIdx;
+      const cls = done ? "phase-step done" : active ? "phase-step active" : "phase-step";
+      const icon = done ? "✓" : active ? "●" : "○";
+      const sep = i < MICRO_PHASES.length - 1 ? '<span class="phase-sep">›</span>' : "";
+      return '<span class="' + cls + '">' + icon + " " + step.label + "</span>" + sep;
+    }).join("");
+  }
+
+  function setProgressMicroPhase(stepId, pillText, fracOverride) {
+    if (progressDeterministic) return;
+    const idx = MICRO_PHASES.findIndex((p) => p.id === stepId);
+    const safeIdx = idx >= 0 ? idx : 0;
+    renderPhaseTrail(safeIdx, false);
+    if (pillText) progressEta.textContent = pillText;
+    const shouldOrbit = stepId === "route" || stepId === "think";
+    progressOrbiting = shouldOrbit;
+    donutSvg.classList.toggle("orbiting", shouldOrbit);
+    donutFg.classList.toggle("orbit", shouldOrbit);
+    if (!shouldOrbit && typeof fracOverride === "number") {
+      progressLiveFrac = Math.max(progressLiveFrac, Math.min(0.96, fracOverride));
+      setDonutProgress(progressLiveFrac, (performance.now() - progressStart) / 1000);
+    }
+  }
 
   function renderStageStrip() {
     if (!activePlanStages || activePlanStages.length <= 1) {
@@ -1385,27 +1457,44 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       .join("");
   }
 
-  function startDonut(estMs, phaseLabel) {
+  function startDonut(estMs, phaseLabel, opts) {
     activePlanStages = [];
     activeStageIdx = 0;
+    progressDeterministic = Boolean(opts && opts.deterministic);
+    progressLiveFrac = 0.08;
     renderStageStrip();
     progressStart = performance.now();
     progressEstMs = Math.max(4000, estMs || 17000);
-    donutFg.classList.remove("done", "warn", "err");
+    donutFg.classList.remove("done", "warn", "err", "orbit");
+    donutSvg.classList.remove("orbiting");
     cancelBtn.style.display = "";
     closeProgressBtn.style.display = "none";
     progressPhase.textContent = phaseLabel;
-    progressEta.textContent = "est ~" + Math.round(progressEstMs / 1000) + "s";
+    if (progressDeterministic) {
+      phaseTrail.classList.remove("visible");
+      phaseTrail.innerHTML = "";
+      progressOrbiting = false;
+      progressEta.textContent = "est ~" + Math.round(progressEstMs / 1000) + "s";
+      setDonutProgress(0.04, 0);
+    } else {
+      setProgressMicroPhase("route", "Routing…");
+      donutCenter.textContent = "0.0s";
+    }
     thoughtStream.textContent = "Sending append-only tail turn to SubQ Savant...";
     progressCard.classList.add("active");
     syncSpxfStack();
     if (donutTimer) clearInterval(donutTimer);
     donutTimer = setInterval(() => {
       const elapsedMs = performance.now() - progressStart;
-      // Smooth curve: linear up to 85% of ETA, then smooth asymptotic approach to 96%
-      const ratio = elapsedMs / progressEstMs;
-      const frac = ratio <= 0.85 ? ratio : 0.85 + 0.11 * (1 - Math.exp(-(ratio - 0.85) * 2.2));
-      setDonutProgress(frac, elapsedMs / 1000);
+      if (progressDeterministic) {
+        const ratio = elapsedMs / progressEstMs;
+        const frac = ratio <= 0.85 ? ratio : 0.85 + 0.11 * (1 - Math.exp(-(ratio - 0.85) * 2.2));
+        setDonutProgress(frac, elapsedMs / 1000);
+      } else if (progressOrbiting) {
+        donutCenter.textContent = (elapsedMs / 1000).toFixed(1) + "s";
+      } else {
+        setDonutProgress(progressLiveFrac, elapsedMs / 1000);
+      }
     }, 100);
   }
 
@@ -1415,9 +1504,15 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       donutTimer = null;
     }
     const elapsedSec = (performance.now() - progressStart) / 1000;
-    donutFg.classList.remove("warn");
+    progressOrbiting = false;
+    donutSvg.classList.remove("orbiting");
+    donutFg.classList.remove("warn", "orbit");
     donutFg.classList.toggle("done", ok);
     donutFg.classList.toggle("err", !ok);
+    if (!progressDeterministic) {
+      renderPhaseTrail(MICRO_PHASES.length, ok);
+      progressEta.textContent = ok ? "Live" : "Stopped";
+    }
     cancelBtn.style.display = "none";
     closeProgressBtn.style.display = ok ? "none" : "";
     setDonutProgress(1, elapsedSec);
@@ -1903,7 +1998,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     primeBtn.disabled = true;
     saveBtn.disabled = true;
     undoBtn.disabled = true;
-    startDonut(progressEstMs, defaultPhase);
+    const isPrimeCall = typeof url === "string" && url.includes("/prime");
+    startDonut(progressEstMs, defaultPhase, { deterministic: isPrimeCall });
     snapRoutePill.style.display = "none";
 
     let reasoningBuf = "";
@@ -1960,6 +2056,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
                 : "SNAP " + rt.latencyMs + "ms · " + rt.scope + " (" + pct + "%)";
               snapRoutePill.style.display = "";
             }
+            if (!isPrimeCall) setProgressMicroPhase("think", "Thinking…");
           } else if (evt.type === "spec_expanded") {
             const stTag = evt.totalStages > 1 ? " · " + evt.totalStages + " progressive stages" : "";
             progressPhase.textContent = "Auto-Spec compiled: " + (evt.title || "Implementation Brief") + stTag + " (" + ((evt.elapsedMs || 0) / 1000).toFixed(1) + "s)";
@@ -1972,8 +2069,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             activeStageIdx = evt.stageIndex || 1;
             reasoningBuf = "";
             progressStart = performance.now();
+            progressLiveFrac = 0.08;
             stageHmrMarkMs = performance.now();
             renderStageStrip();
+            if (!isPrimeCall) setProgressMicroPhase("think", "Stage " + activeStageIdx + " · Thinking…");
             progressPhase.textContent = "Stage " + evt.stageIndex + "/" + evt.totalStages + ": " + (evt.title || "Building...");
             if (evt.goal) thoughtStream.textContent = "Goal: " + evt.goal;
           } else if (evt.type === "stage_done") {
@@ -2023,9 +2122,23 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             if (prevConsult !== activeConsultingBankId && spxfCard.classList.contains("open")) {
               renderSpxfPanel(lastStatusSnapshot);
             }
-            if (evt.estimatedMs) {
+            if (isPrimeCall && evt.estimatedMs) {
               progressEstMs = evt.estimatedMs;
               progressEta.textContent = fmtEtaRange(evt.estimatedMinMs, evt.estimatedMaxMs, evt.estimatedMs);
+            } else if (!isPrimeCall) {
+              if (evt.phase === "verifying") {
+                setProgressMicroPhase("verify", "Verifying (tsc)", 0.94);
+              } else if (evt.phase === "streaming") {
+                setProgressMicroPhase("code", "Writing code…", Math.max(progressLiveFrac, 0.58));
+              } else if (evt.phase === "specialist") {
+                setProgressMicroPhase("think", "Consulting bank…");
+              } else if (evt.phase === "repairing") {
+                setProgressMicroPhase("think", "Self-repair…");
+              } else if (evt.phase === "reasoning" || evt.phase === "prefilling") {
+                setProgressMicroPhase("think", "Thinking…");
+              } else if (evt.phase === "grounding" || evt.phase === "spec" || evt.phase === "hud_shaping") {
+                setProgressMicroPhase("route", evt.phase === "spec" ? "Planning…" : "Routing…");
+              }
             }
           } else if (evt.type === "retry") {
             donutFg.classList.add("warn");
@@ -2035,7 +2148,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             reasoningBuf += evt.text;
             const tail = reasoningBuf.replace(/\\s+/g, " ").trim().slice(-140);
             thoughtStream.textContent = "Savant thinking: " + tail;
+            if (!isPrimeCall) setProgressMicroPhase("think", "Thinking…");
           } else if (evt.type === "reasoning_progress") {
+            if (!isPrimeCall) {
+              const stNum = Number(evt.tokens || 0);
+              const tokBadge = stNum >= 1000 ? (stNum / 1000).toFixed(1) + "K steps" : stNum > 0 ? stNum + " steps" : "";
+              setProgressMicroPhase("think", tokBadge ? "Thinking · " + tokBadge : "Thinking…");
+            }
             if (!reasoningBuf) {
               const sec = ((evt.elapsedMs || 0) / 1000).toFixed(0);
               const ctxTok = lastStatusSnapshot ? (lastStatusSnapshot.lastMeasuredPromptTokens || lastStatusSnapshot.estContextTokens || 0) : 0;
@@ -2055,10 +2174,16 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             }
           } else if (evt.type === "content") {
             const kChars = evt.chars >= 1000 ? (evt.chars / 1000).toFixed(1) + "K" : String(evt.chars);
-            progressEta.textContent = "Streaming · " + kChars + " chars";
+            const codeFrac = 0.58 + 0.30 * (1 - Math.exp(-(evt.chars || 0) / 9000));
+            if (!isPrimeCall) {
+              setProgressMicroPhase("code", "Writing · " + kChars + " chars", codeFrac);
+            } else {
+              progressEta.textContent = "Streaming · " + kChars + " chars";
+            }
             thoughtStream.textContent = "Streaming verified Tornus patch (" + evt.chars + " chars)...";
           } else if (evt.type === "repair") {
             donutFg.classList.add("warn");
+            if (!isPrimeCall) setProgressMicroPhase("think", "Self-repair…");
             thoughtStream.textContent = "Verifier caught: " + String(evt.error || "validation issue").slice(0, 240);
           } else if (evt.type === "done") {
             activeConsultingBankId = null;
@@ -2199,8 +2324,59 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     return fixed;
   }
 
+  // Universal <1ms Tornus bottom-dock occlusion guard:
+  // If generated app/game HUD controls (e.g. a bottom verb/toolbar strip) are positioned
+  // right behind Tornus's own bottom-center prompt dock, lift them cleanly above the dock.
+  function liftDockOccludedUi() {
+    if (!dockEl || !document.body) return 0;
+    const dr = dockEl.getBoundingClientRect();
+    if (dr.width < 80 || dr.height < 24 || dr.top < window.innerHeight * 0.5) return 0;
+    let dLeft = dr.left;
+    let dRight = dr.right;
+    let dTop = dr.top;
+    let dBottom = dr.bottom;
+    if (telemetryBar) {
+      const tr = telemetryBar.getBoundingClientRect();
+      if (tr.width >= 80 && tr.height >= 20 && tr.top >= window.innerHeight * 0.5) {
+        dLeft = Math.min(dLeft, tr.left);
+        dRight = Math.max(dRight, tr.right);
+        dTop = Math.min(dTop, tr.top);
+        dBottom = Math.max(dBottom, tr.bottom);
+      }
+    }
+    const clearance = Math.ceil(window.innerHeight - dTop + 14);
+    let lifted = 0;
+    const candidates = document.body.querySelectorAll("div, nav, footer, section, aside");
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (el.id === "tornus-hud-host" || el.closest("#tornus-hud-host")) continue;
+      if (el.dataset && el.dataset.tornusDockLifted === "1") continue;
+      const st = window.getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || st.pointerEvents === "none") continue;
+      if (st.position !== "fixed" && st.position !== "absolute") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 60 || rect.width > window.innerWidth * 0.88 || rect.height < 24 || rect.height > 180) continue;
+      const overlapX = Math.min(rect.right, dRight) - Math.max(rect.left, dLeft);
+      const overlapY = Math.min(rect.bottom, dBottom) - Math.max(rect.top, dTop);
+      if (overlapX < 28 || overlapY < 12) continue;
+      if (!el.querySelector('button, input, select, textarea, [role="button"]')) continue;
+      // Avoid lifting nested descendants if an outer positioned container already qualifies
+      const parentPos = el.parentElement && el.parentElement !== document.body ? window.getComputedStyle(el.parentElement) : null;
+      if (parentPos && (parentPos.position === "fixed" || parentPos.position === "absolute") && parentPos.pointerEvents !== "none") {
+        const pr = el.parentElement.getBoundingClientRect();
+        if (pr.height <= 200 && pr.width <= window.innerWidth * 0.88) continue;
+      }
+      el.style.bottom = clearance + "px";
+      el.style.top = "auto";
+      if (el.dataset) el.dataset.tornusDockLifted = "1";
+      lifted++;
+    }
+    return lifted;
+  }
+
   function probePostHmrVisualSanity() {
     clampHiDpiCanvasBlowout();
+    liftDockOccludedUi();
     if (autoHealedForLastTurn || busy || pageUnloading || lastMutationFiles.length === 0) return;
     const probeCanvas = document.createElement("canvas");
     probeCanvas.width = 10;
@@ -3206,11 +3382,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     }
   }, 10000);
 
-  if (MODE === "wrap") {
-    window.setInterval(() => {
-      clampHiDpiCanvasBlowout();
-    }, 1000);
-  }
+  window.setInterval(() => {
+    if (MODE === "wrap") clampHiDpiCanvasBlowout();
+    liftDockOccludedUi();
+  }, 1000);
 
   if (MODE !== "world") {
     muteBtn.style.display = "none";

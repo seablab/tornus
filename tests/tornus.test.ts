@@ -1867,6 +1867,9 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(wrapHud, /canvases:\s*canvasesInfo/, "HUD live snapshot must expose host canvas z-index stack");
   assert.match(wrapHud, /bufW:\s*el\.width/, "HUD live canvas snapshot must expose backing-buffer dimensions alongside CSS size");
   assert.match(wrapHud, /function clampHiDpiCanvasBlowout\(\)/, "HUD must include <1ms HiDPI <canvas> replaced-element CSS blowout guard");
+  assert.match(worldHud, /function liftDockOccludedUi\(\)/, "HUD must include <1ms Tornus bottom-dock occlusion lift guard in world and wrap modes");
+  assert.match(wrapHud, /function setProgressMicroPhase\(/, "HUD must use honest phase-driven progress trail + orbiting thinking ring on mutations");
+  assert.match(worldHud, /tornusDonutOrbit/, "HUD must animate continuous orbiting sweep during open-ended thinking instead of stalling at 85%");
   assert.match(wrapHud, /is occluded behind the host app's opaque <canvas>/, "Visual sanity probe must detect and auto-heal occluded overlay canvases");
   assert.match(wrapHud, /inherited pointer-events: none from an overlay wrapper/, "Visual sanity probe must detect dead interactive grab targets inheriting pointer-events: none");
   assert.match(wrapHud, /MODE !== "wrap" && el\.id !== "controls-hint"/, "Wrap mode must not emit phantom top-right Tornus bar overlap warnings");
@@ -1900,6 +1903,9 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(sessSrc, /CROSS-STAGE RENDER & TOPOLOGY AUDIT:/, "Stage 2/3 wrap handoff must audit earlier render passes when adding tearing/splitting/toggles");
   assert.match(sessSrc, /7\. HMR-SAFE LOOPS, EFFECTS & LIVE INSTANCES:/, "Wrap system prompt must require ref-dispatched loops and HMR-safe live instances across Fast Refresh");
   assert.match(sessSrc, /Object\.setPrototypeOf/, "Wrap HMR rule must prevent stale ES6 class prototypes on existing useRef instances across follow-up edits");
+  assert.match(sessSrc, /VIEWPORT-PROPORTIONAL 2D FRAMING & PLAYER AGENCY:/, "World prompt must scale 2D views proportionally to viewport and never auto-wander the player avatar");
+  assert.match(sessSrc, /real movement\/state actuators/, "World prompt must map Snap behavioral choices to real movement/state actuators");
+  assert.match(sessSrc, /phase:\s*"verifying"/, "Session must emit verifying phase before atomic patch + tsc verification");
   assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid private host form widgets");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
