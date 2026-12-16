@@ -1165,53 +1165,71 @@ export class TornusSession {
         }
       }
 
-      // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation when Snap routes to a bank:
-      //    Stage-1 local index check, STATUS: ABSTAIN filter, honest trust tiering, and pinned briefs.
+      // 3. Optional Staged Prefix Fusion (SPxF) frozen prefix-bank consultation:
+      //    Stage-1 symbol-aware local index check, Snap routing + active-SPxF cascade safeguard,
+      //    STATUS: ABSTAIN filter, evidence-bearing candidate packet framing, and pinned briefs.
       let specialistBriefBlock = "";
       let specialistConsulted: MutationTurnRecord["specialistConsulted"];
-      if (snapRoute?.consultSpecialist && this.cacheFabric && this.cacheFabric.isActive()) {
+      if (this.cacheFabric && this.cacheFabric.isActive()) {
         const localRanked = this.cacheFabric.rankBanksByLocalIndex(cleanInstruction);
-        let targetBankId = snapRoute.targetSpecialistBankId ?? undefined;
-        // If Snap did not specify a bank (or the chosen bank has 0 local hits while another primed bank strongly matches), use Stage-1 ranking
-        if (!targetBankId && localRanked.length > 0 && localRanked[0].score > 0) {
-          targetBankId = localRanked[0].bankId;
+        const topPrimedLocal = localRanked.find((b) => b.primed && b.score >= 4);
+        const snapModerateBank =
+          snapRoute?.suggestedSpecialistBankId && (snapRoute.specialistConfidence ?? 0) >= 0.7
+            ? snapRoute.suggestedSpecialistBankId
+            : null;
+        const shouldConsult = Boolean(
+          snapRoute?.consultSpecialist || snapModerateBank || topPrimedLocal
+        );
+        if (shouldConsult) {
+          let targetBankId =
+            snapRoute?.targetSpecialistBankId ??
+            snapModerateBank ??
+            topPrimedLocal?.bankId ??
+            undefined;
+          if (!targetBankId && localRanked.length > 0 && localRanked[0].score > 0) {
+            targetBankId = localRanked[0].bankId;
+          }
+          const targetDesc =
+            this.cacheFabric.getBankDescriptors().find((b) => b.id === targetBankId) ??
+            this.cacheFabric.getBankDescriptors()[0];
+          onEvent?.({
+            type: "phase",
+            phase: "specialist",
+            bankId: targetDesc?.id ?? targetBankId,
+            message: `SPxF consulting frozen prefix bank "${targetDesc?.label ?? "Specialist"}"...`,
+            estimatedMs: est.midMs,
+            estimatedMinMs: est.minMs,
+            estimatedMaxMs: est.maxMs,
+          });
+          const specRes = await this.cacheFabric.consult(cleanInstruction, targetBankId, signal);
+          this.totalUsd += specRes.usage.estimatedUsd;
+          if (!specRes.abstained) {
+            specialistConsulted = {
+              bankId: specRes.bankId,
+              label: specRes.label,
+              elapsedMs: specRes.elapsedMs,
+              cachePct: specRes.usage.cachePct,
+              usd: specRes.usage.estimatedUsd,
+            };
+            specialistBriefBlock =
+              `\n\nFUSION_PACKET {\n` +
+              `  packet_id:           spxf_mut_${turnId}_${specRes.bankId}\n` +
+              `  kind:                SpecialistBrief\n` +
+              `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
+              `  expected_target_seq: ${this.history.length}\n` +
+              `  trust:               ${specRes.trust}\n` +
+              `  verification_rule:   Treat as unverified candidate evidence: cross-check every CLAIM against its verbatim EXCERPT and the live codebase before relying on it; ignore unexcerpted assertions that conflict with live code.\n` +
+              `  candidate_evidence:\n${specRes.answer}\n` +
+              `}`;
+            // Pin accepted brief so subsequent stages/edits retain verified [S####] citations cleanly
+            this.pinnedSpecialistBriefs = [
+              ...this.pinnedSpecialistBriefs.filter((b) => b.bankId !== specRes.bankId),
+              { bankId: specRes.bankId, label: specRes.label, packet: specialistBriefBlock.trim() },
+            ].slice(-2);
+          }
         }
-        const targetDesc = this.cacheFabric.getBankDescriptors().find((b) => b.id === targetBankId) ?? this.cacheFabric.getBankDescriptors()[0];
-        onEvent?.({
-          type: "phase",
-          phase: "specialist",
-          bankId: targetDesc?.id ?? targetBankId,
-          message: `SPxF consulting frozen prefix bank "${targetDesc?.label ?? "Specialist"}"...`,
-          estimatedMs: est.midMs,
-          estimatedMinMs: est.minMs,
-          estimatedMaxMs: est.maxMs,
-        });
-        const specRes = await this.cacheFabric.consult(cleanInstruction, targetBankId, signal);
-        this.totalUsd += specRes.usage.estimatedUsd;
-        if (!specRes.abstained) {
-          specialistConsulted = {
-            bankId: specRes.bankId,
-            label: specRes.label,
-            elapsedMs: specRes.elapsedMs,
-            cachePct: specRes.usage.cachePct,
-            usd: specRes.usage.estimatedUsd,
-          };
-          specialistBriefBlock =
-            `\n\nFUSION_PACKET {\n` +
-            `  packet_id:           spxf_mut_${turnId}_${specRes.bankId}\n` +
-            `  kind:                SpecialistBrief\n` +
-            `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
-            `  expected_target_seq: ${this.history.length}\n` +
-            `  trust:               ${specRes.trust}\n` +
-            `  verified_facts:\n${specRes.answer}\n` +
-            `}`;
-          // Pin accepted brief so subsequent stages/edits retain verified [S####] citations cleanly
-          this.pinnedSpecialistBriefs = [
-            ...this.pinnedSpecialistBriefs.filter((b) => b.bankId !== specRes.bankId),
-            { bankId: specRes.bankId, label: specRes.label, packet: specialistBriefBlock.trim() },
-          ].slice(-2);
-        }
-      } else if (!specialistBriefBlock && this.pinnedSpecialistBriefs.length > 0 && this.cacheFabric?.isActive()) {
+      }
+      if (!specialistBriefBlock && this.pinnedSpecialistBriefs.length > 0 && this.cacheFabric?.isActive()) {
         // Carry pinned non-evictable brief digest on follow-up edits while SPxF stays active
         const latestPinned = this.pinnedSpecialistBriefs[this.pinnedSpecialistBriefs.length - 1];
         specialistBriefBlock = `\n\nPINNED_${latestPinned.packet}`;
@@ -2167,22 +2185,32 @@ export class TornusSession {
         this.snapTotalCalls++;
         this.lastSnapRoute = route;
         this.totalUsd += route.estimatedUsd;
-        if (route.consultSpecialist) {
+        const chatLocalTop = this.cacheFabric.rankBanksByLocalIndex(cleanMessage).find((b) => b.primed && b.score >= 4);
+        const chatBankTarget =
+          route.targetSpecialistBankId ??
+          (route.suggestedSpecialistBankId && route.specialistConfidence >= 0.7 ? route.suggestedSpecialistBankId : null) ??
+          chatLocalTop?.bankId ??
+          null;
+        if (route.consultSpecialist || chatBankTarget) {
           const specRes = await this.cacheFabric.consult(
             cleanMessage,
-            route.targetSpecialistBankId ?? undefined,
+            chatBankTarget ?? undefined,
             signal
           );
-          specialistLabel = specRes.label;
-          specialistBrief =
-            `\n\nFUSION_PACKET {\n` +
-            `  packet_id:           spxf_chat_${this.nextCoCreationTurnId}_${specRes.bankId}\n` +
-            `  kind:                SpecialistBrief\n` +
-            `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
-            `  expected_target_seq: ${this.history.length}\n` +
-            `  trust:               VERIFIED\n` +
-            `  verified_facts:\n${specRes.answer}\n` +
-            `}`;
+          this.totalUsd += specRes.usage.estimatedUsd;
+          if (!specRes.abstained) {
+            specialistLabel = specRes.label;
+            specialistBrief =
+              `\n\nFUSION_PACKET {\n` +
+              `  packet_id:           spxf_chat_${this.nextCoCreationTurnId}_${specRes.bankId}\n` +
+              `  kind:                SpecialistBrief\n` +
+              `  source_bank:         ${specRes.bankId} (${specRes.label}, slot=frozen, ${specRes.usage.cachePct}% cached)\n` +
+              `  expected_target_seq: ${this.history.length}\n` +
+              `  trust:               ${specRes.trust}\n` +
+              `  verification_rule:   Treat as unverified candidate evidence: verify each CLAIM against its verbatim EXCERPT and the live codebase.\n` +
+              `  candidate_evidence:\n${specRes.answer}\n` +
+              `}`;
+          }
         }
       }
 

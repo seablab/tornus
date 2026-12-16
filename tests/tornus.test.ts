@@ -1755,10 +1755,19 @@ test("SPxF Prefix-Bank Hardening: Stage-1 zero-cost local index ranking, STATUS:
   assert.equal(rankedRig[0].bankId, "humanoid_rig");
   assert.ok(rankedRig[0].score > rankedRig[1].score);
 
-  // 2. Specialist protocol enforces STATUS: PACKET / STATUS: ABSTAIN + honest trust tiers & consult() reserves TPM at dispatch
+  // Symbol-aware Stage-1 index matches declared identifiers even when the filename isn't mentioned
+  const rankedSymbol = fabric.rankBanksByLocalIndex("Call createHumanoidHandle or HumanoidOptions");
+  assert.equal(rankedSymbol[0].bankId, "humanoid_rig");
+  assert.ok(rankedSymbol[0].score > 0);
+
+  // 2. Specialist protocol enforces Evidence-Bearing Candidate Packets, low-reasoning fast consults, STATUS: ABSTAIN & dispatch TPM reservation
   const specSrc = fs.readFileSync(path.join(repoRoot, "engine/specialist.ts"), "utf-8");
   assert.match(specSrc, /STATUS: ABSTAIN/);
-  assert.match(specSrc, /MODEL_CORROBORATED/);
+  assert.match(specSrc, /CANDIDATE_EVIDENCE/);
+  assert.match(specSrc, /EXCERPT:/);
+  assert.match(specSrc, /indexedSymbolTokens/);
+  assert.match(specSrc, /maxTokens:\s*8192/);
+  assert.match(specSrc, /reasoningEffort:\s*"low"/);
 
   const fabSrc = fs.readFileSync(path.join(repoRoot, "engine/cacheFabric.ts"), "utf-8");
   assert.match(fabSrc, /deadlineHorizonMs/, "Deadline-driven keep-warm must schedule by remaining TTL horizon");
@@ -1766,6 +1775,8 @@ test("SPxF Prefix-Bank Hardening: Stage-1 zero-cost local index ranking, STATUS:
 
   const sessSrc = fs.readFileSync(path.join(repoRoot, "engine/session.ts"), "utf-8");
   assert.match(sessSrc, /if \(!specRes\.abstained\)/, "Session must filter STATUS: ABSTAIN replies cleanly");
+  assert.match(sessSrc, /verification_rule:/, "Session must frame SPxF packets as unverified candidate evidence for skeptical coordinator check");
+  assert.match(sessSrc, /candidate_evidence:/, "Session must pass candidate_evidence rather than blindly trusting verified_facts");
   assert.match(sessSrc, /pinnedSpecialistBriefs/, "Session must pin accepted specialist briefs across follow-up turns");
 });
 

@@ -30,7 +30,7 @@ export interface SpecialistConsultResult {
   question: string;
   answer: string;
   abstained: boolean;
-  trust: "MODEL_CORROBORATED" | "PARTIAL" | "UNVERIFIED";
+  trust: "CANDIDATE_EVIDENCE" | "PARTIAL" | "UNVERIFIED";
   usage: SavantUsage;
   elapsedMs: number;
   ttftMs: number | null;
@@ -108,6 +108,7 @@ export class SpecialistBrain {
   private readonly totalBytes: number;
   private readonly estTokens: number;
   private readonly indexedTokens: Set<string>;
+  private readonly indexedSymbolTokens: Set<string>;
   private readonly indexedPathsLower: string[];
 
   private primed = false;
@@ -177,6 +178,7 @@ export class SpecialistBrain {
     this.prefixHash = crypto.createHash("sha256").update(packedText).digest("hex").slice(0, 16);
     this.indexedPathsLower = files.map((f) => f.relPath.toLowerCase());
     this.indexedTokens = new Set<string>();
+    this.indexedSymbolTokens = new Set<string>();
     for (const p of this.indexedPathsLower) {
       for (const tok of p.split(/[^a-z0-9]+/)) {
         if (tok.length >= 3) this.indexedTokens.add(tok);
@@ -184,6 +186,24 @@ export class SpecialistBrain {
     }
     for (const tok of this.label.toLowerCase().split(/[^a-z0-9]+/)) {
       if (tok.length >= 3) this.indexedTokens.add(tok);
+    }
+    // Lightweight symbol index (<15ms at pack time): extract declared API/type/class identifiers + CamelCase parts
+    // so Stage-1 local ranking matches domain symbols (e.g. WebGL2RenderingContext, shader) inside generic filenames like lib.dom.d.ts.
+    const declRe = /(?:^|\n)\s*(?:export\s+)?(?:declare\s+)?(?:interface|class|type|function|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]{2,48})/g;
+    for (const f of files) {
+      declRe.lastIndex = 0;
+      let count = 0;
+      let m: RegExpExecArray | null;
+      while ((m = declRe.exec(f.content)) !== null && count < 300) {
+        count++;
+        const ident = m[1];
+        const low = ident.toLowerCase();
+        if (low.length >= 3) this.indexedSymbolTokens.add(low);
+        const parts = ident.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+        for (const part of parts) {
+          if (part.length >= 3) this.indexedSymbolTokens.add(part);
+        }
+      }
     }
 
     // Byte-0 bank-unique framing ensures Disjoint Prefix Residency without radix-tree collision across banks.
@@ -193,29 +213,30 @@ export class SpecialistBrain {
         content: [
           `[SPXF_BANK=${this.bankId} SLOT=frozen EPOCH=${this.epoch}]`,
           `You are a read-only frozen Staged Prefix Fusion (SPxF) prefix bank holding the complete "${this.label}" corpus in Turn 1.`,
-          "Your job is to emit compact, cited SpecialistBrief answers for Brain A (the mutable-tail executor) or live runtime queries.",
+          "Your job is to emit compact, evidence-bearing SpecialistBrief candidate packets for Brain A (the mutable-tail executor) or live runtime queries.",
           "RULES:",
-          "1. Ground every claim strictly in the loaded Turn-1 documents and cite exact [S####] doc tags and file paths.",
-          "2. Keep answers concise, concrete, and directly actionable (120–300 words max) with exact symbols/signatures/facts.",
-          "3. Keep internal reasoning minimal and direct—never rehearse your answer inside thinking; cite [S####] tags and emit immediately.",
+          "1. Ground every claim strictly in the loaded Turn-1 documents with exact [S####] doc tags, file paths, and verbatim 1–4 line source excerpts copied directly from Turn 1 (never invent or paraphrase API signatures).",
+          "2. Keep answers concise, concrete, and directly actionable (150–380 words max) with exact symbols, method signatures, and verbatim excerpts.",
+          "3. Keep internal reasoning minimal and direct—never rehearse your answer inside thinking; cite [S####] tags with verbatim excerpts and emit immediately.",
         ].join("\n"),
       },
       { role: "user", content: packedText },
       {
         role: "assistant",
-        content: `SPxF frozen prefix bank "${this.label}" (${this.totalFiles} files, id=${this.bankId}) indexed in working memory. Ready for cited SpecialistBrief queries.`,
+        content: `SPxF frozen prefix bank "${this.label}" (${this.totalFiles} files, id=${this.bankId}) indexed in working memory. Ready for evidence-bearing SpecialistBrief queries.`,
       },
     ];
   }
 
   /**
    * Stage-1 zero-cost local index pre-check (<1ms, $0) scoring how strongly this frozen bank's
-   * mounted paths and capability card match tokens in the user's query before spending a warm-bank consult.
+   * mounted paths, declared API symbols, and capability card match tokens in the user's query before spending a warm-bank consult.
    */
   scoreLocalIndexMatch(query: string): { score: number; matchedTokens: string[] } {
     const stop = new Set([
       "the", "and", "for", "with", "that", "this", "from", "into", "onto", "your", "make", "add",
       "build", "create", "show", "using", "live", "canvas", "panel", "button", "mode", "tool",
+      "real", "simple", "plus", "that", "over", "lines", "which", "used", "tiny", "badge",
     ]);
     const qTokens = Array.from(
       new Set(
@@ -230,6 +251,12 @@ export class SpecialistBrain {
     for (const qt of qTokens) {
       if (this.indexedTokens.has(qt)) {
         score += 3;
+        matchedTokens.push(qt);
+        continue;
+      }
+      const singular = qt.endsWith("s") && qt.length >= 5 ? qt.slice(0, -1) : "";
+      if (this.indexedSymbolTokens.has(qt) || (singular && this.indexedSymbolTokens.has(singular))) {
+        score += 2;
         matchedTokens.push(qt);
         continue;
       }
@@ -297,6 +324,7 @@ export class SpecialistBrain {
       const res = await this.client.chatStream(primeMsgs, {
         runName: `tornus_spxf_${this.bankId}_prime`,
         maxTokens: 1024,
+        reasoningEffort: "low",
         timeoutMs: 300_000,
         signal,
         callbacks: onRetry ? { onRetry } : undefined,
@@ -331,15 +359,19 @@ export class SpecialistBrain {
             `SPxF SPECIALIST BRIEF QUERY #${this.totalQueries + 1}:`,
             cleanQ,
             "",
-            "Plain-text Fusion Packet protocol:",
-            "- If this bank holds matching symbols, API signatures, specs, or even a partial relevant lead, start line 1 with `STATUS: PACKET` (or `STATUS: PARTIAL`), then emit concise verified facts, exact signatures, and verbatim `[S####]` citations.",
+            "Evidence-Bearing Candidate Packet protocol:",
+            "- If this bank holds matching symbols, API signatures, specs, or a relevant lead, start line 1 with `STATUS: PACKET` (or `STATUS: PARTIAL`), then emit concise items each formatted as:",
+            "  * `CLAIM:` exact symbol/signature/fact",
+            "  * `SOURCE:` `[S####]` exact file path",
+            "  * `EXCERPT:` 1–4 exact verbatim lines copied directly from Turn 1",
             "- ONLY if zero files in this bank relate to the query, reply with a single line: `STATUS: ABSTAIN`.",
           ].join("\n"),
         },
       ];
       const res = await this.client.chatStream(queryMsgs, {
         runName: `tornus_spxf_${this.bankId}_q${this.totalQueries + 1}`,
-        maxTokens: 4096,
+        maxTokens: 8192,
+        reasoningEffort: "low",
         timeoutMs: 180_000,
         signal,
       });
@@ -353,7 +385,7 @@ export class SpecialistBrain {
         ? "UNVERIFIED"
         : isPartial
           ? "PARTIAL"
-          : "MODEL_CORROBORATED";
+          : "CANDIDATE_EVIDENCE";
       this.primed = true;
       this.keepwarmHalted = false;
       this.totalQueries++;
@@ -398,7 +430,8 @@ export class SpecialistBrain {
         const pingMsgs: ChatMessage[] = [...this.messages, { role: "user", content: "Reply OK." }];
         const res = await this.client.chatStream(pingMsgs, {
           runName: `tornus_spxf_${this.bankId}_keepwarm`,
-          maxTokens: 128,
+          maxTokens: 256,
+          reasoningEffort: "low",
           timeoutMs: 60_000,
           maxRetries: 1,
           signal: ctrl.signal,

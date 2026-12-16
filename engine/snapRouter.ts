@@ -25,6 +25,7 @@ export interface SnapRouteDecision {
   clarityConfident?: boolean;
   consultSpecialist: boolean;
   targetSpecialistBankId: string | null;
+  suggestedSpecialistBankId?: string | null;
   specialistConfidence: number;
   specialistConfident?: boolean;
   escalatedToSavant?: boolean;
@@ -166,10 +167,11 @@ export class SnapRouter {
     const clarityConfident = clarityConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
     const specialistConfident = specialistConfidence >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
 
-    const chosenBank =
-      banks.length > 0 && specAns?.choice && specAns.choice !== "none" && specialistConfident
+    const suggestedBank =
+      banks.length > 0 && specAns?.choice && specAns.choice !== "none"
         ? specAns.choice
         : null;
+    const chosenBank = suggestedBank && specialistConfident ? suggestedBank : null;
 
     return {
       scope,
@@ -183,6 +185,7 @@ export class SnapRouter {
       clarityConfident,
       consultSpecialist: Boolean(chosenBank),
       targetSpecialistBankId: chosenBank,
+      suggestedSpecialistBankId: suggestedBank,
       specialistConfidence,
       specialistConfident,
       escalatedToSavant: !scopeConfident,
