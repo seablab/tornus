@@ -1889,15 +1889,18 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.equal(shouldExpandIntent({ instruction: "Move Tornus HUD bar to top", enabled: true, snapRoute: highConfHud }), false, "Live Snap hud_ui >=90% must take HUD fast-path");
   assert.match(sessSrc, /Tornus docks at the bottom, NOT the top-right/, "Wrap system prompt must not warn about a phantom top-right Tornus bar");
   assert.match(sessSrc, /live simulated\/dynamic geometry/, "Wrap system prompt must require dynamic bounds for collision & hit-testing");
+  assert.match(sessSrc, /CONTINUOUS SOLID-SURFACE COLLISIONS:/, "Wrap system prompt must require swept segment-crossing checks, approach-side normals, and solid closed shapes");
   assert.match(sessSrc, /HOST TOOL RESPECT & NARROW-PHASE HIT-TESTING:/, "Wrap system prompt must respect host active drawing tools and require narrow-phase grab radius checks");
   assert.match(sessSrc, /PERSISTENT KEYED LIFECYCLE:/, "Wrap system prompt must persist converted items across deselection");
   assert.match(sessSrc, /TOPOLOGY-SYNCED RENDERING:/, "Wrap system prompt must gate fills/heatmaps/strokes on live connectivity");
   assert.match(sessSrc, /HUMAN-CALIBRATED DEFAULTS & EXPERIENTIAL CRAFT:/, "Wrap system prompt must calibrate experiential realism and default interaction feel");
   assert.match(sessSrc, /CROSS-STAGE RENDER & TOPOLOGY AUDIT:/, "Stage 2/3 wrap handoff must audit earlier render passes when adding tearing/splitting/toggles");
-  assert.match(sessSrc, /7\. HMR-SAFE LOOPS & EFFECTS:/, "Wrap system prompt must require ref-dispatched or revision-keyed loops across Fast Refresh");
+  assert.match(sessSrc, /7\. HMR-SAFE LOOPS, EFFECTS & LIVE INSTANCES:/, "Wrap system prompt must require ref-dispatched loops and HMR-safe live instances across Fast Refresh");
+  assert.match(sessSrc, /Object\.setPrototypeOf/, "Wrap HMR rule must prevent stale ES6 class prototypes on existing useRef instances across follow-up edits");
   assert.match(sessSrc, /8\. NATIVE HOST UI & NON-OVERLAPPING PLACEMENT:/, "Wrap system prompt must match host theme and avoid private host form widgets");
 
   const expSrc = fs.readFileSync(path.join(repoRoot, "engine/intentExpander.ts"), "utf-8");
+  assert.match(expSrc, /Default to 1 clean stage for focused single-layer mechanics/, "IntentExpander must default single-layer behavioral requests to 1 stage without inventing unrequested Stage 2 panels");
   assert.match(expSrc, /DEPENDENCY-ORDERED ENGINE-FIRST STAGING/, "IntentExpander must stage foundational live engine + core interaction in Stage 1 instead of a static facade");
   assert.match(expSrc, /DIRECT ON-OBJECT MANIPULATION:/, "IntentExpander must plan direct on-surface grabbing rather than isolated handle dots");
   assert.match(expSrc, /PERSISTENT OBJECT LIFECYCLE & EXPERIENTIAL CRAFT:/, "Wrap IntentExpander must plan persistent converted items and toggleable diagnostic overlays");
