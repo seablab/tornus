@@ -667,6 +667,9 @@ test("Layer-1 universal input, overlay, raycast, and bounds primitives are wired
   assert.match(coreSrc, /raycastGround/, "core.ts must expose runtime.raycastGround()");
   assert.match(coreSrc, /getEntityBounds/, "core.ts must expose runtime.getEntityBounds()");
   assert.match(coreSrc, /addOverlay:/, "core.ts must expose scope.addOverlay()");
+  assert.match(coreSrc, /moduleFirstMountEpoch/, "core.ts must track first-mount epoch so hot-reloading a Stage-1 takeover never suspends newer companion modules");
+  assert.match(coreSrc, /kEpoch < ownerEpoch/, "replaceStarterScene suspendOtherModules must only suspend modules mounted prior to the takeover module");
+  assert.match(coreSrc, /el\.tagName !== "CANVAS" && !el\.style\.zIndex/, "scope.addOverlay must default non-canvas UI overlays above z-index:1 canvas layers");
   assert.match(coreSrc, /onContextMenu:/, "core.ts must expose scope.onContextMenu()");
 
   const cfg = loadTornusConfig(repoRoot);

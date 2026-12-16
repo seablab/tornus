@@ -154,6 +154,8 @@ export class TornusCore implements TornusRuntime {
     { opts: ReplaceStarterSceneOptions; capturedModuleIds: Set<string> }
   >();
   private readonly takeoverSuspendedIds = new Set<string>();
+  private mountEpoch = 0;
+  private readonly moduleFirstMountEpoch = new Map<string, number>();
   private webglCanvasHidden = false;
   private savedStarterPlayer: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
   private starterBodiesRemoved = false;
@@ -818,7 +820,10 @@ export class TornusCore implements TornusRuntime {
   }
 
   async mountOrSwap(id: string, mod: WorldModule, isHotSwap = false): Promise<void> {
-    this.unmount(id);
+    if (!this.moduleFirstMountEpoch.has(id)) {
+      this.moduleFirstMountEpoch.set(id, ++this.mountEpoch);
+    }
+    this.unmount(id, isHotSwap);
 
     const record: MountedModuleRecord = {
       id,
@@ -938,6 +943,14 @@ export class TornusCore implements TornusRuntime {
       addOverlay: <T extends HTMLElement>(el: T): T => {
         const host = this.overlayRoot ?? document.body;
         host.appendChild(el);
+        // Default non-canvas UI overlays above full-viewport canvas surfaces (z-index: 1) unless explicitly layered
+        if (el.tagName !== "CANVAS" && !el.style.zIndex && typeof window !== "undefined") {
+          const computed = window.getComputedStyle(el);
+          if (computed.zIndex === "auto" || computed.zIndex === "0") {
+            if (computed.position === "static") el.style.position = "relative";
+            el.style.zIndex = "20";
+          }
+        }
         record.overlayEls.push(el);
         return el;
       },
@@ -977,8 +990,13 @@ export class TornusCore implements TornusRuntime {
             pitch: this.pitch,
           };
         }
+        const ownerEpoch = this.moduleFirstMountEpoch.get(id) ?? Number.MAX_SAFE_INTEGER;
         const capturedModuleIds = new Set<string>(
-          Array.from(this.modules.keys()).filter((k) => k !== id)
+          Array.from(this.modules.keys()).filter((k) => {
+            if (k === id) return false;
+            const kEpoch = this.moduleFirstMountEpoch.get(k) ?? 0;
+            return kEpoch < ownerEpoch;
+          })
         );
         this.starterReplacements.set(id, { opts: opts ?? {}, capturedModuleIds });
         this.syncStarterSceneState();
@@ -1032,10 +1050,13 @@ export class TornusCore implements TornusRuntime {
     }
   }
 
-  unmount(id: string): void {
+  unmount(id: string, preserveEpoch = false): void {
     const rec = this.modules.get(id);
     if (!rec) return;
     this.modules.delete(id);
+    if (!preserveEpoch) {
+      this.moduleFirstMountEpoch.delete(id);
+    }
     if (this.activeCameraOwner === id) {
       this.setActiveCamera(id, null);
     }
