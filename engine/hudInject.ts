@@ -450,6 +450,36 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border-color: #feb2b2;
         box-shadow: 0 0 0 6px rgba(229, 62, 62, 0.28);
       }
+      .mic-btn-sm {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+      .mic-btn-sm.listening {
+        box-shadow: 0 0 0 4px rgba(229, 62, 62, 0.32);
+      }
+      .mic-field-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+      }
+      .mic-field-row > input,
+      .mic-field-row > textarea {
+        flex: 1;
+        min-width: 0;
+      }
+      .chat-input-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.09);
+      }
+      .chat-input-row > input {
+        flex: 1;
+        min-width: 0;
+      }
       .prompt-input {
         flex: 1;
         background: transparent;
@@ -1037,7 +1067,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       </div>
       <div id="plan-grounding" class="plan-grounding"></div>
       <div id="plan-stages-list" class="plan-stages-list"></div>
-      <input id="plan-notes-input" class="plan-input" type="text" placeholder="${mode === "wrap" ? "Optional note or adjustment for Brain A (e.g., keep it minimal, dock on right edge)..." : "Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..."}" />
+      <div class="mic-field-row">
+        <button id="plan-notes-mic-btn" type="button" class="mic-btn mic-btn-sm" title="Dictate optional note or override for Brain A (click again to stop &amp; edit)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="8" y1="23" x2="16" y2="23"></line>
+          </svg>
+        </button>
+        <input id="plan-notes-input" class="plan-input" type="text" placeholder="${mode === "wrap" ? "Optional note or adjustment for Brain A (e.g., keep it minimal, dock on right edge)..." : "Optional note or adjustment for Brain A (e.g., keep it minimal, use dark glass panel)..."}" />
+      </div>
       <div class="plan-actions">
         <button id="plan-discuss-btn" class="btn-sm" style="border-color:rgba(167,139,250,0.55);color:#e9d8fd;">Discuss Plan First</button>
         <div style="display:flex;gap:6px;">
@@ -1062,6 +1102,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div style="font-size:12px;color:rgba(226,232,240,0.65);line-height:1.45;">
           Ask about the live codebase, explore Poly Haven textures/models or Wikimedia images, estimate build effort, or refine an idea before building. Conversations fork off the warm codebase prefix without polluting the build tape.
         </div>
+      </div>
+      <div class="chat-input-row">
+        <button id="chat-mic-btn" type="button" class="mic-btn mic-btn-sm" title="Dictate a question or refinement into chat (click again to stop &amp; edit)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="8" y1="23" x2="16" y2="23"></line>
+          </svg>
+        </button>
+        <input id="chat-input" class="plan-input" type="text" placeholder="Speak or type to discuss, refine details, or ask about the codebase..." />
+        <button id="chat-send-btn" type="button" class="send-btn" style="padding:5px 11px;font-size:11.5px;">Ask</button>
       </div>
     </div>
 
@@ -1157,6 +1209,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const planSceneModeBtn = $("plan-scene-mode-btn");
   const planGroundingEl = $("plan-grounding");
   const planStagesList = $("plan-stages-list");
+  const planNotesMicBtn = $("plan-notes-mic-btn");
   const planNotesInput = $("plan-notes-input");
   const planCloseBtn = $("plan-close-btn");
   const planDiscussBtn = $("plan-discuss-btn");
@@ -1167,6 +1220,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const chatClearBtn = $("chat-clear-btn");
   const chatCloseBtn = $("chat-close-btn");
   const chatMessagesEl = $("chat-messages");
+  const chatMicBtn = $("chat-mic-btn");
+  const chatInput = $("chat-input");
+  const chatSendBtn = $("chat-send-btn");
   const drawer = $("drawer");
   const layersContent = $("layers-content");
   const historyContent = $("history-content");
@@ -3038,10 +3094,6 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         pendingReviewPlan.stages.splice(idx, 1);
         renderPlanReviewCard();
       });
-      hdr.appendChild(badge);
-      hdr.appendChild(titleInp);
-      hdr.appendChild(delBtn);
-
       const briefArea = document.createElement("textarea");
       briefArea.className = "plan-textarea";
       briefArea.rows = 3;
@@ -3051,6 +3103,24 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         st.brief = briefArea.value;
         st.goal = briefArea.value.slice(0, 140);
       });
+
+      const stageMicBtn = document.createElement("button");
+      stageMicBtn.type = "button";
+      stageMicBtn.className = "mic-btn mic-btn-sm";
+      stageMicBtn.title = "Dictate into Stage " + (idx + 1) + " instructions (click again to stop & edit)";
+      stageMicBtn.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>' +
+        '<path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>' +
+        '<line x1="12" y1="19" x2="12" y2="23"></line>' +
+        '<line x1="8" y1="23" x2="16" y2="23"></line>' +
+        "</svg>";
+      stageMicBtn.addEventListener("click", () => toggleVoiceDictation(briefArea, stageMicBtn));
+
+      hdr.appendChild(badge);
+      hdr.appendChild(titleInp);
+      hdr.appendChild(stageMicBtn);
+      hdr.appendChild(delBtn);
       row.appendChild(hdr);
       row.appendChild(briefArea);
       planStagesList.appendChild(row);
@@ -3155,9 +3225,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   async function submitDiscussion(text) {
     const clean = (text || "").trim();
     if (!clean || busy) return;
+    stopVoiceDictation();
     setHudMode("discuss");
     chatCard.classList.add("open");
     promptInput.value = "";
+    if (chatInput) chatInput.value = "";
     syncClearBtn();
 
     // Optimistic user bubble + live thinking indicator
@@ -3175,6 +3247,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
     busy = true;
     sendBtn.disabled = true;
+    if (chatSendBtn) chatSendBtn.disabled = true;
     const tick = window.setInterval(() => {
       const sec = Math.round((Date.now() - t0) / 1000);
       thinkingEl.innerHTML = '<div class="chat-meta">Thinking over ' + ctxTok + " codebase fork (" + sec + "s)...</div>";
@@ -3199,16 +3272,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       window.clearInterval(tick);
       busy = false;
       sendBtn.disabled = false;
-      promptInput.focus();
+      if (chatSendBtn) chatSendBtn.disabled = false;
+      if (chatCard.classList.contains("open") && chatInput) {
+        chatInput.focus();
+      } else {
+        promptInput.focus();
+      }
     }
   }
 
   function handlePrimarySubmit() {
-    if (listening && recognition) {
-      listening = false;
-      micBtn.classList.remove("listening");
-      recognition.stop();
-    }
+    stopVoiceDictation();
     const val = promptInput.value;
     if (hudMode === "discuss") {
       void submitDiscussion(val);
@@ -3218,6 +3292,21 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   }
 
   sendBtn.addEventListener("click", handlePrimarySubmit);
+  if (chatSendBtn && chatInput) {
+    chatSendBtn.addEventListener("click", () => void submitDiscussion(chatInput.value));
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void submitDiscussion(chatInput.value);
+      } else if (e.key === "Escape") {
+        if (listening) {
+          stopVoiceDictation();
+        } else {
+          chatCard.classList.remove("open");
+        }
+      }
+    });
+  }
   modeBtn.addEventListener("click", () => setHudMode(hudMode === "discuss" ? "shape" : "discuss"));
   clearInputBtn.addEventListener("click", () => {
     promptInput.value = "";
@@ -3232,13 +3321,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       e.preventDefault();
       handlePrimarySubmit();
     } else if (e.key === "Escape") {
-      if (listening && recognition) {
-        listening = false;
-        micBtn.classList.remove("listening");
-        recognition.stop();
-        promptInput.placeholder = hudMode === "discuss"
-          ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
-          : "Speak or type a live change to this running software...";
+      if (listening) {
+        stopVoiceDictation();
       } else {
         planCard.classList.remove("open");
         chatCard.classList.remove("open");
@@ -3296,6 +3380,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     planReviewBtn.style.borderColor = planReviewEnabled ? "rgba(99, 179, 237, 0.65)" : "";
   });
   planCloseBtn.addEventListener("click", () => {
+    stopVoiceDictation();
     planCard.classList.remove("open");
     if (pendingReviewPlan && !promptInput.value.trim()) {
       promptInput.value = pendingReviewPlan.instruction;
@@ -3311,6 +3396,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     renderPlanReviewCard();
   });
   planApproveBtn.addEventListener("click", () => {
+    stopVoiceDictation();
     if (!pendingReviewPlan) return;
     const plan = pendingReviewPlan;
     const extraNote = planNotesInput.value.trim();
@@ -3337,6 +3423,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     });
   });
   planDiscussBtn.addEventListener("click", () => {
+    stopVoiceDictation();
     if (!pendingReviewPlan) return;
     const plan = pendingReviewPlan;
     const extraNote = planNotesInput.value.trim();
@@ -3603,18 +3690,122 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (drawer.classList.contains("open")) void refreshStatus();
   });
 
-  // Web Speech API live voice capture (continuous mode — click mic to start, click again or press Enter to send so natural pauses never cut you off!)
+  // Universal Web Speech API live voice capture shared across EVERY Tornus text field:
+  // main Build/Shape bar, Co-Creation Fork chat input, Stage Plan Review stage briefs, and Plan Review notes.
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
   let listening = false;
   let speechBaseText = "";
   let speechFinalText = "";
+  let activeVoiceTarget = null;
+  let activeVoiceBtn = null;
+  let activeVoiceSavedPlaceholder = "";
+  let pendingVoiceSwitch = null;
+
+  function restoreVoiceTargetPlaceholder(targetEl) {
+    if (!targetEl) return;
+    if (targetEl === promptInput) {
+      targetEl.placeholder = hudMode === "discuss"
+        ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
+        : "Speak or type a live change to this running software...";
+    } else if (activeVoiceSavedPlaceholder) {
+      targetEl.placeholder = activeVoiceSavedPlaceholder;
+    }
+  }
+
+  function stopVoiceDictation() {
+    pendingVoiceSwitch = null;
+    const prevTarget = activeVoiceTarget;
+    const prevBtn = activeVoiceBtn;
+    const wasListening = listening;
+    listening = false;
+    if (prevBtn) prevBtn.classList.remove("listening");
+    restoreVoiceTargetPlaceholder(prevTarget);
+    activeVoiceTarget = null;
+    activeVoiceBtn = null;
+    activeVoiceSavedPlaceholder = "";
+    if (wasListening && recognition) {
+      try {
+        recognition.stop();
+      } catch {}
+    }
+  }
+
+  function startVoiceOnTarget(targetEl, btnEl) {
+    if (!recognition || !targetEl || !btnEl) return;
+    activeVoiceTarget = targetEl;
+    activeVoiceBtn = btnEl;
+    activeVoiceSavedPlaceholder = targetEl.placeholder || "";
+    speechBaseText = (targetEl.value || "").trim();
+    speechFinalText = "";
+    listening = true;
+    btnEl.classList.add("listening");
+    targetEl.placeholder = "Listening... click mic again to stop & edit";
+    targetEl.focus();
+    try {
+      recognition.start();
+    } catch {
+      listening = false;
+      btnEl.classList.remove("listening");
+      restoreVoiceTargetPlaceholder(targetEl);
+      activeVoiceTarget = null;
+      activeVoiceBtn = null;
+    }
+  }
+
+  function toggleVoiceDictation(targetEl, btnEl) {
+    if (!targetEl || !btnEl) return;
+    if (!recognition) {
+      targetEl.focus();
+      targetEl.placeholder = "Voice API unavailable in this browser — type here...";
+      return;
+    }
+    if (listening && activeVoiceTarget === targetEl) {
+      // Stop recording ONLY — NEVER auto-submit! Leave cursor at end so user can review/edit.
+      const doneTarget = targetEl;
+      stopVoiceDictation();
+      if (doneTarget === promptInput) {
+        doneTarget.placeholder = hudMode === "discuss"
+          ? "Review/edit your question, then press Enter or click Ask..."
+          : "Review/edit your prompt, then press Enter or click Shape...";
+        syncClearBtn();
+      }
+      doneTarget.focus();
+      try {
+        doneTarget.setSelectionRange(doneTarget.value.length, doneTarget.value.length);
+      } catch {}
+      return;
+    }
+    if (listening) {
+      // Switching mic cleanly from another field: stop active stream and resume on the newly clicked target in onend.
+      pendingVoiceSwitch = { target: targetEl, btn: btnEl };
+      const prevBtn = activeVoiceBtn;
+      const prevTarget = activeVoiceTarget;
+      listening = false;
+      if (prevBtn) prevBtn.classList.remove("listening");
+      restoreVoiceTargetPlaceholder(prevTarget);
+      activeVoiceTarget = null;
+      activeVoiceBtn = null;
+      try {
+        recognition.stop();
+      } catch {
+        const next = pendingVoiceSwitch;
+        pendingVoiceSwitch = null;
+        if (next) startVoiceOnTarget(next.target, next.btn);
+      }
+      return;
+    }
+    startVoiceOnTarget(targetEl, btnEl);
+  }
+
   if (SpeechRec) {
     recognition = new SpeechRec();
     recognition.lang = "en-US";
     recognition.interimResults = true;
     recognition.continuous = true;
     recognition.onresult = (ev) => {
+      const targetEl = activeVoiceTarget;
+      if (!targetEl) return;
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const piece = ev.results[i][0].transcript;
@@ -3625,60 +3816,48 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         }
       }
       const combined = [speechBaseText, speechFinalText, interim.trim()].filter(Boolean).join(" ").trim();
-      promptInput.value = combined;
-      syncClearBtn();
+      targetEl.value = combined;
+      targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+      if (targetEl === promptInput) syncClearBtn();
     };
     recognition.onend = () => {
+      const nextSwitch = pendingVoiceSwitch;
+      pendingVoiceSwitch = null;
+      if (nextSwitch) {
+        startVoiceOnTarget(nextSwitch.target, nextSwitch.btn);
+        return;
+      }
+      const prevTarget = activeVoiceTarget;
+      const prevBtn = activeVoiceBtn;
       const wasListening = listening;
       listening = false;
-      micBtn.classList.remove("listening");
-      promptInput.placeholder = hudMode === "discuss"
-        ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
-        : "Speak or type a live change to this running software...";
-      if (wasListening) {
-        promptInput.focus();
+      if (prevBtn) prevBtn.classList.remove("listening");
+      restoreVoiceTargetPlaceholder(prevTarget);
+      activeVoiceTarget = null;
+      activeVoiceBtn = null;
+      activeVoiceSavedPlaceholder = "";
+      if (wasListening && prevTarget) {
+        prevTarget.focus();
         try {
-          promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+          prevTarget.setSelectionRange(prevTarget.value.length, prevTarget.value.length);
         } catch {}
       }
     };
     recognition.onerror = () => {
-      listening = false;
-      micBtn.classList.remove("listening");
-      promptInput.placeholder = hudMode === "discuss"
-        ? "Ask about the codebase, Poly Haven/Wikimedia assets, or refine an idea..."
-        : "Speak or type a live change to this running software...";
+      stopVoiceDictation();
     };
   }
 
-  micBtn.addEventListener("click", () => {
-    if (!recognition) {
-      promptInput.focus();
-      promptInput.placeholder = "Voice API unavailable in this browser — type your live change here...";
-      return;
-    }
-    if (listening) {
-      // Stop recording ONLY — NEVER auto-submit! Let the user review, edit, or clear their spoken text before hitting Enter/Shape/Ask.
-      listening = false;
-      micBtn.classList.remove("listening");
-      recognition.stop();
-      promptInput.placeholder = hudMode === "discuss"
-        ? "Review/edit your question, then press Enter or click Ask..."
-        : "Review/edit your prompt, then press Enter or click Shape...";
-      syncClearBtn();
-      promptInput.focus();
-      try {
-        promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
-      } catch {}
-    } else {
-      speechBaseText = promptInput.value.trim();
-      speechFinalText = "";
-      listening = true;
-      micBtn.classList.add("listening");
-      promptInput.placeholder = "Listening... click mic again to pause & edit (or Enter to send)";
-      recognition.start();
-    }
-  });
+  micBtn.addEventListener("click", () => toggleVoiceDictation(promptInput, micBtn));
+  if (planNotesMicBtn && planNotesInput) {
+    planNotesMicBtn.addEventListener("click", () => toggleVoiceDictation(planNotesInput, planNotesMicBtn));
+    planNotesInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && listening) stopVoiceDictation();
+    });
+  }
+  if (chatMicBtn && chatInput) {
+    chatMicBtn.addEventListener("click", () => toggleVoiceDictation(chatInput, chatMicBtn));
+  }
 
   // Universal live runtime error traps (Mode 1 World Core + ANY wrapped Mode 2 web app)
   window.addEventListener("tornus:runtime-error", (ev) => {

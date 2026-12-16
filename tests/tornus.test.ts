@@ -1870,6 +1870,10 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.match(worldHud, /function liftDockOccludedUi\(\)/, "HUD must include <1ms Tornus bottom-dock occlusion lift guard in world and wrap modes");
   assert.match(wrapHud, /function setProgressMicroPhase\(/, "HUD must use honest phase-driven progress trail + orbiting thinking ring on mutations");
   assert.match(worldHud, /tornusDonutOrbit/, "HUD must animate continuous orbiting sweep during open-ended thinking instead of stalling at 85%");
+  assert.match(wrapHud, /function toggleVoiceDictation\(/, "HUD must provide shared voice dictation across all input fields");
+  assert.match(wrapHud, /id="plan-notes-mic-btn"/, "Plan Review notes input must include a microphone dictation button");
+  assert.match(worldHud, /id="chat-mic-btn"/, "Co-Creation chat panel must include its own input and microphone dictation button");
+  assert.match(worldHud, /stageMicBtn/, "Each Stage Plan Review editable stage must include a microphone dictation button");
   assert.match(wrapHud, /is occluded behind the host app's opaque <canvas>/, "Visual sanity probe must detect and auto-heal occluded overlay canvases");
   assert.match(wrapHud, /inherited pointer-events: none from an overlay wrapper/, "Visual sanity probe must detect dead interactive grab targets inheriting pointer-events: none");
   assert.match(wrapHud, /MODE !== "wrap" && el\.id !== "controls-hint"/, "Wrap mode must not emit phantom top-right Tornus bar overlap warnings");
