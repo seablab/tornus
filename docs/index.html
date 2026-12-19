@@ -132,6 +132,27 @@
   .three-col h3 { font-size: 17px; margin: 0 0 6px; }
   .three-col p { font-size: 14px; margin: 0; }
 
+  .hero-shot {
+    margin: 14px 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #f8fafc;
+  }
+  .hero-shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-bottom: 1px solid var(--border);
+  }
+  .hero-shot figcaption {
+    padding: 10px 14px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .hero-shot figcaption strong { color: var(--ink); }
+
   .gallery {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -270,6 +291,10 @@
     <section class="card">
       <div class="card-tag">Live Captures</div>
       <h2>Tornus in Action Across All Three Modes</h2>
+      <figure class="hero-shot">
+        <a href="assets/mode1-courtyard-plan-review.png" target="_blank" rel="noopener"><img src="assets/mode1-courtyard-plan-review.png" alt="Tornus 3D Courtyard with Interactive Stage Plan Review"></a>
+        <figcaption><strong>Mode 1 &middot; 3D Courtyard &amp; Stage Plan Review (1.71M tok primed):</strong> Type a plain-English request (<em>&ldquo;Recreate the Dam level from GoldenEye 007 faithfully&rdquo;</em>) and inspect or edit the 3-stage plan &mdash; with <code>Replace Starter (Undo restores)</code> &mdash; before clicking <strong>Approve &amp; Build</strong>.</figcaption>
+      </figure>
       <div class="gallery">
         <figure class="shot">
           <a href="assets/mode1-3d-world-dam.png" target="_blank" rel="noopener"><img src="assets/mode1-3d-world-dam.png" alt="Tornus Mode 1 3D World Grounded Dam"></a>

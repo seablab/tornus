@@ -8,7 +8,10 @@
 
 ## Tornus in Action (All Three Modes + `9.60M` `SPxF`)
 
-| Mode 1 · Live 3D World (`tornus world`, `1.73M` tok) | Mode 1 · Live Genre Flip → 2D Isometric Courtyard RPG |
+![Tornus 3D Courtyard with Stage Plan Review](docs/assets/mode1-courtyard-plan-review.png)
+*Live 3D starter courtyard (`1.71M` tokens primed in Turn 1): type a plain-English prompt (`"Recreate the Dam level from GoldenEye 007 faithfully"`) and inspect or edit the 3-stage plan before clicking **Approve & Build**.*
+
+| Mode 1 · Live 3D World Result (`tornus world`, `1.73M` tok) | Mode 1 · Live Genre Flip → 2D Isometric Courtyard RPG |
 |---|---|
 | ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*Grounded 3D Dam crest with Poly Haven CC0 PBR/HDRI, guards & mission HUD (`99.65%` cached · `$0.276`)* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*Same live 3D courtyard flipped into a 2D pixel-art isometric adventure with Lincoln, Comedian & patrolling robot* |
 | **Mode 2 · Real Open-Source Excalidraw (`tornus wrap`, `1.54M` tok)** | **Mode 2 + `SPxF` · `9.59M` Hot Across `7/7` Prefix Banks** |
