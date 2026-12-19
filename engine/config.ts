@@ -35,7 +35,7 @@ function loadDotEnv(filePath: string): Record<string, string> {
 function expandHome(p: string | undefined): string | undefined {
   if (!p) return undefined;
   if (p.startsWith("~/")) {
-    return path.join(process.env.HOME ?? "", p.slice(2));
+    return path.join(process.env.HOME ?? process.env.USERPROFILE ?? "", p.slice(2));
   }
   return p;
 }

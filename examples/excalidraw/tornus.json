@@ -128,7 +128,7 @@
   "adapter": {
     "type": "proxy",
     "targetUrl": "http://127.0.0.1:5199",
-    "devCommand": "../node_modules/.bin/vite --port 5199 --open=false",
+    "devCommand": "npx vite --port 5199 --open=false",
     "devCwd": "excalidraw-app",
     "devEnv": {
       "VITE_APP_ENABLE_ESLINT": "false"

@@ -182,11 +182,12 @@ export async function startProxyWrapServer(opts: ProxyWrapOptions): Promise<Runn
   if (devCommand) {
     const cwd = path.resolve(opts.targetDir, devCwdRel);
     console.log(`[Tornus Proxy] Starting app dev server in ${cwd}: ${devCommand}`);
-    child = spawn("sh", ["-c", devCommand], {
+    child = spawn(devCommand, {
       cwd,
       env: buildDevServerEnv(devEnv),
       stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
+      shell: true,
+      detached: process.platform !== "win32",
     });
     child.stdout?.on("data", (chunk) => {
       for (const line of String(chunk).split(/\r?\n/)) {
@@ -280,6 +281,16 @@ export async function startProxyWrapServer(opts: ProxyWrapOptions): Promise<Runn
 
   const killChild = () => {
     if (!child || child.killed || child.pid === undefined) return;
+    if (process.platform === "win32") {
+      try {
+        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      } catch {
+        try {
+          child.kill();
+        } catch {}
+      }
+      return;
+    }
     try {
       process.kill(-child.pid, "SIGTERM");
     } catch {

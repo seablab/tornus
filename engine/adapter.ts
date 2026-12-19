@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { exec } from "node:child_process";
 import type { TornusManifest } from "./manifest";
 
 export interface LiveRuntimeSnapshot {
@@ -23,31 +23,41 @@ export interface HostAdapter {
   reload(changedFiles: string[]): Promise<{ reloaded: boolean; detail?: string }>;
 }
 
-/** Execute a manifest-declared verification command cleanly with a hard timeout. */
+/** Execute a manifest-declared verification command cleanly across macOS, Linux, and Windows with a hard timeout. */
 export async function runShellVerifyCommand(
   command: string,
   rootDir: string,
   changedFiles: string[],
   timeoutMs = 20_000
 ): Promise<string[]> {
-  return new Promise((resolve) => {
-    const env = {
-      ...process.env,
-      TORNUS_CHANGED_FILES: changedFiles.join(" "),
-    };
-    execFile("sh", ["-c", command], { cwd: rootDir, timeout: timeoutMs, env }, (err, stdout, stderr) => {
-      if (!err) {
-        resolve([]);
-        return;
-      }
-      const combined = [stderr, stdout, err.message]
-        .map((s) => String(s || "").trim())
-        .filter(Boolean)
-        .join("\n")
-        .slice(0, 1200);
-      resolve([`Manifest verify command failed (${command}): ${combined}`]);
+  const env = {
+    ...process.env,
+    TORNUS_CHANGED_FILES: changedFiles.join(" "),
+  };
+  const runOnce = (cmd: string) =>
+    new Promise<{ ok: boolean; output: string }>((resolve) => {
+      exec(cmd, { cwd: rootDir, timeout: timeoutMs, env }, (err, stdout, stderr) => {
+        if (!err) {
+          resolve({ ok: true, output: "" });
+          return;
+        }
+        const combined = [stderr, stdout, err.message]
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 1200);
+        resolve({ ok: false, output: combined });
+      });
     });
-  });
+
+  let res = await runOnce(command);
+  // On native Windows, Python is often installed as `python` rather than `python3`.
+  if (!res.ok && process.platform === "win32" && /^\s*python3\b/.test(command)) {
+    const winRes = await runOnce(command.replace(/^\s*python3\b/, "python"));
+    if (winRes.ok) return [];
+    res = winRes;
+  }
+  return res.ok ? [] : [`Manifest verify command failed (${command}): ${res.output}`];
 }
 
 /**
