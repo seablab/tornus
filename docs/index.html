@@ -178,6 +178,8 @@
     border-bottom: 1px solid var(--border);
   }
   .shot.contain img { object-fit: contain; padding: 4px; }
+  .shot.tall img { height: 250px; }
+  .shot.gif img { height: 250px; object-fit: contain; background: #ffffff; }
   .shot figcaption {
     padding: 10px 12px;
     font-size: 12.5px;
@@ -304,23 +306,27 @@
           <a href="assets/mode1-isometric-courtyard.jpg" target="_blank" rel="noopener"><img src="assets/mode1-isometric-courtyard.jpg" alt="Tornus Mode 1 flipped into 2D Isometric Courtyard RPG"></a>
           <figcaption><strong>Mode 1 &middot; Live 3D &rarr; 2D Isometric RPG Flip</strong>Same live courtyard flipped into a 2D pixel-art adventure preserving Lincoln, the Comedian &amp; patrolling robot.</figcaption>
         </figure>
-        <figure class="shot">
+        <figure class="shot tall">
           <a href="assets/mode1-3d-world-dam.png" target="_blank" rel="noopener"><img src="assets/mode1-3d-world-dam.png" alt="Tornus Mode 1 3D World Grounded Dam"></a>
           <figcaption><strong>Mode 1 &middot; Grounded 3D Dam Result (1.73M tok)</strong>Built from the plan above with Poly Haven CC0 PBR/HDRI, guards, stealth &amp; mission HUD (<code>99.65%</code> cached, <code>$0.276</code>).</figcaption>
         </figure>
-        <figure class="shot">
-          <a href="assets/mode2-excalidraw-solar-system.png" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-solar-system.png" alt="Tornus Mode 2 Excalidraw Solar System Gallery"></a>
-          <figcaption><strong>Mode 2 &middot; Real Excalidraw Wrap (1.54M tok)</strong>Native light-mode Solar System gallery stamping real NASA Cassini imagery onto the canvas (<code>99.72%</code> cached, <code>$0.086</code>).</figcaption>
+        <figure class="shot gif">
+          <a href="assets/mode2-excalidraw-fabric-tear.gif" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-fabric-tear.gif" alt="Tornus Mode 2 Excalidraw Live Verlet Fabric and Strain Heatmap"></a>
+          <figcaption><strong>Mode 2 &middot; Excalidraw Fabric &amp; Strain Heatmap</strong>Real Excalidraw wrap (<code>1.56M</code> tok, <code>100%</code> cached): grab to stretch, glow red under strain, rip holes, and lower tear strength live.</figcaption>
         </figure>
-        <figure class="shot contain">
-          <a href="assets/mode2-spxf-7banks.png" target="_blank" rel="noopener"><img src="assets/mode2-spxf-7banks.png" alt="Tornus SPxF 7 Prefix Banks 9.59M Hot"></a>
-          <figcaption><strong>Mode 2 + SPxF &middot; 9.59M Hot (7/7 Banks)</strong>One-click Staged Prefix Fusion warming 7 disjoint prefix banks on a single API key (<code>100.0%</code> cached on frozen banks).</figcaption>
+        <figure class="shot gif">
+          <a href="assets/mode2-excalidraw-fabric-collisions.gif" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-fabric-collisions.gif" alt="Tornus Mode 2 Excalidraw Torn Fabric Colliding With Drawn Line"></a>
+          <figcaption><strong>Mode 2 &middot; Torn Cloth on Hand-Drawn Ink</strong>Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch and pile onto your drawing.</figcaption>
         </figure>
-        <figure class="shot">
-          <a href="assets/mode2-excalidraw-webgl-lens.png" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-webgl-lens.png" alt="Tornus Excalidraw WebGL2 Black Hole Optical Lens"></a>
-          <figcaption><strong>Mode 2 + SPxF &middot; 4-Mode WebGL2 Optical Lens</strong>Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint &amp; Liquid Ripple inside a native Excalidraw panel.</figcaption>
+        <figure class="shot gif">
+          <a href="assets/mode2-excalidraw-webgl-lens.gif" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-webgl-lens.gif" alt="Tornus Excalidraw Live 4-Mode WebGL2 Optical Lens"></a>
+          <figcaption><strong>Mode 2 + SPxF &middot; Live WebGL2 Optical Lens</strong>Prismatic Glass, Liquid Ripple &amp; Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric live.</figcaption>
         </figure>
       </div>
+      <figure class="hero-shot" style="margin-top: 14px; margin-bottom: 0;">
+        <a href="assets/mode2-spxf-7banks.png" target="_blank" rel="noopener"><img src="assets/mode2-spxf-7banks.png" alt="Tornus SPxF 7 Prefix Banks 9.59M Hot"></a>
+        <figcaption><strong>Mode 2 + SPxF &middot; 9.59M Hot Across 7/7 Prefix Banks:</strong> One click on <code>SPxF</code> warms 7 disjoint cached prefix banks on a single API key (<code>100.0%</code> cached across all 6 frozen banks) to build features like the WebGL2 lens above.</figcaption>
+      </figure>
       <figure class="hero-shot" style="margin-top: 14px; margin-bottom: 0;">
         <a href="assets/mode3-python-tui.png" target="_blank" rel="noopener"><img src="assets/mode3-python-tui.png" alt="Tornus Mode 3 Non-Browser Python 3 TUI"></a>
         <figcaption><strong>Mode 3 &middot; Non-Browser Python 3 TUI (<code>tornus connect</code>):</strong> Hot-reloading 5&times; planet discs, a magenta Comet &amp; a docking ship via <code>python3 -m py_compile</code> + <code>importlib.reload</code> with <code>tick=5815</code> preserved (<code>$0.003</code>).</figcaption>

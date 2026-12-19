@@ -45,10 +45,16 @@ Normally when you use a piece of software, you are stuck with whatever features 
 | Mode 1 · Live 3D Snap + Savant NPC Banter | Mode 1 · Live 3D → 2D Isometric RPG Flip |
 |---|---|
 | ![Mode 1 3D Courtyard Abraham Lincoln and Max Quip](docs/assets/mode1-lincoln-max-snap.jpg)<br>*Abraham Lincoln and Max Quip debating live in the 3D courtyard with `SNAP` behavioral decision badges (`72%` / `87%`) and grounded Savant dialogue.* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*That exact live 3D courtyard converted into a 2D pixel-art isometric adventure game keeping Lincoln, the Comedian, and the patrolling robot alive.* |
-| **Mode 1 · Grounded 3D Dam Result (`1.73M` tok)** | **Mode 2 · Real Open-Source Excalidraw (`1.54M` tok)** |
-| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*3D Dam crest built from the plan card above with Poly Haven CC0 textures/HDRI, patrolling guards, and mission HUD (`99.65%` cached · `$0.276`).* | ![Mode 2 Excalidraw Grounded Solar System](docs/assets/mode2-excalidraw-solar-system.png)<br>*Wrapping the real Excalidraw monorepo to build a native light-mode Solar System gallery stamping NASA Cassini imagery (`99.72%` cached · `$0.086`).* |
-| **Mode 2 + `SPxF` · `9.59M` Hot Across `7/7` Banks** | **Mode 2 + `SPxF` · 4-Mode WebGL2 Optical Lens** |
-| ![Mode 2 SPxF 7 Prefix Banks 9.59M Hot](docs/assets/mode2-spxf-7banks.png)<br>*One click on `SPxF` warms 7 disjoint cached prefix banks on a single API key (`9.59M` hot tokens · `100.0%` cached on all 6 frozen banks).* | ![Mode 2 Excalidraw WebGL2 Black Hole Lens](docs/assets/mode2-excalidraw-webgl-lens.png)<br>*Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint, and Liquid Ripple shaders interacting with plain sketches inside Excalidraw.* |
+| **Mode 1 · Grounded 3D Dam Result (`1.73M` tok)** | **Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap** |
+| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*3D Dam crest built from the plan card above with Poly Haven CC0 textures/HDRI, patrolling guards, and mission HUD (`99.65%` cached · `$0.276`).* | ![Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap](docs/assets/mode2-excalidraw-fabric-tear.gif)<br>*Wrapping the real Excalidraw monorepo (`1.56M` tok, `100.0%` cached): grab any converted rectangle to stretch, glow red under strain, rip holes, and lower tear strength live.* |
+| **Mode 2 · Torn Cloth Colliding With Hand-Drawn Ink** | **Mode 2 + `SPxF` · Live 4-Mode WebGL2 Optical Lens** |
+| ![Mode 2 Excalidraw Fabric Collisions on Drawn Stroke](docs/assets/mode2-excalidraw-fabric-collisions.gif)<br>*Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch, drape, and pile right onto the hand-drawn stroke.* | ![Mode 2 Excalidraw Live WebGL2 Optical Lens](docs/assets/mode2-excalidraw-webgl-lens.gif)<br>*Live GPU Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile in real time.* |
+
+<p align="center">
+  <img src="docs/assets/mode2-spxf-7banks.png" alt="Mode 2 SPxF 7 Prefix Banks 9.59M Hot" width="100%">
+  <br>
+  <em><b>Mode 2 + <code>SPxF</code> (<code>9.59M</code> hot tokens across <code>7/7</code> prefix banks):</b> One click on <code>SPxF</code> warms 7 disjoint cached prefix banks on a single API key (<code>100.0%</code> cached on all 6 frozen banks) to build features like the WebGL2 lens above without blowing past 4M context.</em>
+</p>
 
 <p align="center">
   <img src="docs/assets/mode3-python-tui.png" alt="Mode 3 Live Python 3 TUI Hot-Reload" width="100%">
