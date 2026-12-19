@@ -172,8 +172,15 @@ npm run world
 
 ### Mode 2 — Wrap Any Existing Vite App (`--knowledge` / `--specialist`)
 ```bash
+# Built-in Kanban demo app:
 npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
 # Opens http://localhost:5174 with the Shadow-DOM Voice & Radial-Donut HUD
+
+# Or reproduce the Excalidraw demo (743 files, ~1.54M tok + 7-bank 9.60M SPxF):
+git clone https://github.com/excalidraw/excalidraw.git ../excalidraw
+(cd ../excalidraw && yarn install)
+cp examples/excalidraw/tornus.json ../excalidraw/tornus.json
+npm run wrap -- ../excalidraw
 ```
 
 ### Mode 3 — Connect to Any Non-Browser App (Python TUI Example)

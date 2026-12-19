@@ -1,0 +1,137 @@
+{
+  "name": "excalidraw-tornus-wrap",
+  "description": "Excalidraw wrapped live by Tornus Mode 2 (Proxy + Vite HMR + 4-Tier Stratified Context + 7-Bank 9.6M SPxF)",
+  "mode": "wrap",
+  "defaultTier": "systems",
+  "layers": {
+    "layer0_exclude": [
+      "node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/.vite/**",
+      "**/dev-dist/**",
+      "**/tests/**",
+      "**/__tests__/**",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "packages/excalidraw/locales/**",
+      "dev-docs/**",
+      "examples/**",
+      "firebase-project/**",
+      "scripts/**",
+      "public/**",
+      "**/CHANGELOG.md",
+      "**/*.snap"
+    ],
+    "layer1_frozen": [
+      "package.json",
+      "pnpm-workspace.yaml",
+      "tsconfig.json",
+      "vitest.config.mts",
+      "tornus.json",
+      "excalidraw-app/package.json",
+      "excalidraw-app/vite.config.mts",
+      "excalidraw-app/index.html",
+      "packages/math/**",
+      "packages/common/**",
+      "packages/sloppy/**",
+      "packages/fractional-indexing/**",
+      "packages/laser-pointer/**",
+      "packages/history/**"
+    ],
+    "layer2b_systems": [
+      "packages/element/**",
+      "packages/excalidraw/scene/**",
+      "packages/excalidraw/renderer/**",
+      "packages/excalidraw/data/**",
+      "packages/excalidraw/types.ts",
+      "excalidraw-app/data/**",
+      "excalidraw-app/collab/**",
+      "excalidraw-app/app-jotai.ts"
+    ],
+    "layer2a_content": [
+      "excalidraw-app/**",
+      "packages/excalidraw/**",
+      "packages/utils/**"
+    ]
+  },
+  "spxf": {
+    "banks": [
+      {
+        "id": "excalidraw_docs",
+        "label": "Excalidraw Docs & Tests",
+        "paths": [
+          "dev-docs",
+          "examples",
+          "packages/excalidraw/tests",
+          "packages/element/tests",
+          "packages/utils/tests",
+          "packages/excalidraw/locales"
+        ],
+        "maxTokens": 1400000
+      },
+      {
+        "id": "web_ts_react",
+        "label": "Web Platform & TS",
+        "paths": [
+          "node_modules/typescript/lib",
+          "node_modules/@types/react",
+          "node_modules/@types/node"
+        ],
+        "maxTokens": 1400000
+      },
+      {
+        "id": "react_dom_css",
+        "label": "React DOM & Styles",
+        "paths": [
+          "node_modules/react-dom/cjs",
+          "packages/excalidraw/node_modules/csstype",
+          "packages/excalidraw/node_modules/sass"
+        ],
+        "maxTokens": 1400000
+      },
+      {
+        "id": "dom_svg_fonts",
+        "label": "DOM, SVG & Fonts",
+        "paths": [
+          "node_modules/jsdom/lib",
+          "node_modules/fonteditor-core/lib",
+          "node_modules/wawoff2",
+          "node_modules/chai",
+          "packages/excalidraw/node_modules/pako",
+          "packages/excalidraw/node_modules/@codemirror"
+        ],
+        "maxTokens": 1420000
+      },
+      {
+        "id": "testing_browser",
+        "label": "Playwright & Vitest",
+        "paths": [
+          "node_modules/playwright/lib",
+          "node_modules/vitest/dist",
+          "node_modules/@testing-library"
+        ],
+        "maxTokens": 1400000
+      },
+      {
+        "id": "ast_build_tools",
+        "label": "ESLint, Vite & Prettier",
+        "paths": [
+          "node_modules/eslint/lib",
+          "node_modules/vite/dist",
+          "node_modules/prettier"
+        ],
+        "maxTokens": 1400000
+      }
+    ]
+  },
+  "adapter": {
+    "type": "proxy",
+    "targetUrl": "http://127.0.0.1:5199",
+    "devCommand": "../node_modules/.bin/vite --port 5199 --open=false",
+    "devCwd": "excalidraw-app",
+    "devEnv": {
+      "VITE_APP_ENABLE_ESLINT": "false"
+    }
+  }
+}
