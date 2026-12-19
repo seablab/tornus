@@ -11,13 +11,16 @@
 ![Tornus 3D Courtyard with Stage Plan Review](docs/assets/mode1-courtyard-plan-review.png)
 *Live 3D starter courtyard (`1.71M` tokens primed in Turn 1): type a plain-English prompt (`"Recreate the Dam level from GoldenEye 007 faithfully"`) and inspect or edit the 3-stage plan before clicking **Approve & Build**.*
 
-| Mode 1 · Live 3D World Result (`tornus world`, `1.73M` tok) | Mode 1 · Live Genre Flip → 2D Isometric Courtyard RPG |
+| Mode 1 · Live 3D Snap + Savant NPC Banter | Mode 1 · Live Genre Flip → 2D Isometric Courtyard RPG |
 |---|---|
-| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*Grounded 3D Dam crest with Poly Haven CC0 PBR/HDRI, guards & mission HUD (`99.65%` cached · `$0.276`)* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*Same live 3D courtyard flipped into a 2D pixel-art isometric adventure with Lincoln, Comedian & patrolling robot* |
-| **Mode 2 · Real Open-Source Excalidraw (`tornus wrap`, `1.54M` tok)** | **Mode 2 + `SPxF` · `9.59M` Hot Across `7/7` Prefix Banks** |
-| ![Mode 2 Excalidraw Grounded Solar System](docs/assets/mode2-excalidraw-solar-system.png)<br>*Native Excalidraw Solar System gallery stamping real NASA Cassini imagery (`99.72%` cached · `$0.086`)* | ![Mode 2 SPxF 7 Prefix Banks 9.59M Hot](docs/assets/mode2-spxf-7banks.png)<br>*One-click `SPxF` climbing to `9.59M` hot tokens across 7 disjoint prefix banks (`100.0%` cached on frozen banks)* |
-| **Mode 2 + `SPxF` · 4-Mode WebGL2 Optical Lens on Excalidraw** | **Mode 3 · Non-Browser Python 3 TUI (`tornus connect`)** |
-| ![Mode 2 Excalidraw WebGL2 Black Hole Lens](docs/assets/mode2-excalidraw-webgl-lens.png)<br>*Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint & Liquid Ripple over plain sketches* | ![Mode 3 Live Python 3 TUI Hot-Reload](docs/assets/mode3-python-tui.png)<br>*Live Python orbital TUI hot-reloading 5× planet discs & a docking ship via `py_compile` + `importlib.reload` (`tick=5815` preserved · `$0.003`)* |
+| ![Mode 1 3D Courtyard Abraham Lincoln and Max Quip](docs/assets/mode1-lincoln-max-snap.jpg)<br>*Live in-world Abraham Lincoln & Max Quip debating via `SubQ Snap` decision badges (`72%`/`87%`) + `SubQ Savant` dialogue* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*Same live 3D courtyard flipped into a 2D pixel-art isometric adventure keeping Lincoln, the Comedian & patrolling robot* |
+| **Mode 1 · Grounded 3D World Result (`1.73M` tok)** | **Mode 2 · Real Open-Source Excalidraw (`1.54M` tok)** |
+| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*Grounded 3D Dam crest built from the plan above with Poly Haven CC0 PBR/HDRI & mission HUD (`99.65%` cached · `$0.276`)* | ![Mode 2 Excalidraw Grounded Solar System](docs/assets/mode2-excalidraw-solar-system.png)<br>*Native Excalidraw Solar System gallery stamping real NASA Cassini imagery (`99.72%` cached · `$0.086`)* |
+| **Mode 2 + `SPxF` · `9.59M` Hot Across `7/7` Prefix Banks** | **Mode 2 + `SPxF` · 4-Mode WebGL2 Optical Lens** |
+| ![Mode 2 SPxF 7 Prefix Banks 9.59M Hot](docs/assets/mode2-spxf-7banks.png)<br>*One-click `SPxF` climbing to `9.59M` hot tokens across 7 disjoint prefix banks (`100.0%` cached on frozen banks)* | ![Mode 2 Excalidraw WebGL2 Black Hole Lens](docs/assets/mode2-excalidraw-webgl-lens.png)<br>*Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint & Liquid Ripple over plain sketches* |
+
+![Mode 3 Live Python 3 TUI Hot-Reload](docs/assets/mode3-python-tui.png)
+*Mode 3 (`tornus connect`): non-browser Python 3 orbital TUI hot-reloading 5× planet discs, magenta Comet & a docking ship via `py_compile` + `importlib.reload` (`tick=5815` preserved · `$0.003`).*
 
 ## Why Tornus Requires SubQ Savant's 4M Context (and SubQ Snap)
 
