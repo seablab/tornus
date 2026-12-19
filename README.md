@@ -1,6 +1,6 @@
 # Tornus
 
-> **Project page:** [lab.seabrook.co/tornus](https://lab.seabrook.co/tornus/) · **Repository:** [github.com/seablab/tornus](https://github.com/seablab/tornus)
+> **Seabrook Lab:** [lab.seabrook.co](https://lab.seabrook.co/) · **Project page:** [lab.seabrook.co/tornus](https://lab.seabrook.co/tornus/) · **Repository:** [github.com/seablab/tornus](https://github.com/seablab/tornus)
 
 **Runtime-malleable software shaped live from inside the running program — powered by SubQ Savant's 4M-token context (scaled live to `9.60M` simultaneous hot tokens across 7 Prefix Banks in Excalidraw and `12.94M` verified hot tokens via Staged Prefix Fusion (`SPxF`)) and SubQ Snap System-1 routing.**
 
@@ -14,7 +14,10 @@ Today, repositories sit at the center of software and users sit downstream of fr
 1. **Whole-app + whole-SDK coherence in a single pass:** Tornus packs the entire application source *plus* full runtime SDK internals (`1.55M–1.73M` tokens across `743–1,093` files in a single Turn-1 prefix) so **SubQ Savant (`subq-savant-1.4`)** sees every React hook, state atom, canvas renderer, Three.js shader, Cannon-es physics body, and Tone.js synth API simultaneously—shipping `300–1,600`-line multi-file subsystems (like a live 2D Verlet cloth physics simulator or WebGL2 chromatic shader lens inside Excalidraw) in **1 single pass** with `0` grep/search loops.
 2. **Sub-10s to sub-minute interactive economics via Stratified Prefix Caching:** Locking Layer 1 (frozen engine/SDKs) and Layer 2 (initial codebase) into an immutable Turn-1 prefix lets every live mutation append a tiny delta turn at **`99.5%–99.99%` KV cache reuse** (`8.5s` quick tweaks, `$0.02–$0.03`/turn). Any `1M`-ceiling dense model rejects these snapshots outright (`HTTP 400`).
 3. **Dual-Process Speed with SubQ Snap (`subq-snap-1.3`):** Every user prompt hits Snap first in **`~115–200ms`** (`$0.000003`) to classify scope (`quick_tweak` vs `single_feature` vs `multi_system`), route Safe Malleable HUD edits (`0.94s`), dispatch optional multi-bank `SPxF` consults, and drive live in-world NPC decisions.
-4. **Beyond 4M via Optional Staged Prefix Fusion (`SPxF`):** One click on the **`SPxF`** HUD button activates disjoint prefix residency across multiple isolated cached Prefix Banks—climbing live from `1.54M` to **`9.60M` simultaneously hot tokens across `7/7` prefix banks** on a single API key (with `12.94M` verified across 4 larger banks). *(A dedicated technical white paper on Staged Prefix Fusion is publishing separately shortly.)*
+4. **Beyond 4M via Optional Staged Prefix Fusion (`SPxF`):** One click on the **`SPxF`** HUD button activates disjoint prefix residency across multiple isolated cached Prefix Banks—climbing live from `1.54M` to **`9.60M` simultaneously hot tokens across `7/7` prefix banks** on a single API key (with `12.94M` verified across 4 larger banks). The full empirical research program behind Tornus's multi-bank architecture is published as three companion preprints on Zenodo:
+   - **Paper 1 — *The Inference Workspace: Measuring, Predicting, and Increasing Sustainable Capacity Beyond a Single Context Window*:** [10.5281/zenodo.25335403](https://doi.org/10.5281/zenodo.25335403)
+   - **Paper 2 — *Staged Prefix Fusion: Constructing and Operating Multi-Bank Inference Workspaces Over Unmodified APIs*:** [10.5281/zenodo.25396207](https://doi.org/10.5281/zenodo.25396207)
+   - **Paper 3 — *Answer Substitution in Multi-Agent Systems: Compiled Conclusions, Pre-Edit Retrieval, and Inline Provenance*:** [10.5281/zenodo.25397729](https://doi.org/10.5281/zenodo.25397729)
 
 ---
 
