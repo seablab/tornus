@@ -6,6 +6,16 @@
 
 > *Tornus* (Latin/Greek *tornos*): the lathe — the tool that shapes an object **while it is actively spinning**.
 
+## Tornus in Action (All Three Modes + `9.60M` `SPxF`)
+
+| Mode 1 · Live 3D World (`tornus world`, `1.73M` tok) | Mode 1 · Live Genre Flip → 2D Isometric Courtyard RPG |
+|---|---|
+| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*Grounded 3D Dam crest with Poly Haven CC0 PBR/HDRI, guards & mission HUD (`99.65%` cached · `$0.276`)* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*Same live 3D courtyard flipped into a 2D pixel-art isometric adventure with Lincoln, Comedian & patrolling robot* |
+| **Mode 2 · Real Open-Source Excalidraw (`tornus wrap`, `1.54M` tok)** | **Mode 2 + `SPxF` · `9.59M` Hot Across `7/7` Prefix Banks** |
+| ![Mode 2 Excalidraw Grounded Solar System](docs/assets/mode2-excalidraw-solar-system.png)<br>*Native Excalidraw Solar System gallery stamping real NASA Cassini imagery (`99.72%` cached · `$0.086`)* | ![Mode 2 SPxF 7 Prefix Banks 9.59M Hot](docs/assets/mode2-spxf-7banks.png)<br>*One-click `SPxF` climbing to `9.59M` hot tokens across 7 disjoint prefix banks (`100.0%` cached on frozen banks)* |
+| **Mode 2 + `SPxF` · 4-Mode WebGL2 Optical Lens on Excalidraw** | **Mode 3 · Non-Browser Python 3 TUI (`tornus connect`)** |
+| ![Mode 2 Excalidraw WebGL2 Black Hole Lens](docs/assets/mode2-excalidraw-webgl-lens.png)<br>*Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint & Liquid Ripple over plain sketches* | ![Mode 3 Live Python 3 TUI Hot-Reload](docs/assets/mode3-python-tui.png)<br>*Live Python orbital TUI hot-reloading 5× planet discs & a docking ship via `py_compile` + `importlib.reload` (`tick=5815` preserved · `$0.003`)* |
+
 ## Why Tornus Requires SubQ Savant's 4M Context (and SubQ Snap)
 
 Today, repositories sit at the center of software and users sit downstream of frozen releases. **Tornus flips that model into software as clay:** you open a running 3D world or an existing open-source app like **Excalidraw**, speak or type a feature you wish existed, and watch real TypeScript compile, verify, and hot-swap live into the running program—with **no IDE, no manual git workflow, and no reload**.

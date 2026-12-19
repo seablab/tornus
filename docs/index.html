@@ -132,6 +132,39 @@
   .three-col h3 { font-size: 17px; margin: 0 0 6px; }
   .three-col p { font-size: 14px; margin: 0; }
 
+  .gallery {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 14px;
+  }
+  .shot {
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #f8fafc;
+    display: flex;
+    flex-direction: column;
+  }
+  .shot img {
+    display: block;
+    width: 100%;
+    height: 195px;
+    object-fit: cover;
+    object-position: center;
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+  }
+  .shot.contain img { object-fit: contain; padding: 4px; }
+  .shot figcaption {
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .shot figcaption strong { color: var(--ink); display: block; margin-bottom: 2px; font-size: 13px; }
+
   .table-wrap { overflow-x: auto; margin-top: 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th, td {
@@ -199,7 +232,7 @@
     .wrap { padding: 48px 18px 64px; }
     h1 { font-size: 32px; }
     .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .three-col { grid-template-columns: 1fr; }
+    .three-col, .gallery { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -233,6 +266,37 @@
         <div class="metric-label">Typical cost per live hot-swapped turn</div>
       </div>
     </div>
+
+    <section class="card">
+      <div class="card-tag">Live Captures</div>
+      <h2>Tornus in Action Across All Three Modes</h2>
+      <div class="gallery">
+        <figure class="shot">
+          <a href="assets/mode1-3d-world-dam.png" target="_blank" rel="noopener"><img src="assets/mode1-3d-world-dam.png" alt="Tornus Mode 1 3D World Grounded Dam"></a>
+          <figcaption><strong>Mode 1 &middot; Live 3D World (1.73M tok)</strong>Grounded 3D dam crest with Poly Haven CC0 PBR/HDRI, guards, stealth &amp; mission HUD (<code>99.65%</code> cached, <code>$0.276</code>).</figcaption>
+        </figure>
+        <figure class="shot">
+          <a href="assets/mode1-isometric-courtyard.jpg" target="_blank" rel="noopener"><img src="assets/mode1-isometric-courtyard.jpg" alt="Tornus Mode 1 flipped into 2D Isometric Courtyard RPG"></a>
+          <figcaption><strong>Mode 1 &middot; Live 3D &rarr; 2D Isometric RPG Flip</strong>Same live courtyard flipped into a 2D pixel-art adventure preserving Lincoln, the Comedian &amp; patrolling robot.</figcaption>
+        </figure>
+        <figure class="shot">
+          <a href="assets/mode2-excalidraw-solar-system.png" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-solar-system.png" alt="Tornus Mode 2 Excalidraw Solar System Gallery"></a>
+          <figcaption><strong>Mode 2 &middot; Real Excalidraw Wrap (1.54M tok)</strong>Native light-mode Solar System gallery stamping real NASA Cassini imagery onto the canvas (<code>99.72%</code> cached, <code>$0.086</code>).</figcaption>
+        </figure>
+        <figure class="shot contain">
+          <a href="assets/mode2-spxf-7banks.png" target="_blank" rel="noopener"><img src="assets/mode2-spxf-7banks.png" alt="Tornus SPxF 7 Prefix Banks 9.59M Hot"></a>
+          <figcaption><strong>Mode 2 + SPxF &middot; 9.59M Hot (7/7 Banks)</strong>One-click Staged Prefix Fusion warming 7 disjoint prefix banks on a single API key (<code>100.0%</code> cached on frozen banks).</figcaption>
+        </figure>
+        <figure class="shot">
+          <a href="assets/mode2-excalidraw-webgl-lens.png" target="_blank" rel="noopener"><img src="assets/mode2-excalidraw-webgl-lens.png" alt="Tornus Excalidraw WebGL2 Black Hole Optical Lens"></a>
+          <figcaption><strong>Mode 2 + SPxF &middot; 4-Mode WebGL2 Optical Lens</strong>Live GPU Black Hole Gravity Warp, Prismatic Glass, Neon Blueprint &amp; Liquid Ripple inside a native Excalidraw panel.</figcaption>
+        </figure>
+        <figure class="shot contain">
+          <a href="assets/mode3-python-tui.png" target="_blank" rel="noopener"><img src="assets/mode3-python-tui.png" alt="Tornus Mode 3 Non-Browser Python 3 TUI"></a>
+          <figcaption><strong>Mode 3 &middot; Non-Browser Python 3 TUI</strong>Hot-reloading 5&times; planet discs &amp; a docking ship via <code>py_compile</code> + <code>importlib.reload</code> with <code>tick=5815</code> preserved (<code>$0.003</code>).</figcaption>
+        </figure>
+      </div>
+    </section>
 
     <section class="card">
       <div class="card-tag">Why 4M Context + Snap Matters</div>
