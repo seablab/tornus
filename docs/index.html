@@ -437,22 +437,27 @@
     </section>
 
     <section class="card">
-      <div class="card-tag">Run Locally</div>
-      <h2>Quick Start</h2>
+      <div class="card-tag">Run Locally &middot; macOS, Windows &amp; Linux</div>
+      <h2>Get Running in 3 Minutes</h2>
+      <p><strong>What you need:</strong> <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+ LTS</a>, <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>, and one API key from <a href="https://console.subq.ai" target="_blank" rel="noopener">console.subq.ai</a> (a single <code>SUBQ_API_KEY</code> powers both SubQ Savant and SubQ Snap; a full play session is typically <code>$0.20&ndash;$0.40</code>). Python 3 is only needed for Mode 3.</p>
       <pre><code>git clone https://github.com/seablab/tornus.git
 cd tornus
 npm install
-cp .env.example .env.local   # add SUBQ_API_KEY from console.subq.ai
 
-# Mode 1: Live 3D Malleable World (http://localhost:5173)
+# Create .env.local and paste your SUBQ_API_KEY from console.subq.ai
+cp .env.example .env.local            # macOS / Linux
+# Copy-Item .env.example .env.local   # Windows PowerShell
+
+# Mode 1: Live 3D Malleable World — open http://localhost:5173 and click "Prime" once
 npm run world
 
-# Mode 2: Wrap any local Vite/React app (http://localhost:5174)
-npm run wrap -- /path/to/your-vite-app
+# Mode 2: Wrap the built-in Kanban demo (or copy examples/excalidraw/tornus.json into Excalidraw)
+npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
 
-# Mode 3: Connect to a live non-browser Python TUI (two terminals)
+# Mode 3: Connect to the live non-browser Python TUI (two terminals; use `python` on Windows if needed)
 python3 examples/python-tui/host.py
 npm run connect -- examples/python-tui</code></pre>
+      <p style="margin-top: 12px; font-size: 14px; color: var(--muted);">Need starter prompts, HUD controls, Excalidraw setup, or troubleshooting? See the full <a href="https://github.com/seablab/tornus#get-running-in-3-minutes" target="_blank" rel="noopener">3-minute onboarding guide on GitHub &#8599;</a>.</p>
     </section>
 
     <footer>
