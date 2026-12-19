@@ -1,0 +1,204 @@
+/* Tornus editorial extensions to seabrook.css */
+
+.tornus-lead{
+  font-size:clamp(1.24rem,1.75vw,1.42rem);
+  line-height:1.48;
+  letter-spacing:-.008em;
+  max-width:46rem;
+  margin-top:.85rem;
+  color:var(--text);
+  text-wrap:pretty;
+}
+.tornus-lead strong{font-weight:600;color:var(--ink)}
+
+.metrics-strip{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:1.5rem;
+  padding:1.55rem 0;
+  border-bottom:1px solid var(--rule);
+}
+.metric-item{
+  min-width:0;
+}
+.metric-val{
+  font:500 clamp(1.55rem,2.4vw,2rem)/1.12 var(--serif);
+  letter-spacing:-.025em;
+  color:var(--ink);
+  font-variant-numeric:lining-nums;
+}
+.metric-label{
+  font:400 .88rem/1.42 var(--ui);
+  color:var(--muted);
+  margin-top:.32rem;
+}
+
+/* Live captures inside #fulltext */
+.capture-hero{
+  margin:1.35rem 0 1.8rem;
+}
+.capture-hero img,.capture-grid img{
+  display:block;
+  width:100%;
+  height:auto;
+  border:1px solid var(--faint);
+  background:#ffffff;
+}
+.capture-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:1.45rem 1.35rem;
+  margin:1.4rem 0 1.8rem;
+}
+.capture-item{
+  margin:0;
+  display:flex;
+  flex-direction:column;
+}
+.capture-item .capture-trigger,
+.capture-hero .capture-trigger{
+  display:block;
+  width:100%;
+  text-align:left;
+  cursor:zoom-in;
+}
+.capture-item img{
+  height:12.5rem;
+  object-fit:cover;
+  object-position:center;
+  background:#111820;
+}
+.capture-item.tall img{
+  height:14.5rem;
+}
+.capture-item.gif img{
+  height:14.5rem;
+  object-fit:contain;
+  background:#ffffff;
+}
+.capture-item figcaption,.capture-hero figcaption{
+  margin-top:.55rem;
+  font-size:.98rem;
+  line-height:1.45;
+  color:#303f4c;
+}
+.capture-item figcaption strong,.capture-hero figcaption strong{
+  color:var(--ink);
+}
+.capture-item figcaption b,.capture-hero figcaption b{
+  color:var(--blue);
+  font-weight:600;
+}
+.capture-cue{
+  display:inline-flex;
+  align-items:center;
+  gap:.38rem;
+  font:500 .84rem/1.4 var(--ui);
+  color:var(--blue);
+  margin-top:.4rem;
+}
+#expanded img.chart-expanded{
+  mix-blend-mode:normal;
+  width:min(76rem,92vw);
+  max-width:none;
+  height:auto;
+  border:1px solid var(--faint);
+  background:#ffffff;
+}
+
+/* Three modes editorial list (rule-separated, no card grid) */
+.modes-list{
+  border-top:1px solid var(--faint);
+  margin:1.25rem 0 1.5rem;
+}
+.mode-row{
+  display:grid;
+  grid-template-columns:10.5rem 1fr;
+  gap:1.2rem;
+  padding:1.1rem 0;
+  border-bottom:1px solid var(--faint);
+  align-items:baseline;
+}
+.mode-label{
+  font:550 .78rem/1.4 var(--ui);
+  text-transform:uppercase;
+  letter-spacing:.1em;
+  color:var(--blue);
+}
+.mode-label code{
+  display:block;
+  margin-top:.28rem;
+  text-transform:none;
+  letter-spacing:0;
+  font-size:.92rem;
+  color:var(--ink);
+}
+.mode-row p{
+  margin:0;
+  font-size:1.14rem;
+  line-height:1.56;
+  color:var(--text);
+}
+
+/* SPxF paper companion callout */
+.spxf-panel{
+  margin:1.5rem 0 1.8rem;
+  padding:1.25rem 1.4rem;
+  border-left:2px solid var(--blue);
+  background:#f4f5f4;
+}
+.spxf-panel .aside-label{
+  margin-bottom:.45rem;
+}
+.spxf-papers{
+  list-style:none;
+  padding:0!important;
+  margin:1rem 0 0;
+}
+.spxf-papers li{
+  padding:.65rem 0!important;
+  margin:0!important;
+  border-top:1px solid var(--faint);
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  align-items:baseline;
+  gap:.35rem 1.2rem;
+  font-size:1.1rem;
+}
+.spxf-papers .paper-ref{
+  color:var(--ink);
+}
+.spxf-papers .paper-doi{
+  font:400 .88rem/1.4 var(--ui);
+  white-space:nowrap;
+}
+
+.lead-note{
+  margin-top:1rem;
+  font:400 .95rem/1.5 var(--ui);
+  color:var(--muted);
+}
+
+@media(min-width:78rem){
+  .capture-hero,.capture-grid{margin-right:-3.5rem}
+}
+@media(max-width:51rem){
+  .tornus-lead{
+  font-size:clamp(1.24rem,1.75vw,1.42rem);
+  line-height:1.48;
+  letter-spacing:-.008em;
+  max-width:46rem;
+  margin-top:.85rem;
+  color:var(--text);
+  text-wrap:pretty;
+}
+.tornus-lead strong{font-weight:600;color:var(--ink)}
+
+.metrics-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:1.15rem}
+  .mode-row{grid-template-columns:1fr;gap:.35rem}
+}
+@media(max-width:39rem){
+  .capture-grid{grid-template-columns:1fr}
+  .capture-item img,.capture-item.tall img,.capture-item.gif img{height:auto}
+}
