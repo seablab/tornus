@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <img src="https://img.shields.io/badge/Tests-35%2F35_passing-16a34a?style=flat-square" alt="35/35 tests passing">
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2835%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 

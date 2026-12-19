@@ -476,7 +476,7 @@ test("Runtime-agnostic HttpHostAdapter pulls live state, signals reload, and enf
         stateUrl: `http://127.0.0.1:${port}/state`,
         reloadUrl: `http://127.0.0.1:${port}/reload`,
       },
-      verify: { command: "test -f package.json" },
+      verify: { command: "node -e \"process.exit(require('fs').existsSync('package.json') ? 0 : 1)\"" },
     });
     assert.ok(adapter instanceof HttpHostAdapter);
 
@@ -492,7 +492,7 @@ test("Runtime-agnostic HttpHostAdapter pulls live state, signals reload, and enf
     assert.equal(passErrors.length, 0);
 
     // Failing control: verify command that exits non-zero must return an error
-    const failAdapter = new HttpHostAdapter(undefined, undefined, { command: "exit 1" });
+    const failAdapter = new HttpHostAdapter(undefined, undefined, { command: "node -e \"process.exit(1)\"" });
     const failErrors = await failAdapter.verify!(repoRoot, ["broken.py"]);
     assert.equal(failErrors.length, 1);
     assert.match(failErrors[0], /Manifest verify command failed/i);
