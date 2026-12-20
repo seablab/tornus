@@ -64,6 +64,8 @@ Normally when you use a piece of software, you are stuck with whatever features 
 
 ### Showcase · Caernarfon & *Segontium* 4-Era GIS Temporal Twin (`mote.gs` × Tornus + Dynamic `SPxF`)
 
+The *Temporal Twin* concept and North Wales setting for this showcase are inspired by Peter Seabrook's [UMD Esri Innovation Program award-winning project](https://geog.umd.edu/featured-content/msgis-student-peter-seabrook-nominated-esri-innovation-program-award), [*The Temporal Twin: Driving Unity with GIS – A Proof of Concept*](https://storymaps.arcgis.com/stories/10405931cb234bd084fd76af5e2cde65) (University of Maryland MSGIS, 2026), which demonstrated driving a spatially accurate 3D game engine directly from ArcGIS layers across the Eryri / Dinorwig landscape.
+
 Tornus's generalized **Geo + AAA 3D stack** (`GeoPipeline` with AWS Terrarium elevation, automated DEM spike cleaning, Esri World Imagery proxy, pure-Node Esri World Basemap v2 MVT building polygons, Whole-Planet Earth global manifests, AmbientCG/Poly Haven CC0 asset packs, standby WebGPU/GIS playbooks, and Runtime Dynamic `SPxF` `.geojson`/`.gpx` mounting) proved end-to-end by wrapping [`@3merillon/mote`](https://github.com/3merillon/mote) into a 1:1 scale 4-era temporal twin of **Caernarfon and Roman *Segontium* (North Wales)** — full demo repository at [**`seablab/mote-caernarfon`**](https://github.com/seablab/mote-caernarfon) and interactive gallery at [**`lab.seabrook.co/tornus/#caernarfon`**](https://lab.seabrook.co/tornus/#caernarfon):
 
 | 560 km Orbit · Whole-Planet Earth | 14.5 km Regional · Menai Strait & Anglesey |
