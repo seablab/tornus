@@ -83,10 +83,25 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
   <em><b>Mode 1 (<code>tornus world</code>, 1.71M tokens primed):</b> Type a plain-English request (<code>"Recreate the Dam level from GoldenEye 007 faithfully"</code>) and inspect or edit the 3-stage plan before clicking <b>Approve &amp; Build</b>.</em>
 </p>
 
-| Mode 1 · Live 3D Snap + Savant NPC Banter | Mode 1 · Live 3D → 2D Isometric RPG Flip |
+### Mode 1 · Live 3D → 2D Genre Flip (Same Session, Zero Reload)
+
+<p align="center">
+  <img src="docs/assets/mode1-lincoln-max-snap.jpg" alt="Before: Mode 1 3D Courtyard Abraham Lincoln and Max Quip" width="100%">
+  <br>
+  <em><b>Before (Live 3D Courtyard):</b> Abraham Lincoln and Max Quip debating live in Three.js with real-time <code>SNAP</code> behavioral badges (<code>72%</code> / <code>87%</code>) and grounded Savant dialogue.</em>
+</p>
+
+> **↓ Prompt spoken into the running 3D world** (`99.7%–99.99%` cached · `$0.061` across 3 stages):
+> *"Reimagine this whole courtyard as a classic 2D pixel-art isometric point-and-click adventure game—like Fallout 2's tactile brass interface meets Monkey Island's point-and-click verbs and overhead dialogue. Ditch the 3D view completely and keep everything and everyone already here alive and wandering naturally inside the 2D world. Keep all character behavior and mechanics, just transfer it to the new world seamlessly."*
+
+<p align="center">
+  <img src="docs/assets/mode1-isometric-courtyard.jpg" alt="After: Mode 1 2D Pixel-Art Isometric Courtyard RPG" width="100%">
+  <br>
+  <em><b>After (Live 2D Isometric Adventure):</b> The exact same courtyard—all 8 pillars, the glowing orb, Lincoln, the Comedian, and the patrolling robot—hot-swapped live into a 2D pixel-art canvas with point-and-click verbs (<code>WALK TO</code>, <code>TALK TO</code>, <code>LOOK AT</code>, <code>USE</code>). Clicking <b>Undo</b> snaps straight back to 3D.</em>
+</p>
+
+| Mode 1 · Grounded 3D Dam Result (`1.73M` tok) | Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap |
 |---|---|
-| ![Mode 1 3D Courtyard Abraham Lincoln and Max Quip](docs/assets/mode1-lincoln-max-snap.jpg)<br>*Abraham Lincoln and Max Quip debating live in the 3D courtyard with `SNAP` behavioral decision badges (`72%` / `87%`) and grounded Savant dialogue.* | ![Mode 1 2D Isometric Courtyard RPG](docs/assets/mode1-isometric-courtyard.jpg)<br>*That exact live 3D courtyard converted into a 2D pixel-art isometric adventure game keeping Lincoln, the Comedian, and the patrolling robot alive.* |
-| **Mode 1 · Grounded 3D Dam Result (`1.73M` tok)** | **Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap** |
 | ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*3D Dam crest built from the plan card above with Poly Haven CC0 textures/HDRI, patrolling guards, and mission HUD (`99.65%` cached · `$0.276`).* | ![Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap](docs/assets/mode2-excalidraw-fabric-tear.gif)<br>*Wrapping the real Excalidraw monorepo (`1.56M` tok, `100.0%` cached): grab any converted rectangle to stretch, glow red under strain, rip holes, and lower tear strength live.* |
 | **Mode 2 · Torn Cloth Colliding With Hand-Drawn Ink** | **Mode 2 + `SPxF` · Live 4-Mode WebGL2 Optical Lens** |
 | ![Mode 2 Excalidraw Fabric Collisions on Drawn Stroke](docs/assets/mode2-excalidraw-fabric-collisions.gif)<br>*Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch, drape, and pile right onto the hand-drawn stroke.* | ![Mode 2 Excalidraw Live WebGL2 Optical Lens](docs/assets/mode2-excalidraw-webgl-lens.gif)<br>*Live GPU Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile in real time.* |

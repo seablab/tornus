@@ -89,6 +89,50 @@
   text-align:left;
   cursor:zoom-in;
 }
+
+/* Before -> Spoken Prompt -> After transition block */
+.transition-block{
+  margin:1.5rem 0 1.9rem;
+  padding:1.25rem 1.35rem;
+  border:1px solid var(--faint);
+  background:#fafaf8;
+}
+.transition-header{
+  font:550 .76rem/1.4 var(--ui);
+  text-transform:uppercase;
+  letter-spacing:.1em;
+  color:var(--blue);
+  margin-bottom:.75rem;
+}
+.transition-block .capture-hero{
+  margin:0;
+}
+.transition-prompt{
+  position:relative;
+  margin:1.05rem 0;
+  padding:.95rem 1.15rem;
+  border-left:2px solid var(--blue);
+  background:#ffffff;
+  border-top:1px solid var(--faint);
+  border-right:1px solid var(--faint);
+  border-bottom:1px solid var(--faint);
+}
+.transition-prompt-label{
+  font:550 .76rem/1.4 var(--ui);
+  text-transform:uppercase;
+  letter-spacing:.08em;
+  color:var(--blue);
+  margin-bottom:.35rem;
+}
+.transition-prompt blockquote{
+  margin:0;
+  padding:0;
+  border:0;
+  font-style:italic;
+  font-size:1.02rem;
+  line-height:1.5;
+  color:var(--ink);
+}
 .capture-grid{
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
@@ -226,7 +270,8 @@
 }
 
 @media(min-width:78rem){
-  .capture-hero,.capture-grid,.walkthrough-list{margin-right:-3.5rem}
+  .capture-hero,.capture-grid,.walkthrough-list,.transition-block{margin-right:-3.5rem}
+  .transition-block .capture-hero{margin-right:0}
 }
 @media(max-width:51rem){
   .tornus-lead{
