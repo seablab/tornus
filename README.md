@@ -38,6 +38,9 @@ Normally when you use a piece of software, you are stuck with whatever features 
 
 ## How a Live Turn Works
 
+> [!NOTE]
+> **Prerequisites:** Running Tornus locally requires **Node.js 20+**, **Git**, and a **[Subquadratic API key](https://console.subq.ai)** (`SUBQ_API_KEY`—one key powers both `subq-savant-1.4` and `subq-snap-1.3`; a typical play session costs `$0.20` to `$0.40`). See [Prerequisites & Setup](#get-running-in-3-minutes).
+
 Launch your app with Tornus attached and click **`Prime`** once to load the whole codebase into SubQ Savant's prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow this three-step loop on the exact same live Excalidraw drawing:
 
 <table>
@@ -120,14 +123,17 @@ Tornus's generalized **Geo + AAA 3D stack** (`GeoPipeline` with AWS Terrarium el
 
 Works natively on **macOS**, **Windows**, and **Linux**.
 
-### 1. What you need
+### 1. Prerequisites
 
 | Requirement | Where to get it | Notes |
 |---|---|---|
+| **A Subquadratic API key** *(required)* | [console.subq.ai](https://console.subq.ai) | Sign in, add a few dollars of credit (a full play session is typically `$0.20` to `$0.40`), and generate one API key. That single `SUBQ_API_KEY` powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). |
 | **Node.js 20 or newer** | [nodejs.org](https://nodejs.org/) (pick the **LTS** installer) | Includes `npm`. Verify with `node -v`. |
 | **Git** | [git-scm.com](https://git-scm.com/downloads) | Already installed on most Macs (or via Xcode Command Line Tools). |
-| **A Subquadratic API key** | [console.subq.ai](https://console.subq.ai) | Sign in, add a few dollars of credit (a full play session is typically `$0.20` to `$0.40`), and generate one API key. That single key powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). |
+| **Chrome or Edge** *(recommended)* | — | Needed if you want to use the built-in voice microphone button. Typing works in any browser. |
 | **Python 3** *(optional)* | [python.org](https://www.python.org/downloads/) | Only needed if you want to try Mode 3's Python terminal demo. |
+
+**Why Subquadratic specifically?** Tornus is built and tested for Subquadratic's **SubQ Savant** (`4M`-token context with automatic prefix caching at `$0.01/1M` cached input) and **SubQ Snap** (`/v1/systemone` fast routing). Other providers are not currently tested or supported—whole-app Turn-1 prefixes (`1.5M` to `3.4M` tokens) exceed most other models' context windows and do not support Snap routing.
 
 ### 2. Download and install
 

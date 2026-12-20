@@ -82,7 +82,7 @@
         <a href="#modes" data-sec="modes"><span>5</span>Three modes</a>
         <a href="#spxf" data-sec="spxf"><span>6</span>Staged Prefix Fusion</a>
         <a href="#receipts" data-sec="receipts"><span>7</span>Verified live runs</a>
-        <a href="#run-locally" data-sec="run-locally"><span>8</span>Run locally</a>
+        <a href="#run-locally" data-sec="run-locally"><span>8</span>Prerequisites &amp; setup</a>
       </nav>
       <div class="aside-links">
         <a href="#top">Back to title</a>
@@ -101,13 +101,14 @@
         <a href="#modes" data-sec="modes"><span>5</span>Three modes</a>
         <a href="#spxf" data-sec="spxf"><span>6</span>Staged Prefix Fusion</a>
         <a href="#receipts" data-sec="receipts"><span>7</span>Verified live runs</a>
-        <a href="#run-locally" data-sec="run-locally"><span>8</span>Run locally</a>
+        <a href="#run-locally" data-sec="run-locally"><span>8</span>Prerequisites &amp; setup</a>
       </nav>
     </details>
 
     <article id="fulltext" aria-label="Tornus overview and live captures">
       <section class="abstract">
         <h2 id="walkthrough" style="margin-top:0;border:0;padding-top:0">How a Live Turn Works</h2>
+        <p class="lead-note" style="margin-top:.35rem;margin-bottom:1rem"><strong>Prerequisites:</strong> Runs locally on macOS, Windows, and Linux. You need <strong>Node.js 20+</strong>, <strong>Git</strong>, and a <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>Subquadratic API key</strong></a> (<code>SUBQ_API_KEY</code>; typically <code>$0.20–$0.40</code> per session) — jump to <a href="#run-locally">Prerequisites &amp; setup</a>.</p>
         <p>Launch your app with Tornus attached and click <strong>Prime</strong> once to load the whole codebase into SubQ Savant’s prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow the three-step loop shown below on the same live Excalidraw drawing:</p>
 
         <div class="walkthrough-list">
@@ -408,8 +409,15 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
         </div>
       </figure>
 
-      <h2 id="run-locally">Get Running in 3 Minutes</h2>
-      <p><strong>What you need:</strong> <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+ LTS</a>, <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>, and one API key from <a href="https://console.subq.ai" target="_blank" rel="noopener">console.subq.ai</a> (a single <code>SUBQ_API_KEY</code> powers both SubQ Savant and SubQ Snap; a full play session is typically <code>$0.20–$0.40</code>). Python 3 is only needed for Mode 3.</p>
+      <h2 id="run-locally">Prerequisites &amp; Setup</h2>
+      <div class="spxf-panel">
+        <div class="aside-label">Prerequisites · macOS, Windows &amp; Linux</div>
+        <ul style="margin:.4rem 0 0;padding-left:1.2rem">
+          <li><strong>Subquadratic API key (required):</strong> Sign in at <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>console.subq.ai</strong></a>, add a few dollars of credit (a typical play session costs <code>$0.20–$0.40</code>), and generate one API key. That single <code>SUBQ_API_KEY</code> powers both <strong>SubQ Savant</strong> (<code>subq-savant-1.4</code>) and <strong>SubQ Snap</strong> (<code>subq-snap-1.3</code>). Other LLM providers are not currently tested or supported, because Tornus relies on Savant’s 4M-token prefix cache and Snap’s <code>/v1/systemone</code> router.</li>
+          <li><strong>Node.js 20+ LTS &amp; Git:</strong> Install <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+ LTS</a> (includes <code>npm</code>) and <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>.</li>
+          <li><strong>Optional:</strong> Chrome or Edge for the built-in voice mic button (typing works in any browser), and <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3</a> only if you want to try Mode 3.</li>
+        </ul>
+      </div>
       <pre class="commands" tabindex="0"><code>git clone https://github.com/seablab/tornus.git
 cd tornus
 npm install

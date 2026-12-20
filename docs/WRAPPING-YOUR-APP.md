@@ -2,7 +2,13 @@
 
 You do not need to modify an existing codebase to make it live-malleable. Tornus wraps around local web apps (Vite, React, Next.js, Webpack, Astro, SvelteKit, monorepos) and non-browser programs (Python TUIs, daemons, local services) from the outside, packs the codebase into SubQ Savant's prefix cache, verifies every edit before it touches disk, and hot-swaps changes while the app stays running.
 
-> **Prerequisite:** Clone Tornus, run `npm install`, and put your `SUBQ_API_KEY` in `.env.local` first. See [Get Running in 3 Minutes](../README.md#get-running-in-3-minutes) if you have not done that yet.
+## Prerequisites
+
+Before wrapping an app, make sure you have:
+
+- **A Subquadratic API key (required):** Create an account at [console.subq.ai](https://console.subq.ai), add a few dollars of credit (a typical session costs `$0.20` to `$0.40`), and paste your key into `tornus/.env.local` as `SUBQ_API_KEY=...`. One key powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). Tornus is built and tested specifically for Subquadratic—other providers are not currently tested or supported because Turn-1 whole-app prefixes (`1.5M–3.4M` tokens) exceed most other context windows and do not support Snap routing.
+- **Node.js 20+ LTS & Git:** Clone Tornus and run `npm install` (see [Get Running in 3 Minutes](../README.md#get-running-in-3-minutes)).
+- **Chrome or Edge** *(recommended)* if you want to use the voice microphone button in the HUD (typing works in any browser).
 
 Before experimenting on a real project, create a throwaway git branch in the target repo so your live changes stay isolated:
 
