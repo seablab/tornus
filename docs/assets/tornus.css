@@ -187,6 +187,8 @@
   margin-top:.4rem;
 }
 #expanded img.chart-expanded{
+  position:static;
+  opacity:1;
   mix-blend-mode:normal;
   width:min(76rem,92vw);
   max-width:none;
@@ -269,8 +271,189 @@
   color:var(--muted);
 }
 
+/* Interactive 4-era locked-perspective temporal switcher */
+.era-switcher{
+  margin:1.35rem 0 1.85rem;
+}
+.era-bar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem .75rem;
+  padding:.6rem .75rem;
+  background:#111822;
+  border:1px solid var(--faint);
+  border-bottom:0;
+}
+.era-pills{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.4rem;
+}
+.era-pill{
+  appearance:none;
+  display:inline-flex;
+  align-items:center;
+  gap:.42rem;
+  font:500 .83rem/1.2 var(--ui);
+  color:#cbd5e1;
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.14);
+  border-radius:6px;
+  padding:.38rem .68rem;
+  cursor:pointer;
+  transition:background .15s ease,border-color .15s ease,color .15s ease;
+}
+.era-pill:hover{
+  background:rgba(255,255,255,.14);
+  color:#ffffff;
+}
+.era-pill .era-dot{
+  width:.48rem;
+  height:.48rem;
+  border-radius:999px;
+  background:currentColor;
+  opacity:.72;
+}
+.era-pill[data-era="roman"][aria-pressed="true"]{
+  background:rgba(234,138,60,.28);
+  border-color:rgba(251,176,98,.8);
+  color:#fff7ed;
+}
+.era-pill[data-era="roman"] .era-dot{background:#f59e0b}
+.era-pill[data-era="medieval"][aria-pressed="true"]{
+  background:rgba(96,165,250,.28);
+  border-color:rgba(147,197,253,.82);
+  color:#eff6ff;
+}
+.era-pill[data-era="medieval"] .era-dot{background:#60a5fa}
+.era-pill[data-era="victorian"][aria-pressed="true"]{
+  background:rgba(244,114,182,.26);
+  border-color:rgba(249,168,212,.82);
+  color:#fdf2f8;
+}
+.era-pill[data-era="victorian"] .era-dot{background:#f472b6}
+.era-pill[data-era="modern"][aria-pressed="true"]{
+  background:rgba(52,211,153,.26);
+  border-color:rgba(110,231,183,.82);
+  color:#ecfdf5;
+}
+.era-pill[data-era="modern"] .era-dot{background:#34d399}
+.era-loop-btn{
+  appearance:none;
+  display:inline-flex;
+  align-items:center;
+  gap:.38rem;
+  font:500 .79rem/1.2 var(--ui);
+  color:#94a3b8;
+  background:transparent;
+  border:1px solid rgba(255,255,255,.14);
+  border-radius:6px;
+  padding:.35rem .62rem;
+  cursor:pointer;
+  transition:color .15s ease,border-color .15s ease,background .15s ease;
+}
+.era-loop-btn:hover{
+  color:#f8fafc;
+  border-color:rgba(255,255,255,.32);
+  background:rgba(255,255,255,.07);
+}
+.era-loop-btn[aria-pressed="true"]{
+  color:#e2e8f0;
+  border-color:rgba(125,211,252,.45);
+}
+.era-stage{
+  position:relative;
+  width:100%;
+  aspect-ratio:16/9;
+  overflow:hidden;
+  background:#0e141d;
+  border:1px solid var(--faint);
+}
+.era-stage img{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  border:0;
+  opacity:0;
+  transition:opacity .24s ease;
+  pointer-events:none;
+}
+.era-stage img.is-active{
+  opacity:1;
+}
+.era-hotspot{
+  position:absolute;
+  top:2.2%;
+  height:3.8%;
+  padding:0;
+  margin:0;
+  border:1px solid transparent;
+  border-radius:5px;
+  background:transparent;
+  cursor:pointer;
+  z-index:3;
+  transition:border-color .15s ease,background .15s ease;
+}
+.era-hotspot:hover,.era-hotspot:focus-visible{
+  border-color:rgba(255,255,255,.62);
+  background:rgba(255,255,255,.12);
+  outline:none;
+}
+.era-progress{
+  position:absolute;
+  left:0;
+  right:0;
+  bottom:0;
+  height:3px;
+  background:rgba(255,255,255,.12);
+  z-index:4;
+  pointer-events:none;
+}
+.era-progress-fill{
+  height:100%;
+  width:0%;
+  background:linear-gradient(90deg,#60a5fa,#34d399);
+}
+.era-switcher.is-looping .era-progress-fill{
+  animation:eraProgress 2.8s linear infinite;
+}
+.era-switcher.is-paused .era-progress-fill{
+  animation:none;
+  width:0%;
+}
+@keyframes eraProgress{
+  from{width:0%}
+  to{width:100%}
+}
+.era-tools{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.45rem 1.15rem;
+  margin-top:.42rem;
+}
+.era-tools .capture-cue{
+  margin-top:0;
+}
+.era-tools .capture-trigger{
+  display:inline-flex;
+  width:auto;
+  cursor:zoom-in;
+}
+.era-tools a.capture-cue{
+  text-decoration:none;
+}
+.era-tools a.capture-cue:hover{
+  text-decoration:underline;
+}
+
 @media(min-width:78rem){
-  .capture-hero,.capture-grid,.walkthrough-list,.transition-block{margin-right:-3.5rem}
+  .capture-hero,.capture-grid,.walkthrough-list,.transition-block,.era-switcher{margin-right:-3.5rem}
   .transition-block .capture-hero{margin-right:0}
 }
 @media(max-width:51rem){

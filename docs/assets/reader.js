@@ -99,13 +99,16 @@
           cap.id = "expanded-caption";
           nodes.push(cap);
         }
-        const target = fig.querySelector(isTable ? ".tabscroll" : "img");
+        const target = isTable
+          ? fig.querySelector(".tabscroll")
+          : fig.querySelector("img.is-active") || fig.querySelector("img");
         if (!target) return;
         const cloned = target.cloneNode(true);
         if (isTable) {
           cloned.setAttribute("aria-labelledby", "expanded-caption");
         } else if (kind === "chart") {
           cloned.classList.add("chart-expanded");
+          cloned.classList.remove("is-active");
         }
         nodes.push(cloned);
         const heading = $("#zoom h2");
@@ -174,4 +177,140 @@
       });
     }
   }
+
+  /* Interactive 4-era locked-camera temporal switcher (auto-loops until user clicks) */
+  each("[data-era-switcher]", (root) => {
+    const pills = Array.from(root.querySelectorAll("[data-era-target]"));
+    const imgs = Array.from(root.querySelectorAll(".era-stage img[data-era]"));
+    const captions = Array.from(root.querySelectorAll("[data-era-caption]"));
+    const loopBtn = root.querySelector("[data-era-loop]");
+    const fill = root.querySelector(".era-progress-fill");
+    const order = imgs.map((img) => img.dataset.era);
+    if (!order.length) return;
+
+    const prefersReduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const INTERVAL_MS = 2800;
+
+    let activeIdx = 0;
+    let looping = !prefersReduced;
+    let hovered = false;
+    let timer = null;
+
+    function restartProgress() {
+      if (!fill) return;
+      fill.style.animation = "none";
+      void fill.offsetWidth;
+      fill.style.animation = "";
+    }
+
+    function syncLoopUi() {
+      const running = looping && !hovered;
+      root.classList.toggle("is-looping", running);
+      root.classList.toggle("is-paused", !running);
+      if (loopBtn) {
+        loopBtn.setAttribute("aria-pressed", String(looping));
+        loopBtn.textContent = looping ? "Pause loop" : "Resume loop";
+      }
+    }
+
+    function showEra(eraId) {
+      const idx = order.indexOf(eraId);
+      if (idx < 0) return;
+      activeIdx = idx;
+      imgs.forEach((img) => {
+        img.classList.toggle("is-active", img.dataset.era === eraId);
+      });
+      pills.forEach((btn) => {
+        if (btn.classList.contains("era-pill")) {
+          btn.setAttribute("aria-pressed", String(btn.dataset.eraTarget === eraId));
+        }
+      });
+      captions.forEach((el) => {
+        el.hidden = el.dataset.eraCaption !== eraId;
+      });
+      if (looping && !hovered) restartProgress();
+    }
+
+    function stopTimer() {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function startTimer() {
+      stopTimer();
+      if (!looping || hovered) {
+        syncLoopUi();
+        return;
+      }
+      syncLoopUi();
+      restartProgress();
+      timer = window.setInterval(() => {
+        const nextIdx = (activeIdx + 1) % order.length;
+        showEra(order[nextIdx]);
+      }, INTERVAL_MS);
+    }
+
+    pills.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        looping = false;
+        stopTimer();
+        showEra(btn.dataset.eraTarget);
+        syncLoopUi();
+      });
+    });
+
+    if (loopBtn) {
+      loopBtn.addEventListener("click", () => {
+        looping = !looping;
+        if (looping) {
+          hovered = false;
+          startTimer();
+        } else {
+          stopTimer();
+          syncLoopUi();
+        }
+      });
+    }
+
+    root.addEventListener("mouseenter", () => {
+      if (!looping) return;
+      hovered = true;
+      stopTimer();
+      syncLoopUi();
+    });
+
+    root.addEventListener("mouseleave", () => {
+      if (!looping) return;
+      hovered = false;
+      startTimer();
+    });
+
+    root.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        looping = false;
+        stopTimer();
+        showEra(order[(activeIdx + 1) % order.length]);
+        syncLoopUi();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        looping = false;
+        stopTimer();
+        showEra(order[(activeIdx - 1 + order.length) % order.length]);
+        syncLoopUi();
+      } else if (e.key >= "1" && e.key <= String(order.length)) {
+        looping = false;
+        stopTimer();
+        showEra(order[Number(e.key) - 1]);
+        syncLoopUi();
+      }
+    });
+
+    showEra(order[0]);
+    startTimer();
+  });
 })();

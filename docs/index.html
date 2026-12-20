@@ -285,12 +285,39 @@
       <p>To test Tornus on real-world digital archaeology and GIS workflows, I wrapped <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>mote.gs</code></a>—an open-source WebGPU engine that synthesizes a 6,371 km planet straight from a GPU density field as Gaussian splats—and added a generalizable <strong>Geo + Urban Layout + AAA 3D pipeline</strong> directly into Tornus: whole-planet Earth elevation and satellite endpoints (<code>/api/tornus/geo/earth</code>, <code>/imagery</code>, <code>/terrain</code>), automated DEM outlier despiking, a pure-Node <strong>Esri World Basemap v2 MVT</strong> building-polygon supplement merged with OpenStreetMap, an <strong>Urban Spatial Conflict Resolver</strong> (<code>engine/urbanLayout.ts</code>) that eliminates overlapping footprints, enforces landmark/road clearances, and tags shared party walls vs. street-facing frontages, Poly Haven CC0 PBR/<code>glTF 2.0</code> asset caching, and <strong>Runtime Dynamic <code>SPxF</code></strong> drag-and-drop mounting for <code>.geojson</code> and <code>.gpx</code> historical datasets.</p>
       <p>The result is a geographically snapped, 1:1 scale 4-era temporal twin of <strong>Caernarfon and Roman <em>Segontium</em> (North Wales, <code>EPSG:27700</code>)</strong>—combining whole-planet Earth topography, a 64 × 64 km North Wales DEM covering all of Anglesey, the Menai Strait, and Snowdonia, 1.0 m Welsh Government airborne LiDAR DTM + DSM, <strong>2,613 conflict-free surveyed buildings</strong> with street-aware procedural facade PBR shaders and pitched Welsh slate roofs, and a complete <strong>9-vertex procedural UK street network</strong> with weathered asphalt, tire wear, lane markings, raised granite curbs, flagstone sidewalks, and smooth curved stone viaducts.</p>
 
-      <figure class="capture-hero">
-        <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge 2026 Modern Caernarfon City Aerial and Road Network">
-          <img src="assets/caernarfon-2026-castle.jpg" alt="2026 Modern Caernarfon aerial view showing Castle, Muriau Tref town walls, full paved UK road network, roundabouts, sidewalks, 2,613 conflict-free buildings and Menai Strait" loading="lazy">
-          <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge</span>
-        </button>
-        <figcaption><b>2026 Modern · Caernarfon City Aerial:</b> Surveyed Caernarfon Castle and <code>Muriau Tref</code> town walls, 2,613 spatially resolved OSM + Esri MVT buildings (zero overlapping footprints), complete 3D UK asphalt streets, roundabouts &amp; flagstone sidewalks draped over 1.0 m Wales LiDAR, and Anglesey across the Menai Strait.</figcaption>
+      <figure class="capture-hero era-switcher" data-era-switcher aria-label="Interactive 4-era Caernarfon and Segontium aerial switcher">
+        <div class="era-bar">
+          <div class="era-pills" role="group" aria-label="Switch historical era from the same aerial perspective">
+            <button type="button" class="era-pill" data-era="roman" data-era-target="roman" aria-pressed="true"><span class="era-dot" aria-hidden="true"></span>200 AD Roman</button>
+            <button type="button" class="era-pill" data-era="medieval" data-era-target="medieval" aria-pressed="false"><span class="era-dot" aria-hidden="true"></span>1315 AD Medieval</button>
+            <button type="button" class="era-pill" data-era="victorian" data-era-target="victorian" aria-pressed="false"><span class="era-dot" aria-hidden="true"></span>1890 Victorian</button>
+            <button type="button" class="era-pill" data-era="modern" data-era-target="modern" aria-pressed="false"><span class="era-dot" aria-hidden="true"></span>2026 Modern</button>
+          </div>
+          <button type="button" class="era-loop-btn" data-era-loop aria-pressed="true">Pause loop</button>
+        </div>
+        <div class="era-stage">
+          <img class="is-active" data-era="roman" src="assets/caernarfon-era-200ad.jpg" alt="200 AD Roman Caernarfon and Segontium locked aerial view showing wooded estuary peninsula, timber crossing, Sarn Helen road, and hilltop Roman Auxiliary Fort of Segontium">
+          <img data-era="medieval" src="assets/caernarfon-era-1315ad.jpg" alt="1315 AD Medieval Caernarfon locked aerial view showing Edward I's 9-tower Caernarfon Castle, Muriau Tref town walls, half-timbered borough, stone bridge, and robbed ruins of Segontium">
+          <img data-era="victorian" src="assets/caernarfon-era-1890.jpg" alt="1890 Victorian Caernarfon locked aerial view showing North-Bank Slate Quay, Victoria Dock, Pont yr Aber Swing Bridge, narrow-gauge slate railway, and expanding Victorian town terraces">
+          <img data-era="modern" src="assets/caernarfon-era-2026.jpg" alt="2026 Modern Caernarfon locked aerial view showing Esri imagery on 1.0 m Wales LiDAR, 2,613 conflict-free buildings, complete 9-vertex UK roads, roundabouts, sidewalks, and Segontium Archaeological Park">
+          <button type="button" class="era-hotspot" data-era-target="roman" style="left:29.5%;width:6.6%" aria-label="Switch live preview to 200 AD Roman"></button>
+          <button type="button" class="era-hotspot" data-era-target="medieval" style="left:36.1%;width:7.5%" aria-label="Switch live preview to 1315 AD Medieval"></button>
+          <button type="button" class="era-hotspot" data-era-target="victorian" style="left:43.7%;width:6.2%" aria-label="Switch live preview to 1890 Victorian"></button>
+          <button type="button" class="era-hotspot" data-era-target="modern" style="left:49.9%;width:6.0%" aria-label="Switch live preview to 2026 Modern"></button>
+          <div class="era-progress" aria-hidden="true"><div class="era-progress-fill"></div></div>
+        </div>
+        <div class="era-tools">
+          <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge currently displayed Caernarfon era capture">
+            <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge current era</span>
+          </button>
+          <a class="capture-cue" href="assets/caernarfon-4era-timelapse.gif" target="_blank" rel="noopener">Open 4-era timelapse GIF →</a>
+        </div>
+        <figcaption>
+          <span data-era-caption="roman"><b>200 AD Roman · Locked Aerial (<code>SH 4747 6191</code>):</b> Click any era pill above (or directly on the in-app HUD buttons inside the screenshot) to jump across 1,826 years without moving the camera. In 200 AD, the estuary peninsula is still wooded wilderness while the red-tiled Roman auxiliary fort of <em>Segontium</em> commands the hilltop on the right.</span>
+          <span data-era-caption="medieval" hidden><b>1315 AD Medieval · Locked Aerial (<code>SH 4747 6191</code>):</b> From the exact same vantage point, <em>Segontium</em> reduces to robbed stone outlines on the right hilltop while Edward I’s 9-tower Caernarfon Castle, <code>Muriau Tref</code> town walls, half-timbered burgage borough, and stone bridge rise on the Seiont peninsula.</span>
+          <span data-era-caption="victorian" hidden><b>1890 Victorian · Locked Aerial (<code>SH 4747 6191</code>):</b> North-Bank Slate Quay, iron jib cranes, Victoria Dock, Pont yr Aber Swing Bridge, and the narrow-gauge slate railway run along the Seiont embankment as the Victorian Welsh town expands outside the medieval walls toward <em>Segontium</em>.</span>
+          <span data-era-caption="modern" hidden><b>2026 Modern · Locked Aerial (<code>SH 4747 6191</code>):</b> Modern Esri orthophotography draped on 1.0 m Wales LiDAR, 2,613 conflict-free OSM + Esri MVT buildings, complete 9-vertex UK asphalt roads, roundabouts &amp; flagstone sidewalks enveloping <em>Segontium</em> Archaeological Park—while the Menai Strait, Anglesey, and Snowdonia stay locked to the pixel.</span>
+        </figcaption>
       </figure>
 
       <div class="capture-grid">
