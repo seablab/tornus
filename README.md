@@ -19,6 +19,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="#how-a-live-turn-works">How a Live Turn Works</a> &middot;
   <a href="#see-it-in-action">See It in Action</a> &middot;
   <a href="#get-running-in-3-minutes">Get Running in 3 Minutes</a> &middot;
+  <a href="docs/WRAPPING-YOUR-APP.md">Wrap Your Own App</a> &middot;
   <a href="#three-modes-on-one-engine">Three Modes</a> &middot;
   <a href="#how-it-works">How It Works</a> &middot;
   <a href="#staged-prefix-fusion-spxf--companion-papers">SPxF Papers</a> &middot;
@@ -214,9 +215,26 @@ Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (r
 | **Mode 2 · Wrap App** | `npm run wrap -- <dir>` | Any existing Vite/React web app (`http://localhost:5174`), including Excalidraw | Up to `3.4M` tok + optional `SPxF` | `esbuild` + in-memory `tsc` + Vite / Proxy HMR |
 | **Mode 3 · Connect** | `npm run connect -- <dir>` | Non-browser runtimes (Python TUIs, daemons, game servers, local tools) | Full app source | Custom `verify.command` + `POST /reload` |
 
-### Mode 2: Wrap an existing web app
+### Mode 2: Wrap your own app (or any existing web app)
 
-**Try the built-in Kanban demo app right away** (optionally preloading Tone.js into Layer 1 context):
+**Wrap any local web app right now (zero changes to your repo):**
+
+```bash
+# 1. Preview your layer breakdown & token budget offline first (free):
+npm run inspect -- /path/to/your-app
+
+# 2a. Simple Vite / React / TypeScript app:
+npm run wrap -- /path/to/your-app
+
+# 2b. Next.js, Webpack, Astro, or custom Vite monorepo (Proxy Wrap):
+npm run wrap -- /path/to/your-app --proxy http://127.0.0.1:3000 --dev-cmd "npm run dev -- --port 3000"
+```
+
+Then open **[http://localhost:5174](http://localhost:5174)**, click **`Prime`** once, and speak or type changes inside your running app.
+
+> **Full walkthrough:** See **[`docs/WRAPPING-YOUR-APP.md`](docs/WRAPPING-YOUR-APP.md)** for the complete step-by-step guide to wrapping your own web app, authoring a `tornus.json` manifest (`layer0`–`layer2a`, Proxy HMR, `--knowledge`, `SPxF` banks, 3D capabilities), and connecting non-browser apps in Mode 3.
+
+**Or try the built-in Kanban demo app right away** (optionally preloading Tone.js into Layer 1 context):
 
 ```bash
 npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
@@ -391,7 +409,7 @@ tornus/
 │   ├── demo-app/         # Mode 2 built-in Vite Kanban wrap target
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
 │   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
-├── docs/                 # GitHub Pages project site (`https://lab.seabrook.co/tornus/`) + screenshots
+├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
 ├── tests/                # 35 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, adapters)
 ├── tornus.json           # Mode 1 stratified layer & SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
