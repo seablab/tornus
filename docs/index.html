@@ -263,15 +263,15 @@
 
       <h2 id="caernarfon">Showcase: Caernarfon &amp; <em>Segontium</em> 4-Era GIS Temporal Twin</h2>
       <p>The <em>Temporal Twin</em> concept and North Wales setting for this showcase are inspired by Peter Seabrook’s <a href="https://geog.umd.edu/featured-content/msgis-student-peter-seabrook-nominated-esri-innovation-program-award" target="_blank" rel="noopener">UMD Esri Innovation Program award-winning project</a>, <a href="https://storymaps.arcgis.com/stories/10405931cb234bd084fd76af5e2cde65" target="_blank" rel="noopener"><em>The Temporal Twin: Driving Unity with GIS – A Proof of Concept</em></a> (University of Maryland MSGIS, 2026), which demonstrated driving a spatially accurate 3D game engine directly from ArcGIS layers across the Eryri / Dinorwig landscape.</p>
-      <p>To test Tornus on real-world digital archaeology and GIS workflows, we wrapped <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>mote.gs</code></a>—an open-source WebGPU engine that synthesizes a 6,371 km planet straight from a GPU density field as Gaussian splats—and added a generalizable <strong>Geo + AAA 3D pipeline</strong> directly into Tornus: whole-planet Earth elevation and satellite endpoints (<code>/api/tornus/geo/earth</code>, <code>/imagery</code>, <code>/terrain</code>), automated DEM outlier despiking, a pure-Node <strong>Esri World Basemap v2 MVT</strong> building-polygon supplement merged with OpenStreetMap, Poly Haven CC0 PBR/<code>glTF 2.0</code> asset caching, and <strong>Runtime Dynamic <code>SPxF</code></strong> drag-and-drop mounting for <code>.geojson</code> and <code>.gpx</code> historical datasets.</p>
-      <p>The result is a geographically snapped, 1:1 scale 4-era temporal twin of <strong>Caernarfon and Roman <em>Segontium</em> (North Wales, <code>EPSG:27700</code>)</strong>—combining whole-planet Earth topography, a 64 × 64 km North Wales DEM covering all of Anglesey, the Menai Strait, and Snowdonia, 1.0 m Welsh Government airborne LiDAR DTM + DSM, and <strong>2,672 surveyed OSM + Esri MVT buildings</strong> with zero-extra-triangle procedural architectural facade PBR shaders and pitched Welsh slate roofs.</p>
+      <p>To test Tornus on real-world digital archaeology and GIS workflows, we wrapped <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>mote.gs</code></a>—an open-source WebGPU engine that synthesizes a 6,371 km planet straight from a GPU density field as Gaussian splats—and added a generalizable <strong>Geo + Urban Layout + AAA 3D pipeline</strong> directly into Tornus: whole-planet Earth elevation and satellite endpoints (<code>/api/tornus/geo/earth</code>, <code>/imagery</code>, <code>/terrain</code>), automated DEM outlier despiking, a pure-Node <strong>Esri World Basemap v2 MVT</strong> building-polygon supplement merged with OpenStreetMap, an <strong>Urban Spatial Conflict Resolver</strong> (<code>engine/urbanLayout.ts</code>) that eliminates overlapping footprints, enforces landmark/road clearances, and tags shared party walls vs. street-facing frontages, Poly Haven CC0 PBR/<code>glTF 2.0</code> asset caching, and <strong>Runtime Dynamic <code>SPxF</code></strong> drag-and-drop mounting for <code>.geojson</code> and <code>.gpx</code> historical datasets.</p>
+      <p>The result is a geographically snapped, 1:1 scale 4-era temporal twin of <strong>Caernarfon and Roman <em>Segontium</em> (North Wales, <code>EPSG:27700</code>)</strong>—combining whole-planet Earth topography, a 64 × 64 km North Wales DEM covering all of Anglesey, the Menai Strait, and Snowdonia, 1.0 m Welsh Government airborne LiDAR DTM + DSM, <strong>2,613 conflict-free surveyed buildings</strong> with street-aware procedural facade PBR shaders and pitched Welsh slate roofs, and a complete <strong>9-vertex procedural UK street network</strong> with weathered asphalt, tire wear, lane markings, raised granite curbs, flagstone sidewalks, and smooth curved stone viaducts.</p>
 
       <figure class="capture-hero">
-        <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge 2026 Modern Caernarfon Castle and Harbour Air">
-          <img src="assets/caernarfon-2026-castle.jpg" alt="2026 Modern Caernarfon Castle, Muriau Tref town walls, Menai Strait, Anglesey and 2,672 surveyed buildings in WebGPU" loading="lazy">
+        <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge 2026 Modern Caernarfon City Aerial and Road Network">
+          <img src="assets/caernarfon-2026-castle.jpg" alt="2026 Modern Caernarfon aerial view showing Castle, Muriau Tref town walls, full paved UK road network, roundabouts, sidewalks, 2,613 conflict-free buildings and Menai Strait" loading="lazy">
           <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge</span>
         </button>
-        <figcaption><b>2026 Modern · Caernarfon Castle &amp; Harbour Air:</b> Real Esri World Imagery draped on 1.0 m Welsh Government airborne LiDAR, surveyed 9-tower Caernarfon Castle and <code>Muriau Tref</code> town walls at 1:1 Cadw scale, Pont yr Aber Swing Bridge, all 2,672 surveyed buildings, and Anglesey / Snowdonia across the Menai Strait.</figcaption>
+        <figcaption><b>2026 Modern · Caernarfon City Aerial:</b> Surveyed Caernarfon Castle and <code>Muriau Tref</code> town walls, 2,613 spatially resolved OSM + Esri MVT buildings (zero overlapping footprints), complete 3D UK asphalt streets, roundabouts &amp; flagstone sidewalks draped over 1.0 m Wales LiDAR, and Anglesey across the Menai Strait.</figcaption>
       </figure>
 
       <div class="capture-grid">
@@ -297,10 +297,24 @@
         </figure>
 
         <figure class="capture-item">
+          <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Street-Level UK Asphalt Road, Curbs and Flagstone Sidewalks">
+            <img src="assets/caernarfon-2026-street-roads.jpg" alt="Street-level view of Caernarfon UK asphalt highway, double-yellow markings, dashed centerline, raised granite curbs, flagstone sidewalks and curved stone viaduct" loading="lazy">
+          </button>
+          <figcaption><b>Street-Level · Procedural Roadway &amp; Sidewalk PBR.</b> Continuous 9-vertex road ribbons with weathered British asphalt, tire wear, dashed UK lane lines, double-yellows, raised granite kerbstones, running-bond flagstone pavements &amp; smooth curved stone bridge parapets.</figcaption>
+        </figure>
+
+        <figure class="capture-item">
           <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Street-Level Procedural Architectural Facade PBR">
             <img src="assets/caernarfon-2026-street-facade.jpg" alt="Street-level close-up of Caernarfon dressed stone facade, white Georgian sash windows and burgundy front door" loading="lazy">
           </button>
-          <figcaption><b>Street-Level · Procedural Facade PBR.</b> Zero-extra-triangle world-space WGSL facade shader rendering dressed stone masonry, recessed 2×2 Georgian sash windows, stone sills &amp; lintels, plinths, and painted heritage doors.</figcaption>
+          <figcaption><b>Street-Level · Street-Aware Facade PBR.</b> Zero-extra-triangle WGSL facade shader placing heritage doors &amp; shopfronts on street-facing edges, solid masonry on shared party walls, and 2×2 Georgian sash windows with sills &amp; lintels.</figcaption>
+        </figure>
+
+        <figure class="capture-item">
+          <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge 2026 Grade-Separated A487 Viaduct and Roundabout">
+            <img src="assets/caernarfon-2026-bridge.jpg" alt="2026 Modern Caernarfon A487 curved stone bridge crossing cleanly over roundabout with raised granite curbs and conflict-free terraced homes" loading="lazy">
+          </button>
+          <figcaption><b>2026 · Grade-Separated Viaduct &amp; Roundabout.</b> Smooth welded curved stone bridge parapets spanning cleanly over the roundabout below, flush junction curb tapering, and conflict-free surrounding terraced blocks.</figcaption>
         </figure>
 
         <figure class="capture-item">

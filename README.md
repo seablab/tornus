@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2837%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2838%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -152,8 +152,8 @@ Tornus's generalized **Geo + AAA 3D stack** (`GeoPipeline` with AWS Terrarium el
 | 560 km Orbit · Whole-Planet Earth | 14.5 km Regional · Menai Strait & Anglesey |
 |---|---|
 | ![Whole-Planet Earth British Isles Orbit](docs/assets/caernarfon-earth-orbit.jpg)<br>*Seamless 6,371 km Earth sphere with Ireland, Great Britain, Irish Sea & unified planetary ocean shading (`35 fps`).* | ![14.5 km Menai Strait Anglesey and Snowdonia](docs/assets/caernarfon-regional-menai.jpg)<br>*64 × 64 km North Wales DEM & satellite layer covering Anglesey, Menai Strait, Ynys Llanddwyn & Snowdonia (`34 fps`).* |
-| **2026 Modern · Caernarfon Castle & 2,672 Surveyed Buildings** | **Street-Level · Zero-Triangle Procedural Facade PBR** |
-| ![2026 Modern Caernarfon Castle and Town](docs/assets/caernarfon-2026-castle.jpg)<br>*Esri World Imagery on 1.0 m Wales LiDAR, surveyed 1:1 Castle & town walls, and 2,672 OSM + Esri MVT buildings with LiDAR DSM pitched Welsh slate roofs.* | ![Street-Level Georgian Sash Windows and Heritage Door](docs/assets/caernarfon-2026-street-facade.jpg)<br>*World-space WGSL facade shader rendering dressed stone, white-framed 2×2 Georgian sash windows, sills, lintels & heritage doors at 0 extra triangles.* |
+| **2026 Modern · Caernarfon City Aerial & Street Network** | **Street-Level · Procedural Asphalt, Curbs & Sidewalks** |
+| ![2026 Modern Caernarfon City Aerial and Road Network](docs/assets/caernarfon-2026-castle.jpg)<br>*2,613 conflict-free OSM + Esri MVT buildings (`UrbanLayout` spatial resolver), full 3D UK asphalt streets, roundabouts & flagstone sidewalks over 1.0 m Wales LiDAR.* | ![Street-Level UK Asphalt Highway Curbs and Flagstone Sidewalks](docs/assets/caernarfon-2026-street-roads.jpg)<br>*Continuous 9-vertex road ribbons with weathered British tarmac, tire wear, dashed lane lines, double-yellows, raised granite kerbstones & flagstone sidewalks.* |
 | **1890 · Victorian Slate Port (Castle Walk)** | **1315 AD · Edwardian Caernarfon (plus 200 AD Roman)** |
 | ![1890 Victorian Slate Port Castle Walk](docs/assets/caernarfon-1890-victorian.jpg)<br>*North-Bank Slate Quay, rigged Poly Haven `glTF 2.0` slate schooner, Pont yr Aber, sash-windowed Victorian town & SSR water reflections.* | ![1315 AD Medieval Caernarfon Castle and Borough](docs/assets/caernarfon-1315-medieval.jpg)<br>*Edwardian Castle, surveyed town walls, half-timbered burgage borough, stone bridge & despiked Anglesey coastline.* |
 

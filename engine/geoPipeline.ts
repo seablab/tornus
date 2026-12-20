@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { resolveUrbanLayout, type WallEdgeRole } from "./urbanLayout.js";
 
 export interface GeoPoint2D {
   x: number;
@@ -106,10 +107,16 @@ export interface GeoVectorSnapshot {
   centerLon: number;
   radiusMeters: number;
   attribution: string;
-  buildings: Array<GeoBuilding & { buildingType: string; roofShape?: string }>;
+  buildings: Array<GeoBuilding & { buildingType: string; roofShape?: string; edgeRoles?: WallEdgeRole[] }>;
   roads: Array<GeoRoad & { bridge: boolean; railway?: string; surface?: string }>;
   historic: GeoHistoricFeature[];
   landmarks: GeoLandmark[];
+  layoutStats?: {
+    droppedOverlap: number;
+    droppedOnRoad: number;
+    partyEdges: number;
+    streetEdges: number;
+  };
   cached: boolean;
   fetchedAt: string;
 }
@@ -1164,17 +1171,46 @@ export class GeoPipeline {
       // MVT supplement is best-effort; OSM base vectors remain valid
     }
 
-    buildings.sort((a, b) => Math.hypot(a.center.x, a.center.z) - Math.hypot(b.center.x, b.center.z));
+    // Resolve exact 2D polygon overlaps (OSM vs Esri MVT + self-overlaps), road carriageway collisions,
+    // and classify every surviving perimeter wall as 'party' (shared terrace wall), 'street' (frontage), or 'open'!
+    const resolvedLayout = resolveUrbanLayout(
+      buildings.map((b) => ({
+        id: b.id,
+        priority: b.id.startsWith("mvt_") ? 1 : b.name || b.amenity ? 3 : 2,
+        pts: b.footprint.map((p) => [p.x, p.z] as const),
+        payload: b,
+      })),
+      roads.map((r) => ({
+        pts: r.points.map((p) => [p.x, p.z] as const),
+        widthM: r.widthMeters,
+        isStreet: !r.railway && r.highway !== "footway" && r.highway !== "steps" && r.highway !== "path",
+      }))
+    );
+
+    const cleanedBuildings = resolvedLayout.buildings
+      .map((rb) => ({
+        ...rb.payload!,
+        footprint: rb.pts.map(([x, z]) => ({ x: Number(x.toFixed(2)), z: Number(z.toFixed(2)) })),
+        center: { x: Number(rb.centroid[0].toFixed(2)), z: Number(rb.centroid[1].toFixed(2)) },
+        edgeRoles: rb.edgeRoles,
+      }))
+      .sort((a, b) => Math.hypot(a.center.x, a.center.z) - Math.hypot(b.center.x, b.center.z));
 
     const snapshot: GeoVectorSnapshot = {
       centerLat,
       centerLon,
       radiusMeters: radius,
       attribution: "© OpenStreetMap contributors (ODbL) & Esri World Basemap v2",
-      buildings: buildings.slice(0, maxBuildings),
+      buildings: cleanedBuildings.slice(0, maxBuildings),
       roads: roads.slice(0, maxRoads),
       historic,
       landmarks: landmarks.slice(0, 60),
+      layoutStats: {
+        droppedOverlap: resolvedLayout.stats.droppedOverlap,
+        droppedOnRoad: resolvedLayout.stats.droppedOnRoad,
+        partyEdges: resolvedLayout.stats.partyEdges,
+        streetEdges: resolvedLayout.stats.streetEdges,
+      },
       cached: false,
       fetchedAt: new Date().toISOString(),
     };

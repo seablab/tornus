@@ -18,6 +18,7 @@ import {
 import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, latLonToMercatorTile, projectLatLonToMeters } from "../engine/geoPipeline";
+import { resolveUrbanLayout } from "../engine/urbanLayout";
 import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { parseClarificationJson } from "../engine/intentClarifier";
@@ -2249,4 +2250,42 @@ test("Generalizable AAA Capabilities Contract, AmbientCG/Pack Bridge, GeoTerrain
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("UrbanLayout spatial conflict resolver eliminates overlapping buildings, respects exclusions/roads, and classifies party vs street walls", () => {
+  const rect = (x0: number, y0: number, x1: number, y1: number): Array<[number, number]> => [
+    [x0, y0], [x1, y0], [x1, y1], [x0, y1],
+  ];
+  const report = resolveUrbanLayout(
+    [
+      // Two clean adjacent terraced houses sharing a flush party wall at x=10, facing a road at y=-6!
+      { id: "osm_house_1", priority: 2, pts: rect(0, 0, 10, 8) },
+      { id: "osm_house_2", priority: 2, pts: rect(10, 0, 20, 8) },
+      // Overlapping MVT terrace polygon covering both houses -> MUST be dropped!
+      { id: "mvt_dup_terrace", priority: 1, pts: rect(-1, -0.5, 21, 8.5) },
+      // House colliding with hero Castle exclusion zone -> MUST be dropped!
+      { id: "bad_in_castle", priority: 2, pts: rect(52, 52, 60, 60) },
+      // Corrupt building sitting right on top of the road carriageway -> MUST be dropped!
+      { id: "bad_on_road", priority: 2, pts: rect(5, -9, 13, -3) },
+      // Clean detached cottage across the street (y=-18..-11) -> MUST survive!
+      { id: "osm_cottage", priority: 2, pts: rect(2, -18, 10, -11) },
+    ],
+    [{ pts: [[-10, -6], [30, -6]], widthM: 7.0, isStreet: true }],
+    [{ pts: rect(45, 45, 70, 70), marginM: 1.5 }]
+  );
+
+  const ids = report.buildings.map((b) => b.id);
+  assert.deepEqual(ids.sort(), ["osm_cottage", "osm_house_1", "osm_house_2"]);
+  assert.equal(report.stats.droppedOverlap, 1);
+  assert.equal(report.stats.droppedExclusion, 1);
+  assert.equal(report.stats.droppedOnRoad, 1);
+
+  const h1 = report.buildings.find((b) => b.id === "osm_house_1")!;
+  const h2 = report.buildings.find((b) => b.id === "osm_house_2")!;
+  // CCW rect(0,0,10,8): edge 0 = bottom (y=0, faces road at y=-6 -> street), edge 1 = right (x=10 -> party wall!)
+  assert.equal(h1.edgeRoles[0], "street", "South wall facing road must be tagged street");
+  assert.equal(h1.edgeRoles[1], "party", "Shared wall against adjacent terraced house must be tagged party");
+  // CCW rect(10,0,20,8): edge 0 = bottom (street), edge 3 = left (x=10 -> party wall!)
+  assert.equal(h2.edgeRoles[0], "street");
+  assert.equal(h2.edgeRoles[3], "party");
 });
