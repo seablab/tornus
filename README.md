@@ -16,6 +16,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
 </p>
 
 <p>
+  <a href="#how-a-live-turn-works">How a Live Turn Works</a> &middot;
   <a href="#see-it-in-action">See It in Action</a> &middot;
   <a href="#get-running-in-3-minutes">Get Running in 3 Minutes</a> &middot;
   <a href="#three-modes-on-one-engine">Three Modes</a> &middot;
@@ -31,6 +32,42 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
 Normally when you use a piece of software, you are stuck with whatever features the developer thought to ship. Even with AI coding tools, changing an app still means leaving it, opening an IDE, waiting on an agent to grep through files, rebuilding, restarting the server, and losing whatever you were doing.
 
 **Tornus puts the model inside the running program instead.** It packs an entire app plus the full source of its underlying libraries (`1.5M` to `1.7M` tokens) into one frozen Turn-1 prefix in SubQ Savant's 4M-token KV cache. When you speak or type a change, SubQ Snap routes the request in ~150ms, Savant writes a single-pass patch at `99.6%` to `99.99%` cache reuse (usually `$0.02` to `$0.05` a turn), an in-memory TypeScript or Python verifier checks it before it touches disk, and the running app hot-swaps itself without reloading.
+
+---
+
+## How a Live Turn Works
+
+Launch your app with Tornus attached and click **`Prime`** once to load the whole codebase into SubQ Savant's prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow this three-step loop on the exact same live Excalidraw drawing:
+
+<table>
+  <tr>
+    <td width="34%" valign="top">
+      <strong>1. Ask in the bottom bar &amp; review the plan</strong><br><br>
+      Type or dictate what you want into the floating bottom prompt bar (microphone, <code>Build</code> mode, send). For larger features, Tornus lays out an editable stage plan right over your live canvas so you can adjust steps, click <b>Discuss Plan First</b>, or click <b>Approve &amp; Build</b>.
+    </td>
+    <td width="66%">
+      <img src="docs/assets/walkthrough-1-ask-plan.jpg" alt="Step 1: Tornus bottom prompt bar with plain-English request and editable 2-stage plan card over live Excalidraw" width="100%">
+    </td>
+  </tr>
+  <tr>
+    <td width="34%" valign="top">
+      <strong>2. Watch Tornus route, think &amp; hot-swap live</strong><br><br>
+      SubQ Snap routes the request in ~150–240ms and hands it to Savant. The live progress card tracks <code>Route → Think → Code → Verify</code> while checking every patch with <code>esbuild</code> and in-memory <code>tsc</code>. Notice Stage 1 (<b>Live GPU Lens Engine</b>) has already hot-swapped onto the canvas and is rainbow-refracting the sketch while Stage 2 is still thinking underneath.
+    </td>
+    <td width="66%">
+      <img src="docs/assets/walkthrough-2-think-hotswap.jpg" alt="Step 2: Live progress card with Snap badge, phase ring, and Stage 1 rainbow lens already refracting the canvas while Stage 2 builds" width="100%">
+    </td>
+  </tr>
+  <tr>
+    <td width="34%" valign="top">
+      <strong>3. Use it immediately — zero reload, 1-click Undo</strong><br><br>
+      Once verification passes, the progress card closes and the finished <b>Optical lens</b> sidebar docks on the right edge on the exact same untouched drawing, with zero page reload. Keep building on top of it on the next turn, hit <b>Save</b> to commit locally, or click <b>Undo</b> to revert in one click.
+    </td>
+    <td width="66%">
+      <img src="docs/assets/walkthrough-3-live-result.png" alt="Step 3: Finished WebGL2 Optical Lens control panel docked in Excalidraw with Neon Blueprint active on the same drawing" width="100%">
+    </td>
+  </tr>
+</table>
 
 ---
 

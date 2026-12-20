@@ -37,12 +37,57 @@
 .capture-hero{
   margin:1.35rem 0 1.8rem;
 }
-.capture-hero img,.capture-grid img{
+.capture-hero img,.capture-grid img,.walkthrough-step img{
   display:block;
   width:100%;
   height:auto;
   border:1px solid var(--faint);
   background:#ffffff;
+}
+
+/* Step-by-step live turn walkthrough */
+.walkthrough-list{
+  border-top:1px solid var(--faint);
+  margin:1.25rem 0 2.1rem;
+}
+.walkthrough-step{
+  display:grid;
+  grid-template-columns:16.5rem minmax(0,1fr);
+  gap:1.4rem;
+  padding:1.25rem 0;
+  margin:0;
+  border-bottom:1px solid var(--faint);
+  align-items:start;
+}
+.walkthrough-step figcaption{
+  margin:0;
+  font-size:.98rem;
+  line-height:1.5;
+  color:#303f4c;
+}
+.step-kicker{
+  font:550 .76rem/1.4 var(--ui);
+  text-transform:uppercase;
+  letter-spacing:.1em;
+  color:var(--blue);
+  margin-bottom:.3rem;
+}
+.step-title{
+  font:600 1.06rem/1.32 var(--ui);
+  color:var(--ink);
+  margin-bottom:.45rem;
+}
+.walkthrough-step figcaption p{
+  margin:0;
+  font-size:.97rem;
+  line-height:1.52;
+  color:#303f4c;
+}
+.walkthrough-step .capture-trigger{
+  display:block;
+  width:100%;
+  text-align:left;
+  cursor:zoom-in;
 }
 .capture-grid{
   display:grid;
@@ -181,7 +226,7 @@
 }
 
 @media(min-width:78rem){
-  .capture-hero,.capture-grid{margin-right:-3.5rem}
+  .capture-hero,.capture-grid,.walkthrough-list{margin-right:-3.5rem}
 }
 @media(max-width:51rem){
   .tornus-lead{
@@ -197,6 +242,7 @@
 
 .metrics-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:1.15rem}
   .mode-row{grid-template-columns:1fr;gap:.35rem}
+  .walkthrough-step{grid-template-columns:1fr;gap:.85rem}
 }
 @media(max-width:39rem){
   .capture-grid{grid-template-columns:1fr}

@@ -74,13 +74,14 @@
     <aside class="contents">
       <h2>Contents</h2>
       <nav aria-label="Contents">
-        <a href="#captures" data-sec="captures"><span>1</span>Live captures</a>
-        <a href="#caernarfon" data-sec="caernarfon"><span>2</span>Caernarfon GIS Twin</a>
-        <a href="#how-it-works" data-sec="how-it-works"><span>3</span>How it works</a>
-        <a href="#modes" data-sec="modes"><span>4</span>Three modes</a>
-        <a href="#spxf" data-sec="spxf"><span>5</span>Staged Prefix Fusion</a>
-        <a href="#receipts" data-sec="receipts"><span>6</span>Verified live runs</a>
-        <a href="#run-locally" data-sec="run-locally"><span>7</span>Run locally</a>
+        <a href="#walkthrough" data-sec="walkthrough"><span>1</span>How a live turn works</a>
+        <a href="#captures" data-sec="captures"><span>2</span>Live captures</a>
+        <a href="#caernarfon" data-sec="caernarfon"><span>3</span>Caernarfon GIS Twin</a>
+        <a href="#how-it-works" data-sec="how-it-works"><span>4</span>How it works</a>
+        <a href="#modes" data-sec="modes"><span>5</span>Three modes</a>
+        <a href="#spxf" data-sec="spxf"><span>6</span>Staged Prefix Fusion</a>
+        <a href="#receipts" data-sec="receipts"><span>7</span>Verified live runs</a>
+        <a href="#run-locally" data-sec="run-locally"><span>8</span>Run locally</a>
       </nav>
       <div class="aside-links">
         <a href="#top">Back to title</a>
@@ -92,19 +93,67 @@
     <details class="mobile-toc">
       <summary><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h14M8 12h14M8 18h14M2 6h1M2 12h1M2 18h1"/></svg> Contents</summary>
       <nav aria-label="Contents">
-        <a href="#captures" data-sec="captures"><span>1</span>Live captures</a>
-        <a href="#caernarfon" data-sec="caernarfon"><span>2</span>Caernarfon GIS Twin</a>
-        <a href="#how-it-works" data-sec="how-it-works"><span>3</span>How it works</a>
-        <a href="#modes" data-sec="modes"><span>4</span>Three modes</a>
-        <a href="#spxf" data-sec="spxf"><span>5</span>Staged Prefix Fusion</a>
-        <a href="#receipts" data-sec="receipts"><span>6</span>Verified live runs</a>
-        <a href="#run-locally" data-sec="run-locally"><span>7</span>Run locally</a>
+        <a href="#walkthrough" data-sec="walkthrough"><span>1</span>How a live turn works</a>
+        <a href="#captures" data-sec="captures"><span>2</span>Live captures</a>
+        <a href="#caernarfon" data-sec="caernarfon"><span>3</span>Caernarfon GIS Twin</a>
+        <a href="#how-it-works" data-sec="how-it-works"><span>4</span>How it works</a>
+        <a href="#modes" data-sec="modes"><span>5</span>Three modes</a>
+        <a href="#spxf" data-sec="spxf"><span>6</span>Staged Prefix Fusion</a>
+        <a href="#receipts" data-sec="receipts"><span>7</span>Verified live runs</a>
+        <a href="#run-locally" data-sec="run-locally"><span>8</span>Run locally</a>
       </nav>
     </details>
 
     <article id="fulltext" aria-label="Tornus overview and live captures">
       <section class="abstract">
-        <h2 id="captures" style="margin-top:0;border:0;padding-top:0">Tornus in Action Across All Three Modes</h2>
+        <h2 id="walkthrough" style="margin-top:0;border:0;padding-top:0">How a Live Turn Works</h2>
+        <p>Launch your app with Tornus attached and click <strong>Prime</strong> once to load the whole codebase into SubQ Savant’s prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow the three-step loop shown below on the same live Excalidraw drawing:</p>
+
+        <div class="walkthrough-list">
+          <figure class="walkthrough-step">
+            <figcaption>
+              <div class="step-kicker">Step 1 · Ask &amp; Review</div>
+              <div class="step-title">Speak or type right inside the running app</div>
+              <p>Type or dictate your request into the floating bottom prompt bar (microphone, <code>Build</code> mode, send). For larger features, Tornus opens an editable stage plan over your live canvas so you can tweak the steps, click <strong>Discuss Plan First</strong>, or hit <strong>Approve &amp; Build</strong>.</p>
+            </figcaption>
+            <div class="step-media">
+              <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Step 1: Prompt bar and stage plan inside live Excalidraw">
+                <img src="assets/walkthrough-1-ask-plan.jpg" alt="Tornus bottom prompt bar with plain-English request and editable 2-stage plan card over live Excalidraw sketch">
+                <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge</span>
+              </button>
+            </div>
+          </figure>
+
+          <figure class="walkthrough-step">
+            <figcaption>
+              <div class="step-kicker">Step 2 · Think, Verify &amp; Stream</div>
+              <div class="step-title">Watch Tornus route, verify, and hot-swap stages live</div>
+              <p>SubQ Snap routes the request in ~150–240ms and hands it to Savant. The live card tracks <code>Route → Think → Code → Verify</code> while checking every patch with <code>esbuild</code> and in-memory <code>tsc</code>. Notice Stage 1 (<strong>Live GPU Lens Engine</strong>) has already hot-swapped onto the canvas and is rainbow-refracting the sketch while Stage 2 is still thinking underneath.</p>
+            </figcaption>
+            <div class="step-media">
+              <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Step 2: Live progress ring while Stage 1 refracts the canvas">
+                <img src="assets/walkthrough-2-think-hotswap.jpg" alt="Tornus live progress card showing Snap routing, thinking steps, and Stage 1 rainbow lens already live on canvas while Stage 2 builds">
+                <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge</span>
+              </button>
+            </div>
+          </figure>
+
+          <figure class="walkthrough-step">
+            <figcaption>
+              <div class="step-kicker">Step 3 · Hot-Swapped Live</div>
+              <div class="step-title">Use it immediately — zero reload, 1-click Undo</div>
+              <p>When verification passes, the progress card closes and the finished <strong>Optical lens</strong> panel docks on the right edge on the exact same untouched drawing, with zero page reload. Keep layering prompts on top of it, hit <strong>Save</strong> to commit locally, or click <strong>Undo</strong> to revert in one click.</p>
+            </figcaption>
+            <div class="step-media">
+              <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Step 3: Finished Optical Lens panel and Neon Blueprint shader live on canvas">
+                <img src="assets/walkthrough-3-live-result.png" alt="Finished WebGL2 Optical Lens control panel docked in Excalidraw with Neon Blueprint shader illuminating the same untouched drawing">
+                <span class="capture-cue"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Enlarge</span>
+              </button>
+            </div>
+          </figure>
+        </div>
+
+        <h2 id="captures">Tornus in Action Across All Three Modes</h2>
 
         <figure class="capture-hero">
           <button type="button" class="capture-trigger" data-zoom="chart" aria-label="Enlarge Mode 1 3D Courtyard and Stage Plan Review">
