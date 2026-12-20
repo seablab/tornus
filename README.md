@@ -119,22 +119,39 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
   <em><b>After (Grounded 3D Dam Result, <code>1.73M</code> tok):</b> Concrete dam crest, lookout towers, Poly Haven CC0 textures/HDRI sky, patrolling guards, stealth mechanics, and mission HUD built directly from the plan card above.</em>
 </p>
 
-### Mode 2 · Real Open-Source Excalidraw (`1.56M` tok + 7-Bank `9.59M` `SPxF`)
+### Mode 2 · Real Open-Source Excalidraw (`1.56M` tok → `9.59M` `SPxF`)
 
-| Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap | Mode 2 · Torn Cloth Colliding With Hand-Drawn Ink |
-|---|---|
-| ![Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap](docs/assets/mode2-excalidraw-fabric-tear.gif)<br>*Wrapping the real Excalidraw monorepo (`1.56M` tok, `100.0%` cached): grab any converted rectangle to stretch, glow red under strain, rip holes, and lower tear strength live.* | ![Mode 2 Excalidraw Fabric Collisions on Drawn Stroke](docs/assets/mode2-excalidraw-fabric-collisions.gif)<br>*Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch, drape, and pile right onto the hand-drawn stroke.* |
+> **↓ Prompt 1 spoken inside unmodified Excalidraw** (`99.5%–99.9%` cached · `$0.072` across 2 stages):
+> *"Let me turn any rectangle I draw on the canvas into a simulated hanging fabric that I can grab, stretch, and rip apart right on the canvas, with sliders for thickness, weight, and tear strength plus a color heatmap showing where it's straining."*
+
+<p align="center">
+  <img src="docs/assets/mode2-excalidraw-fabric-tear.gif" alt="Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap" width="88%">
+  <br>
+  <em><b>1. Verlet Fabric &amp; Strain Heatmap (<code>1.56M</code> tok, <code>100.0%</code> cached):</b> Grab any converted rectangle to stretch, watch the red strain heatmap bloom around the grab point and pins, rip holes through the mesh, and slide tear strength down live.</em>
+</p>
+
+> **↓ Prompt 2 in the same live session, zero reload** (`99.64%` cached · `$0.039`):
+> *"Make every other shape and line I draw on the canvas solid so the fabric and any torn scraps bounce off, drape over, and pile onto whatever I sketch underneath."*
+
+<p align="center">
+  <img src="docs/assets/mode2-excalidraw-fabric-collisions.gif" alt="Mode 2 Excalidraw Fabric Collisions on Drawn Stroke" width="88%">
+  <br>
+  <em><b>2. Torn Cloth Colliding With Hand-Drawn Ink:</b> Sketch a wavy line underneath with Excalidraw's normal pen tool, drop tear strength, and the hanging fabric rips off its pins to catch and pile onto the drawn stroke.</em>
+</p>
 
 <p align="center">
   <img src="docs/assets/mode2-spxf-7banks.png" alt="Mode 2 SPxF 7 Prefix Banks 9.59M Hot" width="100%">
   <br>
-  <em><b>Mode 2 + <code>SPxF</code> (<code>9.59M</code> hot tokens across <code>7/7</code> prefix banks):</b> One click on <code>SPxF</code> warms 7 disjoint cached prefix banks on a single API key (<code>100.0%</code> cached on all 6 frozen banks) to build GPU features like the WebGL2 lens below without blowing past 4M context.</em>
+  <em><b>Toggle <code>SPxF</code> (<code>9.59M</code> hot tokens across <code>7/7</code> prefix banks):</b> One click warms 6 frozen reference/type banks beside Excalidraw on a single API key (<code>100.0%</code> cached on all 6 frozen banks) before asking for GPU shaders.</em>
 </p>
+
+> **↓ Prompt 3 with 7-bank `SPxF` active** (`99.5%–99.9%` cached · `$0.054` across 2 stages):
+> *"Add a draggable live GPU optical lens using real browser WebGL shaders that I can glide over my drawings, with 4 bold visual modes made for simple sketches: (1) Prismatic Glass that bends lines and splits them into vivid rainbow edges, (2) Black Hole Gravity Warp that curves straight lines into glowing arcs around a dark core, (3) Neon Blueprint that turns the white paper inside the lens into deep midnight navy with glowing cyan and magenta neon outlines and a subtle grid, and (4) Liquid Ripple with animated shimmering water waves—plus sliders for rainbow spread, distortion, and lens size, and a tiny badge showing which external reference bank citations were used."*
 
 <p align="center">
   <img src="docs/assets/mode2-excalidraw-webgl-lens.gif" alt="Mode 2 Excalidraw Live 4-Mode WebGL2 Optical Lens" width="88%">
   <br>
-  <em><b>Mode 2 + <code>SPxF</code> (Live 4-Mode WebGL2 Optical Lens):</b> Live GPU Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile in real time.</em>
+  <em><b>3. Live 4-Mode WebGL2 Optical Lens:</b> Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile from Prompts 1 &amp; 2 in real time.</em>
 </p>
 
 <p align="center">
