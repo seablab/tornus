@@ -982,6 +982,45 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         padding-top: 6px;
         border-top: 1px solid rgba(255, 255, 255, 0.08);
       }
+      .spxf-dropzone {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px dashed rgba(125, 211, 252, 0.35);
+        background: rgba(15, 23, 42, 0.48);
+        font-size: 11px;
+        color: #cbd5e1;
+        transition: border-color 0.15s, background 0.15s;
+      }
+      .spxf-dropzone.dragover {
+        border-color: #38bdf8;
+        background: rgba(56, 189, 248, 0.16);
+        color: #f0f9ff;
+      }
+      .spxf-dataset-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        width: 100%;
+      }
+      .spxf-dataset-chip {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(125, 211, 252, 0.35);
+        color: #bae6fd;
+        cursor: pointer;
+      }
+      .spxf-dataset-chip:hover {
+        background: rgba(56, 189, 248, 0.28);
+        color: #ffffff;
+      }
     </style>
     <style id="hud-theme-override"></style>
 
@@ -1040,6 +1079,17 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         </div>
       </div>
       <div id="spxf-donuts" class="spxf-donuts"></div>
+      <div id="spxf-dropzone" class="spxf-dropzone" title="Drop GeoJSON, GPX, KML, CSV, JSON or Markdown files to mount a live frozen SPxF bank + /api/tornus/datasets/ stream">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="color:#7dd3fc;">+ Drop GIS / Historical Dataset</strong>
+          <span id="spxf-drop-status" style="color:rgba(203,213,225,0.78);">.geojson · .gpx · .kml · .csv · .md</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <input id="spxf-file-input" type="file" multiple accept=".geojson,.json,.gpx,.kml,.csv,.md,.txt,.wkt,.prj,.xml" style="display:none;" />
+          <button id="spxf-browse-btn" class="btn-sm" type="button">Attach Files</button>
+        </div>
+        <div id="spxf-dataset-links" class="spxf-dataset-links" style="display:none;"></div>
+      </div>
       <div id="spxf-footer" class="spxf-footer mono"></div>
     </div>
 
@@ -1181,6 +1231,11 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const spxfDisableBtn = $("spxf-disable-btn");
   const spxfCloseBtn = $("spxf-close-btn");
   const spxfDonutsEl = $("spxf-donuts");
+  const spxfDropzoneEl = $("spxf-dropzone");
+  const spxfDropStatusEl = $("spxf-drop-status");
+  const spxfFileInput = $("spxf-file-input");
+  const spxfBrowseBtn = $("spxf-browse-btn");
+  const spxfDatasetLinksEl = $("spxf-dataset-links");
   const spxfFooterEl = $("spxf-footer");
   const drawerHdr = $("drawer-hdr");
   const drawerCloseBtn = $("drawer-close-btn");
@@ -1632,8 +1687,9 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const SPXF_CIRC = 2 * Math.PI * 23;
 
   function formatTokensM(tok) {
-    const m = (tok || 0) / 1_000_000;
-    return m >= 10 ? m.toFixed(2) + "M" : m.toFixed(2) + "M";
+    const n = tok || 0;
+    if (n > 0 && n < 10_000) return (n / 1_000).toFixed(1) + "K";
+    return (n / 1_000_000).toFixed(2) + "M";
   }
 
   function animateTokensPill(targetTok, suffix, isSpxfHot) {
@@ -3559,6 +3615,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         if (!drawer.dataset.dragged) drawer.classList.remove("open");
         renderSpxfPanel(lastStatusSnapshot);
         void refreshStatus();
+        void refreshDroppedDatasets();
       }
       return;
     }
@@ -3570,6 +3627,99 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   });
   drawerCloseBtn.addEventListener("click", () => drawer.classList.remove("open"));
   spxfCloseBtn.addEventListener("click", () => spxfCard.classList.remove("open"));
+
+  async function refreshDroppedDatasets() {
+    try {
+      const r = await fetch("/api/tornus/datasets/");
+      if (!r.ok) return;
+      const data = await r.json();
+      const all = [];
+      for (const ds of (data.datasets || [])) {
+        for (const f of (ds.files || [])) {
+          all.push({ bankId: ds.bankId, name: f.name, url: f.url });
+        }
+      }
+      if (!all.length) {
+        spxfDatasetLinksEl.style.display = "none";
+        spxfDatasetLinksEl.innerHTML = "";
+        return;
+      }
+      spxfDatasetLinksEl.style.display = "flex";
+      spxfDatasetLinksEl.innerHTML = all
+        .map((item) => '<button type="button" class="spxf-dataset-chip" data-url="' + escapeHtml(item.url) + '" title="Click to copy runtime stream URL: ' + escapeHtml(item.url) + '">↳ ' + escapeHtml(item.name) + "</button>")
+        .join("");
+      spxfDatasetLinksEl.querySelectorAll(".spxf-dataset-chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const url = chip.getAttribute("data-url") || "";
+          if (navigator.clipboard) void navigator.clipboard.writeText(url).catch(() => {});
+          const prev = chip.textContent;
+          chip.textContent = "Copied URL ✓";
+          setTimeout(() => { chip.textContent = prev; }, 1200);
+        });
+      });
+    } catch {}
+  }
+
+  async function uploadDroppedDatasetFiles(fileList) {
+    const arr = Array.from(fileList || []);
+    if (!arr.length) return;
+    spxfBrowseBtn.disabled = true;
+    spxfDropStatusEl.textContent = "Mounting & priming " + arr.length + " file(s)…";
+    try {
+      const files = [];
+      for (const f of arr) {
+        const content = await f.text();
+        files.push({ name: f.name, content });
+      }
+      const firstStem = (arr[0].name || "dataset").replace(/\\.[^.]+$/, "").replace(/[_-]+/g, " ");
+      const label = arr.length === 1 ? firstStem : firstStem + " (+" + (arr.length - 1) + ")";
+      const resp = await fetch("/api/tornus/spxf/banks/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, files, autoPrime: true }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) {
+        throw new Error(json.error || ("HTTP " + resp.status));
+      }
+      spxfDropStatusEl.textContent = "Mounted & primed: " + (json.bank?.label || label) + " ✓";
+      if (json.status) {
+        renderStatus(json.status);
+        renderSpxfPanel(json.status);
+      }
+      await refreshDroppedDatasets();
+    } catch (err) {
+      spxfDropStatusEl.textContent = "Attach failed: " + (err && err.message ? err.message : String(err));
+    } finally {
+      spxfBrowseBtn.disabled = false;
+      spxfFileInput.value = "";
+    }
+  }
+
+  spxfBrowseBtn.addEventListener("click", () => spxfFileInput.click());
+  spxfFileInput.addEventListener("change", (ev) => {
+    void uploadDroppedDatasetFiles(ev.target && ev.target.files);
+  });
+  ["dragenter", "dragover"].forEach((evtName) => {
+    spxfDropzoneEl.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      spxfDropzoneEl.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((evtName) => {
+    spxfDropzoneEl.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      spxfDropzoneEl.classList.remove("dragover");
+    });
+  });
+  spxfDropzoneEl.addEventListener("drop", (ev) => {
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      void uploadDroppedDatasetFiles(ev.dataTransfer.files);
+    }
+  });
+  void refreshDroppedDatasets();
   spxfCancelBtn.addEventListener("click", () => {
     if (spxfAbortController) spxfAbortController.abort();
   });

@@ -1,13 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 
 export type AssetKind = "texture" | "hdri" | "model" | "image";
 export type AssetResolution = "1k" | "2k";
+export type AssetProviderId = "polyhaven" | "ambientcg" | "wikimedia";
 
 export interface AssetSearchHit {
   id: string;
-  provider: "polyhaven" | "wikimedia";
+  provider: AssetProviderId;
   kind: AssetKind;
   name: string;
   description: string;
@@ -23,7 +25,7 @@ export interface AssetSearchHit {
 
 export interface ResolvedAssetBundle {
   id: string;
-  provider: "polyhaven" | "wikimedia";
+  provider: AssetProviderId;
   kind: AssetKind;
   name: string;
   resolution: AssetResolution;
@@ -31,7 +33,7 @@ export interface ResolvedAssetBundle {
   attribution: string;
   cached: boolean;
   resolvedAt: string;
-  /** Same-origin /api/tornus/assets/files/... URLs ready for browser <img>, TextureLoader, RGBELoader, or GLTFLoader with zero CORS. */
+  /** Same-origin /api/tornus/assets/files/... URLs ready for browser <img>, TextureLoader, RGBELoader, GLTFLoader, or custom WebGPU texture arrays with zero CORS. */
   urls: {
     // PBR Texture maps
     diffuse?: string;
@@ -52,11 +54,27 @@ export interface ResolvedAssetBundle {
 }
 
 export interface AssetProviderInfo {
-  id: "polyhaven" | "wikimedia";
+  id: AssetProviderId;
   name: string;
   kinds: AssetKind[];
   license: string;
   requiresKey: boolean;
+}
+
+export interface AssetPackRequestItem {
+  key: string;
+  query?: string;
+  id?: string;
+  kind: AssetKind;
+  provider?: AssetProviderId | "auto";
+  resolution?: AssetResolution;
+  maxPolycount?: number;
+}
+
+export interface AssetPackResponse {
+  resolvedAt: string;
+  items: Record<string, ResolvedAssetBundle>;
+  errors: Record<string, string>;
 }
 
 interface PolyHavenCatalogEntry {
@@ -84,10 +102,59 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
   "api.polyhaven.com",
   "dl.polyhaven.org",
   "cdn.polyhaven.com",
+  "ambientcg.com",
+  "cdn3.ambientcg.com",
+  "acg-download.struffelproductions.com",
   "commons.wikimedia.org",
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
 ]);
+
+/** Minimal pure-Node ZIP central-directory extractor (handles STORE=0 and DEFLATE=8 with zero external deps). */
+export function extractZipEntries(zipBuf: Buffer): Array<{ name: string; data: Buffer }> {
+  // Locate End of Central Directory record (0x06054b50) scanning backwards from end of file
+  let eocd = -1;
+  const minPos = Math.max(0, zipBuf.length - 65557);
+  for (let i = zipBuf.length - 22; i >= minPos; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("Invalid ZIP archive: missing EOCD signature.");
+
+  const cdCount = zipBuf.readUInt16LE(eocd + 10);
+  const cdOffset = zipBuf.readUInt32LE(eocd + 16);
+  const entries: Array<{ name: string; data: Buffer }> = [];
+  let pos = cdOffset;
+
+  for (let k = 0; k < cdCount; k++) {
+    if (pos + 46 > zipBuf.length || zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = zipBuf.readUInt16LE(pos + 10);
+    const compSize = zipBuf.readUInt32LE(pos + 20);
+    const nameLen = zipBuf.readUInt16LE(pos + 28);
+    const extraLen = zipBuf.readUInt16LE(pos + 30);
+    const commentLen = zipBuf.readUInt16LE(pos + 32);
+    const localOffset = zipBuf.readUInt32LE(pos + 42);
+    const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString("utf-8");
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (name.endsWith("/") || compSize === 0) continue;
+    if (localOffset + 30 > zipBuf.length || zipBuf.readUInt32LE(localOffset) !== 0x04034b50) continue;
+    const lNameLen = zipBuf.readUInt16LE(localOffset + 26);
+    const lExtraLen = zipBuf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > zipBuf.length) continue;
+    const raw = zipBuf.subarray(dataStart, dataStart + compSize);
+
+    if (method === 0) {
+      entries.push({ name, data: Buffer.from(raw) });
+    } else if (method === 8) {
+      entries.push({ name, data: zlib.inflateRawSync(raw) });
+    }
+  }
+  return entries;
+}
 
 const MIME_BY_EXT: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -275,6 +342,10 @@ export class AssetBridge {
     string,
     { fetchedAt: number; hits: AssetSearchHit[] }
   >();
+  private readonly ambientCgQueryCache = new Map<
+    string,
+    { fetchedAt: number; hits: AssetSearchHit[] }
+  >();
 
   constructor(rootDir: string) {
     this.cacheRoot = path.join(rootDir, ".tornus-cache", "assets");
@@ -286,6 +357,13 @@ export class AssetBridge {
         id: "polyhaven",
         name: "Poly Haven (CC0 3D Textures, HDRIs & GLTF Models)",
         kinds: ["texture", "hdri", "model"],
+        license: "CC0 1.0 Public Domain",
+        requiresKey: false,
+      },
+      {
+        id: "ambientcg",
+        name: "AmbientCG (2,500+ CC0 Photographed PBR Material Sets)",
+        kinds: ["texture"],
         license: "CC0 1.0 Public Domain",
         requiresKey: false,
       },
@@ -415,20 +493,34 @@ export class AssetBridge {
     return `/api/tornus/assets/files/${encoded}`;
   }
 
-  async search(query: string, kind: AssetKind = "texture", limit = 6): Promise<AssetSearchHit[]> {
+  async search(
+    query: string,
+    kind: AssetKind = "texture",
+    limit = 6,
+    opts?: { maxPolycount?: number; provider?: AssetProviderId | "auto" }
+  ): Promise<AssetSearchHit[]> {
     const cleanQuery = query.trim();
     const clampedLimit = Math.max(1, Math.min(20, Math.round(limit)));
+    const provider = opts?.provider ?? "auto";
 
     if (kind === "image") {
       return this.searchWikimediaImages(cleanQuery || "landscape", clampedLimit);
     }
 
+    if (kind === "texture" && provider === "ambientcg") {
+      return this.searchAmbientCgTextures(cleanQuery || "stone", clampedLimit);
+    }
+
     const typeKey = kind === "texture" ? "textures" : kind === "hdri" ? "hdris" : "models";
     const catalog = await this.getPolyHavenCatalog(typeKey);
     const tokens = tokenizeQuery(cleanQuery);
+    const maxPoly = typeof opts?.maxPolycount === "number" && opts.maxPolycount > 0 ? opts.maxPolycount : undefined;
 
     const hits: AssetSearchHit[] = [];
     for (const [id, entry] of Object.entries(catalog)) {
+      if (kind === "model" && maxPoly && entry.polycount && entry.polycount > maxPoly) {
+        continue;
+      }
       const score = cleanQuery
         ? scoreCatalogEntry(id, entry, tokens, cleanQuery)
         : Math.log10(Math.max(10, entry.download_count ?? 10));
@@ -453,11 +545,190 @@ export class AssetBridge {
 
     hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
 
+    // When Poly Haven has weak/no texture hits and provider is auto, supplement cleanly from AmbientCG CC0!
+    if (kind === "texture" && provider === "auto" && cleanQuery && (hits.length === 0 || (hits[0]?.score ?? 0) < 28)) {
+      try {
+        const acgHits = await this.searchAmbientCgTextures(cleanQuery, clampedLimit);
+        hits.push(...acgHits);
+        hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
+      } catch {
+        // Keep Poly Haven results if AmbientCG is momentarily unreachable
+      }
+    }
+
     // Graceful fallback: if strict keyword query yields 0 hits, return top popular entries of that kind
     if (hits.length === 0 && cleanQuery) {
-      return this.search("", kind, clampedLimit);
+      return this.search("", kind, clampedLimit, opts);
     }
     return hits.slice(0, clampedLimit);
+  }
+
+  private async searchAmbientCgTextures(query: string, limit: number): Promise<AssetSearchHit[]> {
+    const cacheKey = `${query.trim().toLowerCase()}:${limit}`;
+    const mem = this.ambientCgQueryCache.get(cacheKey);
+    if (mem && Date.now() - mem.fetchedAt < 60 * 60 * 1000) {
+      return mem.hits;
+    }
+
+    const url =
+      `https://ambientcg.com/api/v2/full_json?q=${encodeURIComponent(query)}` +
+      `&type=Material&include=tagData,previewData&limit=${encodeURIComponent(String(Math.min(12, limit)))}`;
+    assertAllowedUpstreamUrl(url);
+    const resp = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!resp.ok) {
+      throw new Error(`AmbientCG search failed (${resp.status})`);
+    }
+    const data = (await resp.json()) as {
+      foundAssets?: Array<{
+        assetId?: string;
+        displayName?: string;
+        displayCategory?: string;
+        tags?: string[];
+        previewImage?: Record<string, string>;
+        downloadCount?: number;
+      }>;
+    };
+    const out: AssetSearchHit[] = [];
+    for (const [idx, item] of (data.foundAssets ?? []).entries()) {
+      const id = item.assetId?.trim();
+      if (!id) continue;
+      const preview = item.previewImage?.["256-JPG-242424"] || item.previewImage?.["512-JPG-242424"] || Object.values(item.previewImage ?? {})[0];
+      out.push({
+        id,
+        provider: "ambientcg",
+        kind: "texture",
+        name: item.displayName || id,
+        description: item.displayCategory ? `${item.displayCategory} PBR material` : "AmbientCG CC0 PBR material",
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        categories: item.displayCategory ? [item.displayCategory] : ["ambientcg"],
+        license: "CC0 1.0",
+        attribution: "ambientCG (CC0 1.0)",
+        thumbnailUrl: preview,
+        downloadCount: item.downloadCount,
+        score: Math.max(10, 65 - idx * 4),
+      });
+      if (out.length >= limit) break;
+    }
+    this.ambientCgQueryCache.set(cacheKey, { fetchedAt: Date.now(), hits: out });
+    return out;
+  }
+
+  private async resolveAmbientCgTexture(
+    assetId: string,
+    resolution: AssetResolution
+  ): Promise<ResolvedAssetBundle> {
+    const safeId = sanitizeSegment(assetId);
+    const manifestCachePath = resolveSafeCachePath(
+      this.cacheRoot,
+      `ambientcg/texture/${safeId}/${resolution}/_bundle.json`
+    );
+    if (fs.existsSync(manifestCachePath)) {
+      const cached = JSON.parse(fs.readFileSync(manifestCachePath, "utf-8")) as ResolvedAssetBundle;
+      const ok = cached.files.length > 0 && cached.files.every((rel) => fs.existsSync(resolveSafeCachePath(this.cacheRoot, rel)));
+      if (ok) return { ...cached, cached: true };
+    }
+
+    const infoUrl = `https://ambientcg.com/api/v2/full_json?id=${encodeURIComponent(assetId)}&include=downloadData`;
+    assertAllowedUpstreamUrl(infoUrl);
+    const infoResp = await fetch(infoUrl, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!infoResp.ok) throw new Error(`AmbientCG asset lookup failed (${infoResp.status}) for "${assetId}"`);
+    const infoJson = (await infoResp.json()) as {
+      foundAssets?: Array<{
+        assetId?: string;
+        displayName?: string;
+        downloadFolders?: {
+          default?: {
+            downloadFiletypeCategories?: {
+              zip?: {
+                downloads?: Array<{ attribute?: string; fullDownloadPath?: string; downloadLink?: string; size?: number }>;
+              };
+            };
+          };
+        };
+      }>;
+    };
+    const asset = infoJson.foundAssets?.[0];
+    const downloads = asset?.downloadFolders?.default?.downloadFiletypeCategories?.zip?.downloads ?? [];
+    const prefAttrs = resolution === "2k" ? ["2K-JPG", "1K-JPG"] : ["1K-JPG", "2K-JPG"];
+    let chosen: { fullDownloadPath?: string; downloadLink?: string; size?: number } | undefined;
+    for (const attr of prefAttrs) {
+      chosen = downloads.find((d) => String(d.attribute ?? "").toUpperCase() === attr && (!d.size || d.size <= MAX_ASSET_FILE_BYTES));
+      if (chosen) break;
+    }
+    const zipUrl = chosen?.fullDownloadPath || chosen?.downloadLink;
+    if (!zipUrl) throw new Error(`AmbientCG asset "${assetId}" has no downloadable ${resolution} JPG zip.`);
+
+    assertAllowedUpstreamUrl(zipUrl);
+    const zResp = await fetch(zipUrl, {
+      headers: { "User-Agent": USER_AGENT },
+      redirect: "follow",
+      signal: AbortSignal.timeout(35_000),
+    });
+    if (!zResp.ok) throw new Error(`AmbientCG ZIP download failed (${zResp.status}) for "${assetId}"`);
+    if (zResp.url) assertAllowedUpstreamUrl(zResp.url);
+    const zipBuf = Buffer.from(await zResp.arrayBuffer());
+    if (zipBuf.byteLength > MAX_ASSET_FILE_BYTES) {
+      throw new Error(`AmbientCG ZIP exceeds ${MAX_ASSET_FILE_BYTES} byte safety cap.`);
+    }
+
+    const entries = extractZipEntries(zipBuf);
+    const baseRelDir = `ambientcg/texture/${safeId}/${resolution}`;
+    const urls: ResolvedAssetBundle["urls"] = {};
+    const files: string[] = [];
+    let totalBytes = 0;
+
+    const mapMatch: Array<{ outKey: keyof ResolvedAssetBundle["urls"]; rx: RegExp }> = [
+      { outKey: "diffuse", rx: /_Color\.(jpg|jpeg|png)$/i },
+      { outKey: "normal", rx: /_NormalGL\.(jpg|jpeg|png)$/i },
+      { outKey: "roughness", rx: /_Roughness\.(jpg|jpeg|png)$/i },
+      { outKey: "ao", rx: /_AmbientOcclusion\.(jpg|jpeg|png)$/i },
+      { outKey: "displacement", rx: /_Displacement\.(jpg|jpeg|png)$/i },
+      { outKey: "metalness", rx: /_Metalness\.(jpg|jpeg|png)$/i },
+    ];
+
+    for (const ent of entries) {
+      const base = path.basename(ent.name);
+      for (const m of mapMatch) {
+        if (urls[m.outKey]) continue;
+        if (!m.rx.test(base)) continue;
+        const ext = path.extname(base).toLowerCase() || ".jpg";
+        const relPath = `${baseRelDir}/${m.outKey}${ext}`;
+        const dest = resolveSafeCachePath(this.cacheRoot, relPath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, ent.data);
+        files.push(relPath);
+        totalBytes += ent.data.byteLength;
+        urls[m.outKey] = this.toPublicFileUrl(relPath);
+      }
+    }
+
+    if (!urls.diffuse && !urls.normal) {
+      throw new Error(`AmbientCG archive "${assetId}" contained no Color or NormalGL maps.`);
+    }
+
+    const bundle: ResolvedAssetBundle = {
+      id: assetId,
+      provider: "ambientcg",
+      kind: "texture",
+      name: asset?.displayName || assetId,
+      resolution,
+      license: "CC0 1.0",
+      attribution: "ambientCG (CC0 1.0)",
+      cached: false,
+      resolvedAt: new Date().toISOString(),
+      urls,
+      files,
+      totalBytes,
+    };
+    fs.mkdirSync(path.dirname(manifestCachePath), { recursive: true });
+    fs.writeFileSync(manifestCachePath, JSON.stringify(bundle, null, 2), "utf-8");
+    return bundle;
   }
 
   private async searchWikimediaImages(query: string, limit: number): Promise<AssetSearchHit[]> {
@@ -549,6 +820,8 @@ export class AssetBridge {
     id?: string;
     kind: AssetKind;
     resolution?: AssetResolution;
+    provider?: AssetProviderId | "auto";
+    maxPolycount?: number;
   }): Promise<ResolvedAssetBundle> {
     const kind: AssetKind = opts.kind ?? "texture";
     const resolution: AssetResolution = opts.resolution === "2k" ? "2k" : "1k";
@@ -557,17 +830,32 @@ export class AssetBridge {
       return this.resolveWikimediaImage(opts.id, opts.query);
     }
 
+    if (kind === "texture" && opts.provider === "ambientcg") {
+      let acgId = (opts.id ?? "").trim();
+      if (!acgId) {
+        const q = (opts.query ?? "").trim();
+        if (!q) throw new Error("Provide either 'id' or 'query' to resolve an AmbientCG texture.");
+        const hits = await this.searchAmbientCgTextures(q, 3);
+        if (hits.length === 0) throw new Error(`No AmbientCG textures matched "${q}".`);
+        acgId = hits[0].id;
+      }
+      return this.resolveAmbientCgTexture(acgId, resolution);
+    }
+
     // 1. Resolve exact Poly Haven asset ID (either explicit or top ranked search hit)
     let assetId = (opts.id ?? "").trim();
     let meta: AssetSearchHit | undefined;
     if (!assetId) {
       const q = (opts.query ?? "").trim();
       if (!q) throw new Error("Provide either 'id' or 'query' to resolve an asset.");
-      const hits = await this.search(q, kind, 3);
+      const hits = await this.search(q, kind, 3, { maxPolycount: opts.maxPolycount, provider: opts.provider });
       if (hits.length === 0) {
         throw new Error(`No ${kind} assets matched "${q}".`);
       }
       meta = hits[0];
+      if (meta.provider === "ambientcg" && kind === "texture") {
+        return this.resolveAmbientCgTexture(meta.id, resolution);
+      }
       assetId = meta.id;
     } else {
       const typeKey = kind === "texture" ? "textures" : kind === "hdri" ? "hdris" : "models";
@@ -575,9 +863,12 @@ export class AssetBridge {
       const entry = catalog[assetId];
       if (!entry) {
         // Treat unknown id gracefully as a search query so Savant never crashes on a guessed slug!
-        const hits = await this.search(assetId.replace(/[_-]+/g, " "), kind, 3);
+        const hits = await this.search(assetId.replace(/[_-]+/g, " "), kind, 3, { maxPolycount: opts.maxPolycount });
         if (hits.length === 0) throw new Error(`Poly Haven ${kind} asset "${assetId}" not found.`);
         meta = hits[0];
+        if (meta.provider === "ambientcg" && kind === "texture") {
+          return this.resolveAmbientCgTexture(meta.id, resolution);
+        }
         assetId = meta.id;
       } else {
         const authorNames = Object.keys(entry.authors ?? {}).join(", ");
@@ -790,12 +1081,46 @@ export class AssetBridge {
   }
 
   /**
+   * Batch resolve a named dictionary of PBR textures, GLTF models, HDRIs, and images in parallel
+   * so any wrapped WebGPU / Three.js app can hydrate an entire AAA palette in a single request.
+   */
+  async resolvePack(requests: AssetPackRequestItem[]): Promise<AssetPackResponse> {
+    const clean = requests.filter((r) => r && typeof r.key === "string" && r.key.trim().length > 0).slice(0, 32);
+    const items: Record<string, ResolvedAssetBundle> = {};
+    const errors: Record<string, string> = {};
+
+    await Promise.all(
+      clean.map(async (req) => {
+        const key = req.key.trim();
+        try {
+          items[key] = await this.resolve({
+            id: req.id,
+            query: req.query,
+            kind: req.kind,
+            provider: req.provider,
+            resolution: req.resolution ?? "1k",
+            maxPolycount: req.maxPolycount ?? (req.kind === "model" ? 150_000 : undefined),
+          });
+        } catch (err) {
+          errors[key] = err instanceof Error ? err.message : String(err);
+        }
+      })
+    );
+
+    return {
+      resolvedAt: new Date().toISOString(),
+      items,
+      errors,
+    };
+  }
+
+  /**
    * Batch pre-fetch and disk-cache verified CC0/open assets before Stage 1 starts coding (Roadmap Item 3).
    * Resolves top-ranked matches in parallel with graceful partial success so Savant receives exact,
    * ready-to-load asset IDs and zero-CORS `/api/tornus/assets/files/...` URLs without guessing.
    */
   async preFetch(
-    requests: Array<{ query: string; kind: AssetKind; purpose?: string; resolution?: AssetResolution }>
+    requests: Array<{ query: string; kind: AssetKind; purpose?: string; resolution?: AssetResolution; maxPolycount?: number }>
   ): Promise<Array<ResolvedAssetBundle & { purpose: string; thumbnailUrl?: string; query: string }>> {
     const cleanReqs = requests
       .map((r) => ({
@@ -803,6 +1128,7 @@ export class AssetBridge {
         kind: r.kind,
         purpose: (r.purpose ?? r.query ?? "").trim(),
         resolution: r.resolution ?? ("1k" as AssetResolution),
+        maxPolycount: r.maxPolycount ?? (r.kind === "model" ? 150_000 : undefined),
       }))
       .filter((r) => r.query.length >= 2)
       .slice(0, 4);
@@ -814,7 +1140,7 @@ export class AssetBridge {
       cleanReqs.map((req) =>
         Promise.race([
           (async () => {
-            const hits = await this.search(req.query, req.kind, 3);
+            const hits = await this.search(req.query, req.kind, 3, { maxPolycount: req.maxPolycount });
             if (hits.length === 0) return null;
             // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
             const top = hits[0];
@@ -823,7 +1149,9 @@ export class AssetBridge {
               id: top.id,
               query: req.query,
               kind: req.kind,
+              provider: top.provider,
               resolution: req.resolution,
+              maxPolycount: req.maxPolycount,
             });
             // Prefer same-origin cached local image/diffuse thumbnail for instant zero-CORS HUD previews
             const localPreview = bundle.urls.image || bundle.urls.diffuse || top.thumbnailUrl;

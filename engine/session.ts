@@ -8,7 +8,7 @@ import type { TornusConfig } from "./config";
 import type { HudThemeStore, TornusHudTheme } from "./hudTheme";
 import { IntentExpander, shouldExpandIntent, type SpecStage } from "./intentExpander";
 import type { KnowledgePipeline } from "./knowledgePipeline";
-import type { MalleabilityTier } from "./manifest";
+import { resolveAppCapabilities, type MalleabilityTier, type TornusCapabilities } from "./manifest";
 import type { PackedContext } from "./packer";
 import {
   applyMutationPlan,
@@ -252,7 +252,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
     "   (Also supports <<<DELETE path/to/file.ts>>>.)",
     "2. For new files or small files under ~180 lines, prefer ONE clean <<<CREATE path/to/file.ts>>> block. For targeted edits (< 35% modified) to larger files over ~180 lines, use surgical <<<REPLACE path/to/file.ts>>>...<<<WITH>>>...<<<END>>> blocks with exact verbatim anchors to avoid re-streaming unchanged code.",
     "3. LIVE RUNTIME INTROSPECTION: every request includes a `LIVE RUNTIME STATE` snapshot from the live running browser (`viewport`, `url`, `performance` (`fps`, `domNodes`, `canvasCount`, `jsHeapMB`, `budgetStatus`), `dom.canvases` (live viewport `<canvas>` elements with their computed `zIndex`, size, and `pointerEvents`), `dom.headings`, `dom.controls`, `dom.fixedOverlays`, `dom.layoutWarnings`, `runtimeErrors`, and optional `appState`). Always inspect it so your edits match what is actually rendered, resolve any `runtimeErrors` or `layoutWarnings` (overlap/overflow), respect the active `PERFORMANCE GUARDRAILS` mode (`auto`: keep rendering/DOM responsive; `relaxed`: prioritize requested visual density/scale over FPS caps), and keep new UI clear of Tornus's bottom-center dock (`bottom < 140px`)—note that in wrapped apps Tornus docks at the bottom, NOT the top-right. NEVER display raw internal LLM prompts, system instructions, or scratchpad strings inside user-facing UI placeholders, tooltips, or chat bubbles — show concise human status text (e.g. 'Thinking...') until the real reply arrives.",
-    "4. LAYER-1 ASSET BRIDGE: when the user asks for real photography, icons, textures, or 3D assets, NEVER invent external hotlink URLs — call Tornus's same-origin local cache bridge (`POST /api/tornus/assets/resolve` with `{ query, kind: 'image' | 'texture' | 'hdri' | 'model' }` or `GET /api/tornus/assets/search?q=...&kind=...`) which returns CORS-free locally cached `/api/tornus/assets/files/...` URLs.",
+    "4. LAYER-1 ASSET BRIDGE & GEO PIPELINE: when the user asks for real photography, PBR textures, 3D models, or real-world terrain/footprints, NEVER invent external hotlink URLs — call Tornus's same-origin local cache bridge (`POST /api/tornus/assets/resolve` with `{ query, kind: 'image' | 'texture' | 'hdri' | 'model', provider?: 'polyhaven' | 'ambientcg' | 'auto' }`, batch `POST /api/tornus/assets/pack` with `{ items: [{ key, query|id, kind, resolution }] }`, or `GET /api/tornus/assets/search?q=...&kind=...&maxPolycount=150000`) which returns CORS-free locally cached `/api/tornus/assets/files/...` URLs (Poly Haven + AmbientCG CC0 + Wikimedia). For real-world terrain/OSM data, use `GET /api/tornus/geo/terrain?lat=...&lon=...&sizeM=...&gridSize=...` and `GET /api/tornus/geo/place?q=...`.",
     "5. Keep internal reasoning brief and direct. Before emitting ANY edit that wires a new button, click handler, slider, or state change, trace the full end-to-end chain (input -> state -> update/render/UI consumer) and remove any earlier placeholder guard, disabled check, or early-return blocking it from taking visible effect. Every modified file is verified before commit via the project's configured verifier (esbuild + TypeScript when tsconfig.json exists, or tornus.json verify.command such as python3 -m py_compile).",
     "6. REAL-TIME SIMULATION & VISUAL OVERLAY ARCHITECTURE: When adding live physics, continuous animation, particles, fluids, or GPU/WebGL effects inside an existing web app, NEVER hack 60fps simulation into the host app's static vector/document elements or rewrite 6–8 core internal action/type files! Keep your host-app edit tiny (1 clean mount point in the top-level UI/App component) and build a self-contained feature folder with a dedicated transparent 60fps `<canvas>` overlay (aligned to the host viewport pan/zoom, with `z-index` strictly ABOVE the host app's opaque `<canvas>` layers reported in `dom.canvases`—never `zIndex: 0` behind a host canvas!—and below UI controls; whenever sizing any `<canvas>` backing buffer by `devicePixelRatio` such as `canvas.width = w * dpr`, ALWAYS set explicit CSS `width: \"100%\", height: \"100%\"` or explicit `${w}px`/`${h}px`, because `<canvas>` is a CSS replaced element where `position: absolute; inset: 0` alone renders at `dpr×` CSS size on HiDPI/Retina screens and shifts visuals diagonally away from pointer coordinates!) plus a floating control panel with explicit buttons/sliders reading the host app's live selection/elements via its API or state store. Whenever an overlay wrapper uses `pointer-events: none` so empty clicks pass through, ALWAYS set explicit `pointer-events: auto` on every clickable/draggable child surface or handle—or attach capture-phase pointer listeners on the host interactive canvas/window—so `pointer-events: none` is never silently inherited by interactive elements! PERSISTENT KEYED LIFECYCLE: when the user converts a host shape/item into a live interactive simulation or object, store instances in a persistent `Map<elementId, Instance>` keyed by host ID so converted items stay live, interactive, and stateful even after deselecting them or drawing other shapes (never tie simulation existence to `selectedElementIds` or reset on deselect!), and cleanly hide/suppress the static original shape's paint while active (restoring it on Remove/Undo). Always compute broad-phase bounds, collision tests, and pointer hit-testing from the live simulated/dynamic geometry (never solely from the static host element's original bounding box, which silently excludes anything that moves, stretches, falls, or detaches outside it). CONTINUOUS SOLID-SURFACE COLLISIONS: whenever moving bodies, particles, projectiles, or soft meshes collide with thin strokes, lines, walls, or shapes, NEVER rely solely on a tiny end-of-tick point-distance test (fast gravity or drags tunnel clean through thin lines in one tick!) and NEVER push a crossed point along `(curr - closest)` (which shoves anything past a line's centerline straight out the underside). Always pair proximity checks with swept `(prev -> curr)` segment-crossing detection, push crossed points back onto their approach side (`prev`), treat closed shapes (rectangles, ellipses, polygons, diamonds) as solid filled bodies when asked to make shapes solid even if their visual fill is transparent, and resolve collisions inside or coupled with constraint solver iterations so stretched bodies cannot pull through obstacles. HOST TOOL RESPECT & NARROW-PHASE HIT-TESTING: whenever an overlay intercepts pointer events on a wrapped editor/creative app's canvas, ALWAYS check the host app's active tool/mode first and ONLY intercept grabs when the host is in its neutral selection/pointer tool—NEVER hijack clicks while a drawing, shape, line, arrow, pen, text, or eraser tool is active! Always pair broad-phase AABB checks with an actual narrow-phase distance/surface check (e.g., `distance <= grabRadius` to a live point/edge or inside an intact face) so clicking empty space between separated or fallen fragments passes cleanly through to the host app. TOPOLOGY-SYNCED PHYSICS & RENDERING: whenever a dynamic mesh, graph, or simulation tears, splits, or deletes links/edges, EVERY auxiliary constraint (such as bend or shear springs) MUST also tear or sever cleanly across rips so severed fragments never stay invisibly tethered in midair, EVERY detached fragment MUST continue simulating and rendering visibly (including thin or jagged strips—never hide detached particles while dropping fragments with zero intact 4-edge quads!), and EVERY render pass (filled faces, heatmaps, and strokes) MUST gate on the live remaining connectivity—never loop blindly over the initial static grid across broken edges. HUMAN-CALIBRATED DEFAULTS & EXPERIENTIAL CRAFT: make simulations immediately look and behave like the real physical thing (e.g., discrete anchor pins with natural scalloped drape/folds/gentle sway rather than a flat rigid box grid), support direct pointer grabbing anywhere on the rendered object surface with generous capture/soft multi-point grip (never restrict grabbing to 2–3 isolated handle dots or single-vertex needle-threading), calibrate default slider midpoints, breaking/tearing thresholds, and toggleable visualizer/heatmap scales so every requested action (stretching, visible color feedback, tearing/breaking) works effortlessly on a casual mouse drag at default settings, and ensure slider directions match plain human intuition (e.g., higher thickness/stiffness = stiffer/more resistant, higher weight = heavier gravity, higher strength = harder to break).",
     "7. HMR-SAFE LOOPS, EFFECTS & LIVE INSTANCES: In wrapped React/SPA apps, whenever a `useEffect` or lifecycle hook starts a `requestAnimationFrame` loop, timer, or DOM listener calling module-level simulation/render helpers, dispatch through a render-updated ref (e.g. `tickRef.current = tickFn; ... tickRef.current(...)`) or include a module-scoped revision token in effect dependencies so Fast Refresh hot-swaps live loops onto newly patched code immediately instead of leaving an old closure running. Crucially, NEVER let live runtime objects stored inside a `useRef` or module map keep stale ES6 class prototypes across HMR (when a follow-up edit adds parameters or logic to `Class.prototype.step`, previously created instances silently keep calling the pre-HMR method!): either store live entities as plain state records driven by exported pure functions (`stepEntity(state, dt, world)` — whose module binding hot-swaps automatically) OR sync live instance prototypes in the frame loop (`if (Object.getPrototypeOf(inst) !== Class.prototype) Object.setPrototypeOf(inst, Class.prototype)`) so existing on-screen objects immediately gain new follow-up behavior without reloading or recreating them.",
@@ -419,6 +419,7 @@ export class TornusSession {
   private readonly hudTheme?: HudThemeStore | null;
   private readonly assetBridge?: AssetBridge | null;
   private readonly preBuildGrounder: PreBuildGrounder;
+  private readonly capabilities: TornusCapabilities;
   private lastPlannedGrounding: { instruction: string; bundle: PreBuildGroundingBundle; at: number } | null = null;
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
@@ -471,6 +472,7 @@ export class TornusSession {
     this.hudTheme = deps.hudTheme ?? null;
     this.assetBridge = deps.assetBridge ?? null;
     this.preBuildGrounder = deps.preBuildGrounder ?? new PreBuildGrounder(cfg, deps.knowledge, deps.assetBridge);
+    this.capabilities = resolveAppCapabilities(packed.rootDir, packed.mode, packed.manifest);
     this.activeTier = packed.manifest?.defaultTier ?? "systems";
     this.messages = [
       { role: "system", content: buildSystemPrompt(packed) },
@@ -745,9 +747,10 @@ export class TornusSession {
       this.warmSamplesMs.length > 0
         ? Math.round(this.warmSamplesMs.reduce((a, b) => a + b, 0) / this.warmSamplesMs.length)
         : 0;
-    const specStatus = this.specialist ? this.specialist.getStatus() : null;
+    const primaryBrain = this.specialist ?? this.cacheFabric?.getPrimaryBrain() ?? null;
+    const specStatus = primaryBrain ? primaryBrain.getStatus() : null;
     const brainATok = this.lastMeasuredPromptTokens || this.packed.estTokens;
-    const fabricStatus = this.cacheFabric ? this.cacheFabric.getStatus(brainATok) : null;
+    const fabricStatus = this.cacheFabric && this.cacheFabric.hasBanks() ? this.cacheFabric.getStatus(brainATok) : null;
     const combinedContextTokens = fabricStatus ? fabricStatus.combinedContextPoolTokens : brainATok;
     const hotContextTokens = fabricStatus ? fabricStatus.hotContextPoolTokens : brainATok;
     const totalWithSpecUsd = this.totalUsd + (this.cacheFabric ? this.cacheFabric.getTotalUsd() : 0);
@@ -1050,6 +1053,7 @@ export class TornusSession {
           instruction: this.augmentInstructionWithCoCreation(cleanInstruction),
           mode: this.packed.mode,
           manifestName: this.packed.manifest?.name ?? null,
+          capabilities: this.capabilities,
           scope: snapRoute?.scope,
           scopeConfidence: snapRoute?.scopeConfidence,
           liveInventory: this.formatLiveInventorySummary(liveState),
@@ -1420,7 +1424,7 @@ export class TornusSession {
               ? "ensure newly added state/entities initialize lazily inside the live step/render functions so hot-reload takes effect immediately without resetting host state"
               : "wire new files cleanly into the wrapped app's live UI/state";
         const coCreationBlock = this.buildCoCreationHandoffBlock();
-        const groundingBlock = formatGroundingForExecutor(activeGrounding, this.packed.mode);
+        const groundingBlock = formatGroundingForExecutor(activeGrounding, this.packed.mode, this.capabilities);
         const userPrompt = `LIVE MUTATION REQUEST #${stageTurnId}${isMultiStage ? ` (STAGE ${item.stageIndex}/${item.totalStages})` : ""}:\n${leadDirective}${stageSpecBlock}\n\n${tierRule}${guardrailsRule}${latencyGovernorHint}${tierGuardHint}${qIdx === 0 ? specialistBriefBlock : ""}${qIdx === 0 ? groundingBlock : ""}${qIdx === 0 ? coCreationBlock : ""}${stateBlock}\n\nEmit ONLY SUMMARY:, SPOKEN:, and <<<CREATE/REPLACE/DELETE ...>>> blocks (ending with <<<END>>>) — or <<<NOOP>>> if the user canceled or requested zero file changes. Use surgical <<<REPLACE>>> for targeted edits to existing files >180 lines (full <<<CREATE>>> only for new or small files), ${modeLoopHint}, and never rehearse full code inside internal thinking.`;
 
         try {
@@ -2087,6 +2091,7 @@ export class TornusSession {
       instruction: augmented,
       mode: this.packed.mode,
       manifestName: this.packed.manifest?.name ?? null,
+      capabilities: this.capabilities,
       scope: snapRoute?.scope,
       scopeConfidence: snapRoute?.scopeConfidence,
       liveInventory,
@@ -2266,7 +2271,7 @@ export class TornusSession {
       }
 
       const providersBlock = this.assetBridge
-        ? `\nAVAILABLE LAYER-1 ASSET BRIDGE SOURCES: Poly Haven CC0 (875 PBR textures, 1,002 HDRIs, 522 GLTF 3D models via /api/tornus/assets/search & resolve) and Wikimedia Commons open images.`
+        ? `\nAVAILABLE LAYER-1 ASSET BRIDGE SOURCES: Poly Haven CC0 (877 PBR textures, 1,002 HDRIs, 522 GLTF 3D models), AmbientCG CC0 (2,500+ photographed PBR texture sets), and Wikimedia Commons open images via /api/tornus/assets/search, /resolve, and batch /pack (capabilities: ${JSON.stringify(this.capabilities)}).`
         : "";
       const assetBlock =
         assetHits.length > 0

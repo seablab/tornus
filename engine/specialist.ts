@@ -41,6 +41,7 @@ const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".vite", "__
 const TEXT_EXTS = new Set([
   ".md", ".txt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".d.ts",
   ".py", ".rs", ".go", ".json", ".toml", ".yaml", ".yml", ".html", ".css", ".sql", ".csv",
+  ".geojson", ".gpx", ".kml", ".prj", ".wkt", ".xml",
 ]);
 
 function walkCorpusFiles(
@@ -188,8 +189,16 @@ export class SpecialistBrain {
       if (tok.length >= 3) this.indexedTokens.add(tok);
     }
     // Lightweight symbol index (<30ms at pack time): extract declared API/type/class identifiers + CamelCase parts
-    // across the full file (up to 12,000 symbols/file so large alphabetical specs like lib.dom.d.ts index A–Z including WebGL*).
+    // plus Markdown headings & GeoJSON/GPX/KML named GIS features for zero-cost Stage-1 IDF routing.
     const declRe = /(?:^|\n)\s*(?:export\s+)?(?:declare\s+)?(?:interface|class|type|function|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]{2,48})/g;
+    const mdHeadingRe = /(?:^|\n)#{1,4}\s+([^\n]{3,96})/g;
+    const gisNameRe = /"(?:name|id|category|bngRef|title|historic)"\s*:\s*"([^"\n]{2,72})"/g;
+    const xmlNameRe = /<name>([^<\n]{2,72})<\/name>/g;
+    const addTokens = (phrase: string) => {
+      for (const tok of phrase.toLowerCase().split(/[^a-z0-9]+/)) {
+        if (tok.length >= 3) this.indexedSymbolTokens.add(tok);
+      }
+    };
     for (const f of files) {
       declRe.lastIndex = 0;
       let count = 0;
@@ -202,6 +211,29 @@ export class SpecialistBrain {
         const parts = ident.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
         for (const part of parts) {
           if (part.length >= 3) this.indexedSymbolTokens.add(part);
+        }
+      }
+      const lowerRel = f.relPath.toLowerCase();
+      if (lowerRel.endsWith(".md") || lowerRel.endsWith(".txt")) {
+        mdHeadingRe.lastIndex = 0;
+        let hCount = 0;
+        while ((m = mdHeadingRe.exec(f.content)) !== null && hCount < 600) {
+          hCount++;
+          addTokens(m[1]);
+        }
+      } else if (lowerRel.endsWith(".geojson") || lowerRel.endsWith(".json")) {
+        gisNameRe.lastIndex = 0;
+        let gCount = 0;
+        while ((m = gisNameRe.exec(f.content)) !== null && gCount < 2_000) {
+          gCount++;
+          addTokens(m[1]);
+        }
+      } else if (lowerRel.endsWith(".gpx") || lowerRel.endsWith(".kml") || lowerRel.endsWith(".xml")) {
+        xmlNameRe.lastIndex = 0;
+        let xCount = 0;
+        while ((m = xmlNameRe.exec(f.content)) !== null && xCount < 1_000) {
+          xCount++;
+          addTokens(m[1]);
         }
       }
     }

@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
 import { createHostAdapter } from "./adapter";
-import { AssetBridge, type AssetKind, type AssetResolution } from "./assetBridge";
+import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProviderId, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
@@ -11,7 +11,7 @@ import { buildHudScript } from "./hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore } from "./hudTheme";
 import { IntentClarifier } from "./intentClarifier";
 import { KnowledgePipeline } from "./knowledgePipeline";
-import type { MalleabilityTier } from "./manifest";
+import { resolveAppCapabilities, type MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
 import { TornusSession, type GuardrailsMode } from "./session";
@@ -97,11 +97,21 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         }
       : DEFAULT_HUD_THEME
   );
+  const builtinPlaybooksRoot = path.resolve(options.repoRoot, "playbooks");
+  const resolveBankPath = (rawPath: string): string => {
+    if (rawPath.startsWith("tornus://playbooks/")) {
+      const slug = rawPath.slice("tornus://playbooks/".length).replace(/^\/+/, "");
+      const safe = slug.endsWith(".md") ? slug : `${slug}.md`;
+      return path.resolve(builtinPlaybooksRoot, safe);
+    }
+    return path.isAbsolute(rawPath) ? rawPath : path.resolve(packed.rootDir, rawPath);
+  };
+
   const manifestSpxfSpecs: FabricBankSpec[] = [];
   if (packed.manifest?.spxf?.banks?.length) {
     packed.manifest.spxf.banks.forEach((b, idx) => {
       const resolvedPaths = b.paths
-        .map((p) => (path.isAbsolute(p) ? p : path.resolve(packed.rootDir, p)))
+        .map((p) => resolveBankPath(p))
         .filter((p) => fs.existsSync(p));
       if (resolvedPaths.length === 0) return;
       manifestSpxfSpecs.push({
@@ -112,6 +122,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
       });
     });
   }
+  const appCapabilities = resolveAppCapabilities(packed.rootDir, packed.mode, packed.manifest);
   const explicitCliSpecs: FabricBankSpec[] =
     options.specialistBanks && options.specialistBanks.length > 0
       ? options.specialistBanks
@@ -120,9 +131,28 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         : [];
   const bankSpecs: FabricBankSpec[] =
     explicitCliSpecs.length > 0 ? [...manifestSpxfSpecs, ...explicitCliSpecs] : manifestSpxfSpecs;
+  // Always instantiate KvCacheFabric so runtime-dropped GIS / historical datasets can hot-mount as frozen SPxF banks!
   // Manifest SPxF banks boot in standby (active=false) until the user clicks SPxF; explicit CLI --specialist activates immediately.
-  const cacheFabric =
-    bankSpecs.length > 0 ? new KvCacheFabric(cfg, bankSpecs, { active: explicitCliSpecs.length > 0 }) : null;
+  const cacheFabric = new KvCacheFabric(cfg, bankSpecs, { active: explicitCliSpecs.length > 0 });
+  const datasetsRoot = path.join(packed.rootDir, ".tornus-datasets");
+  const datasetMimeFor = (fileName: string): string => {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".geojson")) return "application/geo+json; charset=utf-8";
+    if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+    if (lower.endsWith(".gpx")) return "application/gpx+xml; charset=utf-8";
+    if (lower.endsWith(".kml")) return "application/vnd.google-earth.kml+xml; charset=utf-8";
+    if (lower.endsWith(".xml")) return "application/xml; charset=utf-8";
+    if (lower.endsWith(".csv")) return "text/csv; charset=utf-8";
+    if (lower.endsWith(".md")) return "text/markdown; charset=utf-8";
+    return "text/plain; charset=utf-8";
+  };
+  const safeSegment = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..") || trimmed.includes("\0")) {
+      return null;
+    }
+    return trimmed;
+  };
   const assets = new AssetBridge(packed.rootDir);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
@@ -139,7 +169,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   }
   const dialogueClient = new SavantClient(cfg);
 
-  const fabricSt = cacheFabric ? cacheFabric.getStatus(packed.estTokens) : null;
+  const fabricSt = cacheFabric.hasBanks() ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt
     ? ` | SPxF=${fabricSt.totalBrains} prefix banks (${fabricSt.active ? "active" : "standby"}, up to ~${(fabricSt.combinedContextPoolTokens / 1_000_000).toFixed(2)}M Staged Context Set)`
     : "";
@@ -214,6 +244,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         if (pathname === "/api/tornus/status" && req.method === "GET") {
           sendJson(res, 200, {
             ...session.getStatus(),
+            capabilities: appCapabilities,
             mutationInFlight: Boolean(activeMutation?.running),
           });
           return;
@@ -400,6 +431,159 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           }
           return;
         }
+        if ((pathname === "/api/tornus/spxf/banks/add" || pathname === "/api/tornus/fabric/banks/add") && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const rawFiles = Array.isArray(body?.files) ? body.files : [];
+            if (rawFiles.length === 0) {
+              sendJson(res, 400, { error: "Provide at least one file in `files: [{ name, content }]`." });
+              return;
+            }
+            const label = String(body?.label ?? "").trim() || path.basename(String(rawFiles[0]?.name ?? "dataset"), path.extname(String(rawFiles[0]?.name ?? ""))) || "Dropped Dataset";
+            const rawId = String(body?.id ?? label)
+              .toLowerCase()
+              .replace(/[^a-z0-9_]+/g, "_")
+              .replace(/^_+|_+$/g, "")
+              .slice(0, 28) || `drop_${Date.now().toString(36)}`;
+
+            let bankId = rawId;
+            let suffix = 2;
+            while (cacheFabric.getBank(bankId)) {
+              bankId = `${rawId.slice(0, 24)}_${suffix++}`;
+            }
+
+            const bankDir = path.join(datasetsRoot, bankId);
+            fs.mkdirSync(bankDir, { recursive: true });
+            const datasetUrls: string[] = [];
+            const writtenFiles: Array<{ name: string; bytes: number; url: string }> = [];
+
+            for (const item of rawFiles) {
+              const safeName = safeSegment(path.basename(String(item?.name ?? "")));
+              if (!safeName) {
+                sendJson(res, 400, { error: `Invalid dataset filename: ${String(item?.name ?? "")}` });
+                return;
+              }
+              const content = typeof item?.content === "string" ? item.content : JSON.stringify(item?.content ?? "");
+              const bytes = Buffer.byteLength(content, "utf-8");
+              if (bytes > 8_000_000) {
+                sendJson(res, 400, { error: `Dataset file "${safeName}" exceeds 8 MB limit (${bytes} bytes).` });
+                return;
+              }
+              fs.writeFileSync(path.join(bankDir, safeName), content, "utf-8");
+              const url = `/api/tornus/datasets/${encodeURIComponent(bankId)}/${encodeURIComponent(safeName)}`;
+              datasetUrls.push(url);
+              writtenFiles.push({ name: safeName, bytes, url });
+            }
+
+            const maxTokens = typeof body?.maxTokens === "number" && body.maxTokens > 1000 ? body.maxTokens : 1_200_000;
+            const bankSummary = cacheFabric.addBank({
+              id: bankId,
+              label,
+              paths: [bankDir],
+              maxTokens,
+            });
+            cacheFabric.setActive(true);
+
+            let primedStatus: unknown = null;
+            if (Boolean(body?.autoPrime)) {
+              primedStatus = await cacheFabric.primeSingleBank(bankSummary.id);
+              session.setAutoKeepWarm(true);
+            }
+
+            sendJson(res, 200, {
+              ok: true,
+              bank: bankSummary,
+              primedStatus,
+              files: writtenFiles,
+              datasetUrls,
+              status: session.getStatus(),
+            });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (
+          (pathname.startsWith("/api/tornus/spxf/banks/") || pathname.startsWith("/api/tornus/fabric/banks/")) &&
+          req.method === "DELETE"
+        ) {
+          const id = decodeURIComponent(pathname.split("/").pop() ?? "").trim();
+          const removed = id ? cacheFabric.removeBank(id) : false;
+          sendJson(res, removed ? 200 : 404, {
+            ok: removed,
+            removed,
+            bankId: id,
+            status: session.getStatus(),
+          });
+          return;
+        }
+        if ((pathname === "/api/tornus/datasets" || pathname === "/api/tornus/datasets/") && req.method === "GET") {
+          const datasets: Array<{
+            bankId: string;
+            label: string;
+            files: Array<{ name: string; bytes: number; url: string }>;
+          }> = [];
+          if (fs.existsSync(datasetsRoot)) {
+            const dirs = fs.readdirSync(datasetsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
+            for (const dir of dirs) {
+              const dirPath = path.join(datasetsRoot, dir.name);
+              const files = fs
+                .readdirSync(dirPath, { withFileTypes: true })
+                .filter((f) => f.isFile())
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((f) => {
+                  const st = fs.statSync(path.join(dirPath, f.name));
+                  return {
+                    name: f.name,
+                    bytes: st.size,
+                    url: `/api/tornus/datasets/${encodeURIComponent(dir.name)}/${encodeURIComponent(f.name)}`,
+                  };
+                });
+              if (files.length > 0) {
+                const mounted = cacheFabric.getBank(dir.name)?.getStatus();
+                datasets.push({ bankId: dir.name, label: mounted?.label ?? dir.name, files });
+              }
+            }
+          }
+          sendJson(res, 200, { ok: true, datasets });
+          return;
+        }
+        if ((pathname.startsWith("/api/tornus/datasets/") || rawUrl.startsWith("/api/tornus/datasets/")) && (req.method === "GET" || req.method === "HEAD")) {
+          if (/(?:^|\/|\\|%2f|%5c)(?:\.\.|%2e%2e)(?:\/|\\|%2f|%5c|$)/i.test(rawUrl)) {
+            sendJson(res, 400, { error: "Path traversal rejected by Tornus dataset streamer." });
+            return;
+          }
+          const relParts = pathname.slice("/api/tornus/datasets/".length).split("/").filter(Boolean).map((p) => decodeURIComponent(p));
+          if (relParts.length !== 2) {
+            sendJson(res, 400, { error: "Expected /api/tornus/datasets/<bankId>/<filename>." });
+            return;
+          }
+          const safeBank = safeSegment(relParts[0]);
+          const safeFile = safeSegment(relParts[1]);
+          if (!safeBank || !safeFile) {
+            sendJson(res, 400, { error: "Invalid dataset path segment." });
+            return;
+          }
+          const fullPath = path.resolve(datasetsRoot, safeBank, safeFile);
+          const rootResolved = path.resolve(datasetsRoot);
+          if (!fullPath.startsWith(rootResolved + path.sep) || !fs.existsSync(fullPath)) {
+            sendJson(res, 404, { error: "Dataset file not found." });
+            return;
+          }
+          const stat = fs.statSync(fullPath);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", datasetMimeFor(safeFile));
+          res.setHeader("Content-Length", String(stat.size));
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("Access-Control-Allow-Origin", "*");
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          fs.createReadStream(fullPath).pipe(res);
+          return;
+        }
+
         if ((pathname === "/api/tornus/fabric/prime-stream" || pathname === "/api/tornus/spxf/prime-stream") && req.method === "POST") {
           if (!cacheFabric || !cacheFabric.hasBanks()) {
             sendJson(res, 404, { error: "No SPxF prefix banks attached. Configure spxf.banks in tornus.json or pass --specialist." });
@@ -702,8 +886,8 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
-        // Live OpenStreetMap Geo Pipeline (real building footprints, heights, roads, and landmarks in meters)
-        if (pathname === "/api/geo/place" && req.method === "GET") {
+        // Live OpenStreetMap & Global DEM Geo Pipeline (real building footprints, roads, landmarks & AWS Terrarium Float32 elevation grids)
+        if ((pathname === "/api/geo/place" || pathname === "/api/tornus/geo/place") && req.method === "GET") {
           try {
             const q = parsedUrl.searchParams.get("q") ?? "";
             const radius = Number(parsedUrl.searchParams.get("radius") ?? 180) || 180;
@@ -714,12 +898,88 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           }
           return;
         }
+        if (pathname === "/api/tornus/geo/terrain" && req.method === "GET") {
+          try {
+            const lat = Number(parsedUrl.searchParams.get("lat"));
+            const lon = Number(parsedUrl.searchParams.get("lon"));
+            const sizeM = Number(parsedUrl.searchParams.get("sizeM") ?? 2000) || 2000;
+            const gridSize = Number(parsedUrl.searchParams.get("gridSize") ?? 128) || 128;
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+              sendJson(res, 400, { error: "Provide numeric query parameters 'lat' and 'lon'." });
+              return;
+            }
+            const snapshot = await geo.fetchTerrainElevation({ lat, lon, sizeMeters: sizeM, gridSize });
+            sendJson(res, 200, snapshot);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/geo/imagery" && req.method === "GET") {
+          try {
+            const lat = Number(parsedUrl.searchParams.get("lat"));
+            const lon = Number(parsedUrl.searchParams.get("lon"));
+            const sizeM = Number(parsedUrl.searchParams.get("sizeM") ?? 2048) || 2048;
+            const zoomParam = parsedUrl.searchParams.get("zoom");
+            const zoom = zoomParam ? Number(zoomParam) : undefined;
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+              sendJson(res, 400, { error: "Provide numeric query parameters 'lat' and 'lon'." });
+              return;
+            }
+            const manifest = geo.buildImageryManifest({ lat, lon, sizeMeters: sizeM, zoom });
+            sendJson(res, 200, manifest);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/geo/tile" && req.method === "GET") {
+          try {
+            const provider = (parsedUrl.searchParams.get("provider") ?? "esri") as "esri";
+            const z = Number(parsedUrl.searchParams.get("z"));
+            const x = Number(parsedUrl.searchParams.get("x"));
+            const y = Number(parsedUrl.searchParams.get("y"));
+            const tile = await geo.fetchImageryTile(provider, z, x, y);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", tile.contentType);
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.end(tile.buffer);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/geo/vectors" && req.method === "GET") {
+          try {
+            const lat = Number(parsedUrl.searchParams.get("lat"));
+            const lon = Number(parsedUrl.searchParams.get("lon"));
+            const radiusM = Number(parsedUrl.searchParams.get("radiusM") ?? 650) || 650;
+            const maxBuildings = Number(parsedUrl.searchParams.get("maxBuildings") ?? 1800) || 1800;
+            const maxRoads = Number(parsedUrl.searchParams.get("maxRoads") ?? 400) || 400;
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+              sendJson(res, 400, { error: "Provide numeric query parameters 'lat' and 'lon'." });
+              return;
+            }
+            const snapshot = await geo.fetchVectors({ lat, lon, radiusMeters: radiusM, maxBuildings, maxRoads });
+            sendJson(res, 200, snapshot);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/geo/earth" && req.method === "GET") {
+          const zoom = Number(parsedUrl.searchParams.get("zoom") ?? 3) || 3;
+          sendJson(res, 200, geo.buildEarthGlobalManifest(zoom));
+          return;
+        }
 
-        // Generalizable Layer-1 Asset Bridge (CC0 PBR textures, HDRIs, GLTF models, & open Wikimedia images; cached locally, zero CORS)
+        // Generalizable Layer-1 Asset Bridge (CC0 PBR textures from Poly Haven + AmbientCG, HDRIs, GLTF models, & open Wikimedia images; cached locally, zero CORS)
         if (pathname === "/api/tornus/assets/providers" && req.method === "GET") {
           sendJson(res, 200, {
             providers: assets.getProviders(),
             cache: assets.getCacheStats(),
+            capabilities: appCapabilities,
           });
           return;
         }
@@ -730,7 +990,11 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const kind: AssetKind =
               rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
             const limit = Number(parsedUrl.searchParams.get("limit") ?? 6) || 6;
-            const hits = await assets.search(q, kind, limit);
+            const maxPoly = Number(parsedUrl.searchParams.get("maxPolycount") ?? 0) || undefined;
+            const rawProv = (parsedUrl.searchParams.get("provider") ?? "auto").toLowerCase();
+            const provider: AssetProviderId | "auto" =
+              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "wikimedia" ? rawProv : "auto";
+            const hits = await assets.search(q, kind, limit, { maxPolycount: maxPoly, provider });
             sendJson(res, 200, { query: q, kind, hits });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -744,13 +1008,34 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const kind: AssetKind =
               rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
             const resolution: AssetResolution = body?.resolution === "2k" ? "2k" : "1k";
+            const rawProv = String(body?.provider ?? "auto").toLowerCase();
+            const provider: AssetProviderId | "auto" =
+              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "wikimedia" ? rawProv : "auto";
+            const maxPolycount = typeof body?.maxPolycount === "number" && body.maxPolycount > 0 ? body.maxPolycount : undefined;
             const bundle = await assets.resolve({
               query: typeof body?.query === "string" ? body.query : undefined,
               id: typeof body?.id === "string" ? body.id : undefined,
               kind,
               resolution,
+              provider,
+              maxPolycount,
             });
             sendJson(res, 200, bundle);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/assets/pack" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const rawItems = Array.isArray(body?.items) ? (body.items as AssetPackRequestItem[]) : [];
+            if (rawItems.length === 0) {
+              sendJson(res, 400, { error: "Provide a non-empty `items` array of `{ key, kind, id|query, resolution? }`." });
+              return;
+            }
+            const pack = await assets.resolvePack(rawItems);
+            sendJson(res, 200, pack);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

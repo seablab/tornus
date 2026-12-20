@@ -73,6 +73,7 @@ interface TpmSample {
  * and exposes multi-bank Snap System-1 routing targets + deadline-driven keep-warm scheduling.
  */
 export class KvCacheFabric {
+  private readonly cfg: TornusConfig;
   private readonly banks = new Map<string, { id: string; brain: SpecialistBrain }>();
   private readonly tpmLedger: TpmSample[] = [];
   private readonly tpmLimitPerMin: number;
@@ -87,6 +88,7 @@ export class KvCacheFabric {
     specsOrBrains: Array<FabricBankSpec | { id?: string; brain: SpecialistBrain }>,
     opts?: { tpmLimitPerMin?: number; active?: boolean; persistTpmLedger?: boolean }
   ) {
+    this.cfg = cfg;
     // Conservative default matching SubQ's empirically measured [3.91M, 5.22M) ITPM floor so back-to-back 2M+ banks never collide.
     this.tpmLimitPerMin = opts?.tpmLimitPerMin ?? 4_000_000;
     this.active = Boolean(opts?.active);
@@ -187,6 +189,138 @@ export class KvCacheFabric {
 
   getBank(id: string): SpecialistBrain | null {
     return this.banks.get(id)?.brain ?? null;
+  }
+
+  /**
+   * Dynamically mount a new frozen SPxF prefix bank at runtime (e.g., user-dropped GIS GeoJSON/GPX
+   * or historical archive) without touching Brain A or any already-warm specialist bank's KV cache.
+   */
+  addBank(spec: FabricBankSpec): FabricBankSummary {
+    const baseId = sanitizeBankId(spec.id || spec.label || `bank_${this.banks.size + 1}`);
+    let id = baseId;
+    let suffix = 2;
+    while (this.banks.has(id)) {
+      id = sanitizeBankId(`${baseId.slice(0, 24)}_${suffix++}`);
+    }
+    const brain = new SpecialistBrain(this.cfg, spec.paths, {
+      id,
+      label: spec.label,
+      maxTokens: spec.maxTokens,
+      maxFileBytes: spec.maxFileBytes,
+    });
+    this.banks.set(id, { id, brain });
+    this.liveStates.set(id, "standby");
+    const st = brain.getStatus();
+    return {
+      id,
+      label: st.label,
+      status: st,
+      idleSec: null,
+      needsKeepWarm: false,
+      liveState: "standby",
+    };
+  }
+
+  /** Unmount a runtime-mounted SPxF prefix bank by ID. */
+  removeBank(id: string): boolean {
+    const existed = this.banks.delete(id);
+    this.liveStates.delete(id);
+    if (this.banks.size === 0) this.active = false;
+    return existed;
+  }
+
+  /**
+   * Prime a single mounted SPxF bank while respecting the shared rolling-60s ITPM budget
+   * and emitting live `bank_state` / `pace_tick` events.
+   */
+  async primeSingleBank(
+    id: string,
+    signal?: AbortSignal,
+    onEvent?: (evt: FabricPrimeEvent) => void,
+    forceRewarm = false
+  ): Promise<SpecialistStatus> {
+    const entry = this.banks.get(id);
+    if (!entry) {
+      throw new Error(`SPxF prefix bank "${id}" not found.`);
+    }
+    this.active = true;
+    const st0 = entry.brain.getStatus();
+    const t0 = Date.now();
+    const estReal = st0.lastMeasuredPromptTokens || Math.round(st0.estTokens * 1.15);
+    const safeCap = Math.round(this.tpmLimitPerMin * 0.88);
+
+    // Wait cleanly if rolling 60s ITPM would exceed safe cap
+    let initialPaceTotalSec = 0;
+    while (!signal?.aborted) {
+      const rolling = this.getRolling60sInputTokens();
+      if (rolling === 0 || rolling + estReal <= safeCap) break;
+      const oldestAt = this.tpmLedger[0]?.at ?? Date.now();
+      const remainingMs = Math.max(1_000, Math.min(63_000, oldestAt + 62_500 - Date.now()));
+      const paceWaitSec = Math.ceil(remainingMs / 1000);
+      if (initialPaceTotalSec === 0) initialPaceTotalSec = paceWaitSec;
+      this.liveStates.set(id, "pacing");
+      onEvent?.({
+        type: "pace_tick",
+        bankId: id,
+        label: st0.label,
+        state: "pacing",
+        estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+        paceWaitSec,
+        paceTotalSec: Math.max(initialPaceTotalSec, paceWaitSec),
+      });
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, Math.min(1_000, remainingMs));
+        signal?.addEventListener("abort", () => {
+          clearTimeout(t);
+          reject(new Error("SPxF bank priming cancelled."));
+        }, { once: true });
+      });
+    }
+
+    const reservation = this.reserveInFlightTokens(estReal);
+    this.liveStates.set(id, "priming");
+    onEvent?.({
+      type: "bank_state",
+      bankId: id,
+      label: st0.label,
+      state: "priming",
+      estTokens: st0.lastMeasuredPromptTokens || st0.estTokens,
+    });
+    try {
+      const st =
+        st0.primed && !forceRewarm && !st0.keepwarmHalted
+          ? (await entry.brain.keepWarmPing(signal), entry.brain.getStatus())
+          : await entry.brain.prime(signal, true);
+      const measured = st.lastMeasuredPromptTokens || st.estTokens;
+      reservation.settle(measured);
+      this.liveStates.set(id, "warm");
+      onEvent?.({
+        type: "bank_state",
+        bankId: id,
+        label: st.label,
+        state: "warm",
+        estTokens: st.estTokens,
+        measuredTokens: measured,
+        cachePct: st.lastCachePct,
+        elapsedMs: Date.now() - t0,
+      });
+      return st;
+    } catch (err) {
+      reservation.settle(undefined);
+      const msg = err instanceof Error ? err.message : String(err);
+      this.liveStates.set(id, signal?.aborted ? (st0.primed ? "warm" : "standby") : "error");
+      if (!signal?.aborted) {
+        onEvent?.({
+          type: "bank_state",
+          bankId: id,
+          label: st0.label,
+          state: "error",
+          estTokens: st0.estTokens,
+          error: msg,
+        });
+      }
+      throw err;
+    }
   }
 
   private loadPersistedLedger(): void {

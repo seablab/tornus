@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2835%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2837%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -61,6 +61,18 @@ Normally when you use a piece of software, you are stuck with whatever features 
   <br>
   <em><b>Mode 3 (<code>tornus connect</code>, non-browser Python 3 TUI):</b> Hot-reloading 5&times; multi-character planet discs, a magenta Comet, and a docking spaceship via <code>py_compile</code> + <code>importlib.reload</code> with <code>tick=5815</code> preserved (<code>$0.003</code>).</em>
 </p>
+
+### Showcase · Caernarfon & *Segontium* 4-Era GIS Temporal Twin (`mote.gs` × Tornus + Dynamic `SPxF`)
+
+Tornus's generalized **Geo + AAA 3D stack** (`GeoPipeline` with AWS Terrarium elevation, automated DEM spike cleaning, Esri World Imagery proxy, pure-Node Esri World Basemap v2 MVT building polygons, Whole-Planet Earth global manifests, AmbientCG/Poly Haven CC0 asset packs, standby WebGPU/GIS playbooks, and Runtime Dynamic `SPxF` `.geojson`/`.gpx` mounting) proved end-to-end by wrapping [`@3merillon/mote`](https://github.com/3merillon/mote) into a 1:1 scale 4-era temporal twin of **Caernarfon and Roman *Segontium* (North Wales)** — full demo repository at [**`seablab/mote-caernarfon`**](https://github.com/seablab/mote-caernarfon) and interactive gallery at [**`lab.seabrook.co/tornus/#caernarfon`**](https://lab.seabrook.co/tornus/#caernarfon):
+
+| 560 km Orbit · Whole-Planet Earth | 14.5 km Regional · Menai Strait & Anglesey |
+|---|---|
+| ![Whole-Planet Earth British Isles Orbit](docs/assets/caernarfon-earth-orbit.jpg)<br>*Seamless 6,371 km Earth sphere with Ireland, Great Britain, Irish Sea & unified planetary ocean shading (`35 fps`).* | ![14.5 km Menai Strait Anglesey and Snowdonia](docs/assets/caernarfon-regional-menai.jpg)<br>*64 × 64 km North Wales DEM & satellite layer covering Anglesey, Menai Strait, Ynys Llanddwyn & Snowdonia (`34 fps`).* |
+| **2026 Modern · Caernarfon Castle & 2,672 Surveyed Buildings** | **Street-Level · Zero-Triangle Procedural Facade PBR** |
+| ![2026 Modern Caernarfon Castle and Town](docs/assets/caernarfon-2026-castle.jpg)<br>*Esri World Imagery on 1.0 m Wales LiDAR, surveyed 1:1 Castle & town walls, and 2,672 OSM + Esri MVT buildings with LiDAR DSM pitched Welsh slate roofs.* | ![Street-Level Georgian Sash Windows and Heritage Door](docs/assets/caernarfon-2026-street-facade.jpg)<br>*World-space WGSL facade shader rendering dressed stone, white-framed 2×2 Georgian sash windows, sills, lintels & heritage doors at 0 extra triangles.* |
+| **1890 · Victorian Slate Port (Castle Walk)** | **1315 AD · Edwardian Caernarfon (plus 200 AD Roman)** |
+| ![1890 Victorian Slate Port Castle Walk](docs/assets/caernarfon-1890-victorian.jpg)<br>*North-Bank Slate Quay, rigged Poly Haven `glTF 2.0` slate schooner, Pont yr Aber, sash-windowed Victorian town & SSR water reflections.* | ![1315 AD Medieval Caernarfon Castle and Borough](docs/assets/caernarfon-1315-medieval.jpg)<br>*Edwardian Castle, surveyed town walls, half-timbered burgage borough, stone bridge & despiked Anglesey coastline.* |
 
 ---
 

@@ -89,6 +89,12 @@ const TEXT_EXTENSIONS = new Set([
   ".xml",
   ".ini",
   ".cfg",
+  ".csv",
+  ".geojson",
+  ".gpx",
+  ".kml",
+  ".prj",
+  ".wkt",
 ]);
 
 const ALWAYS_SKIP_DIRS = new Set([
@@ -100,6 +106,7 @@ const ALWAYS_SKIP_DIRS = new Set([
   ".nuxt",
   ".tornus-cache",
   ".tornus-sessions",
+  ".tornus-datasets",
   "coverage",
   "__pycache__",
   ".venv",

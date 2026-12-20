@@ -1,4 +1,4 @@
-import type { AssetBridge, AssetKind, ResolvedAssetBundle } from "./assetBridge";
+import type { AssetBridge, AssetKind, AssetProviderId, ResolvedAssetBundle } from "./assetBridge";
 import type { TornusConfig } from "./config";
 import type {
   KnowledgePipeline,
@@ -6,6 +6,7 @@ import type {
   ReferenceImagePreview,
   VisualPaletteSample,
 } from "./knowledgePipeline";
+import type { TornusCapabilities } from "./manifest";
 import { SavantClient } from "./savantClient";
 import { SNAP_CASCADE_CONFIDENCE_THRESHOLD, type SnapRouteDecision } from "./snapRouter";
 
@@ -51,7 +52,7 @@ export interface GroundedAsset {
   id: string;
   name: string;
   kind: AssetKind;
-  provider: "polyhaven" | "wikimedia";
+  provider: AssetProviderId;
   purpose: string;
   license: string;
   attribution: string;
@@ -276,10 +277,34 @@ function liftHexColor(hex: string, factor: number, minVal = 48): string {
 
 export function formatGroundingForExecutor(
   bundle: PreBuildGroundingBundle | null | undefined,
-  mode: "world" | "wrap"
+  mode: "world" | "wrap",
+  capabilities?: TornusCapabilities | null
 ): string {
   if (!bundle) return "";
   const parts: string[] = [];
+
+  if (mode === "wrap" && capabilities) {
+    const is3d =
+      capabilities.renderer === "webgpu-custom" ||
+      capabilities.renderer === "webgl-custom" ||
+      capabilities.renderer === "threejs";
+    if (is3d) {
+      const capsList = [
+        `renderer=${capabilities.renderer}`,
+        `pbrTextures=${Boolean(capabilities.pbrTextures)}`,
+        `gltfModels=${Boolean(capabilities.gltfModels)}`,
+        `gpuInstancing=${Boolean(capabilities.gpuInstancing)}`,
+        `foliageScatter=${Boolean(capabilities.foliageScatter)}`,
+        `realTerrainDem=${Boolean(capabilities.realTerrainDem)}`,
+      ].join(", ");
+      const hintLine = capabilities.assetApiHint
+        ? `\n- TARGET ENGINE ASSET API: ${capabilities.assetApiHint}`
+        : !capabilities.pbrTextures || !capabilities.gltfModels
+          ? `\n- UPGRADE NOTE: This wrapped 3D engine has not yet declared PBR texture / glTF model support. If the user asks for photographic textures or high-poly models, wire Tornus's \`/api/tornus/assets/pack\` or \`/api/tornus/assets/resolve\` endpoints (Poly Haven + AmbientCG CC0) into a GPU texture array / glTF loader rather than stacking flat solid-colored boxes.`
+          : "";
+      parts.push(`WRAPPED 3D ENGINE CAPABILITIES (${capsList}):${hintLine}`);
+    }
+  }
 
   if (mode === "world" && bundle.sceneIntent === "replace_world") {
     parts.push(
@@ -357,6 +382,18 @@ export function formatGroundingForExecutor(
         }
         return `- [IMAGE TEXTURE · ${a.purpose}] "${a.name}" (url="${a.urls.image ?? ""}") -> \`const { texture } = await runtime.assets.loadImageTexture("${a.id}");\``;
       }
+      if (capabilities?.pbrTextures || capabilities?.gltfModels) {
+        if (a.kind === "texture") {
+          const maps = Object.entries(a.urls)
+            .filter(([, u]) => Boolean(u))
+            .map(([k, u]) => `${k}="${u}"`)
+            .join(", ");
+          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (${a.provider}, ${a.license}) -> maps: { ${maps} }`;
+        }
+        if (a.kind === "model") {
+          return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (${a.provider}, ${a.license}) -> gltf URL: \`${a.urls.gltf ?? ""}\` (all relative .bin and texture files are already cached beside it, ZERO CORS!)`;
+        }
+      }
       const directUrl = a.urls.image || a.urls.diffuse || a.urls.gltf || a.urls.hdri || "";
       return `- [${a.kind.toUpperCase()} · ${a.purpose}] "${a.name}" (${a.license}, attribution: ${a.attribution}) -> same-origin cached URL: \`${directUrl}\` (load directly via \`<img src="${directUrl}">\` or \`fetch("${directUrl}")\` with ZERO CORS!)`;
     });
@@ -395,6 +432,7 @@ export class PreBuildGrounder {
     instruction: string;
     mode: "world" | "wrap";
     manifestName?: string | null;
+    capabilities?: TornusCapabilities | null;
     scope?: SnapRouteDecision["scope"];
     scopeConfidence?: number;
     liveInventory?: string;
@@ -418,10 +456,13 @@ export class PreBuildGrounder {
       };
     }
 
-    const assetHint =
-      params.mode === "world"
-        ? `For 3D scenes, request up to 4 concrete CC0 Poly Haven assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (concrete, stone, asphalt, metal, wood, snow), and 1-2 "model" (real props like "barrel", "crate", "lamp post", "tree", "bench", "rock"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names like "GoldenEye soldier" in Poly Haven!).`
-        : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs) if the user explicitly asks for real external photography, portraits, planets, maps, or historical diagrams—NEVER request 3D PBR "texture" or "model" assets for 2D simulations, physics, UI tools, or editors! When the user explicitly asks for a multi-item real photo set (e.g. multiple planets or landmarks), emit 3-4 DISTINCT specific "image" queries. Return [] for pure code/UI/physics/shader/data tools.`;
+    const supports3dAssets =
+      params.mode === "world" ||
+      Boolean(params.capabilities?.pbrTextures || params.capabilities?.gltfModels);
+
+    const assetHint = supports3dAssets
+      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete CC0 Poly Haven / AmbientCG assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" (real game-ready props like "barrel", "crate", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names!).`
+      : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs) if the user explicitly asks for real external photography, portraits, planets, maps, or historical diagrams—NEVER request 3D PBR "texture" or "model" assets for 2D simulations, physics, UI tools, or editors! When the user explicitly asks for a multi-item real photo set (e.g. multiple planets or landmarks), emit 3-4 DISTINCT specific "image" queries. Return [] for pure code/UI/physics/shader/data tools.`;
 
     const checklistHint =
       params.mode === "wrap"

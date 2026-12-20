@@ -11,6 +11,22 @@ export interface SpxfBankConfig {
   maxTokens?: number;
 }
 
+/**
+ * Optional declarative capability contract telling Tornus what rendering, asset, and geospatial
+ * primitives a wrapped application supports (zero cost for non-3D apps; unlocks automatic CC0 PBR
+ * textures, polycount-safe GLTF models, GPU instancing, and real-world DEM/GIS grounding for 3D apps).
+ */
+export interface TornusCapabilities {
+  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom";
+  pbrTextures?: boolean;
+  gltfModels?: boolean;
+  gpuInstancing?: boolean;
+  foliageScatter?: boolean;
+  realTerrainDem?: boolean;
+  /** Short target-specific API hint shown to Savant when pre-fetched PBR/GLTF assets are handed off. */
+  assetApiHint?: string;
+}
+
 export interface TornusManifest {
   /** Human-readable name of the malleable application. */
   name: string;
@@ -38,6 +54,8 @@ export interface TornusManifest {
   spxf?: {
     banks: SpxfBankConfig[];
   };
+  /** Optional renderer & asset capability contract (auto-inferred when omitted). */
+  capabilities?: TornusCapabilities;
   /** Optional language-agnostic pre-commit verification command (e.g. "python3 -m py_compile", "cargo check"). */
   verify?: {
     command: string;
@@ -259,6 +277,25 @@ export function loadManifest(rootDir: string): TornusManifest | null {
     }
   }
 
+  let capabilities: TornusCapabilities | undefined;
+  if (obj.capabilities && typeof obj.capabilities === "object" && !Array.isArray(obj.capabilities)) {
+    const c = obj.capabilities as Record<string, unknown>;
+    const rawR = typeof c.renderer === "string" ? c.renderer.trim().toLowerCase() : undefined;
+    const renderer: TornusCapabilities["renderer"] =
+      rawR === "threejs" || rawR === "webgpu-custom" || rawR === "webgl-custom" || rawR === "canvas2d" || rawR === "dom"
+        ? rawR
+        : undefined;
+    capabilities = {
+      ...(renderer ? { renderer } : {}),
+      ...(typeof c.pbrTextures === "boolean" ? { pbrTextures: c.pbrTextures } : {}),
+      ...(typeof c.gltfModels === "boolean" ? { gltfModels: c.gltfModels } : {}),
+      ...(typeof c.gpuInstancing === "boolean" ? { gpuInstancing: c.gpuInstancing } : {}),
+      ...(typeof c.foliageScatter === "boolean" ? { foliageScatter: c.foliageScatter } : {}),
+      ...(typeof c.realTerrainDem === "boolean" ? { realTerrainDem: c.realTerrainDem } : {}),
+      ...(typeof c.assetApiHint === "string" && c.assetApiHint.trim() ? { assetApiHint: c.assetApiHint.trim() } : {}),
+    };
+  }
+
   return {
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : path.basename(rootDir),
     description: typeof obj.description === "string" ? obj.description.trim() : undefined,
@@ -272,7 +309,70 @@ export function loadManifest(rootDir: string): TornusManifest | null {
     },
     knowledge: asStringArray(obj.knowledge),
     ...(spxf ? { spxf } : {}),
+    ...(capabilities ? { capabilities } : {}),
     verify,
     adapter,
+  };
+}
+
+/**
+ * Resolve effective app capabilities from explicit `tornus.json` declarations plus lightweight
+ * static inspection of `package.json` and source extensions (zero cost, deterministic).
+ */
+export function resolveAppCapabilities(
+  rootDir: string,
+  mode: "world" | "wrap",
+  manifest: TornusManifest | null
+): TornusCapabilities {
+  if (mode === "world") {
+    return {
+      renderer: "threejs",
+      pbrTextures: true,
+      gltfModels: true,
+      gpuInstancing: true,
+      foliageScatter: false,
+      realTerrainDem: false,
+      ...manifest?.capabilities,
+    };
+  }
+
+  const inferred: TornusCapabilities = {
+    renderer: "dom",
+    pbrTextures: false,
+    gltfModels: false,
+    gpuInstancing: false,
+    foliageScatter: false,
+    realTerrainDem: false,
+  };
+
+  try {
+    const pkgPath = path.join(path.resolve(rootDir), "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      if (deps.three || deps["@react-three/fiber"] || deps["babylonjs"] || deps["@babylonjs/core"]) {
+        inferred.renderer = "threejs";
+        inferred.pbrTextures = true;
+        inferred.gltfModels = true;
+        inferred.gpuInstancing = true;
+      } else if (deps["@webgpu/types"]) {
+        inferred.renderer = "webgpu-custom";
+      }
+    }
+    const srcShaders = path.join(path.resolve(rootDir), "src", "shaders");
+    if (inferred.renderer === "dom" && fs.existsSync(srcShaders)) {
+      const hasWgsl = fs.readdirSync(srcShaders).some((f) => f.endsWith(".wgsl"));
+      if (hasWgsl) inferred.renderer = "webgpu-custom";
+    }
+  } catch {
+    // Ignore inspection errors; explicit manifest overrides always win.
+  }
+
+  return {
+    ...inferred,
+    ...manifest?.capabilities,
   };
 }

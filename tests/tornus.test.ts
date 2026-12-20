@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { PassThrough } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,19 +10,20 @@ import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
 import {
   AssetBridge,
   assertAllowedUpstreamUrl,
+  extractZipEntries,
   mimeTypeForPath,
   resolveSafeCachePath,
   scoreCatalogEntry,
 } from "../engine/assetBridge";
 import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
-import { buildGeocodeCandidates, projectLatLonToMeters } from "../engine/geoPipeline";
+import { buildGeocodeCandidates, latLonToMercatorTile, projectLatLonToMeters } from "../engine/geoPipeline";
 import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { parseClarificationJson } from "../engine/intentClarifier";
 import { parseExpandedSpecJson, shouldExpandIntent } from "../engine/intentExpander";
 import { mergePaletteSamples, resolveAllowedWikiHost } from "../engine/knowledgePipeline";
-import { checkEditPermission, classifyPath, loadManifest } from "../engine/manifest";
+import { checkEditPermission, classifyPath, loadManifest, resolveAppCapabilities } from "../engine/manifest";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import {
   applyMutationPlan,
@@ -43,6 +45,7 @@ import { SavantApiError, SavantClient } from "../engine/savantClient";
 import { parseCoCreationReply, TornusSession } from "../engine/session";
 import { heuristicRoute, SNAP_CASCADE_CONFIDENCE_THRESHOLD } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
+import { createTornusHttpRuntime } from "../engine/vitePlugin";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -1968,4 +1971,282 @@ test("Wrap-mode missed-HMR delivery sync, HMR-safe loops rule, live-bounds invar
   assert.doesNotMatch(String(linuxNode24.NODE_OPTIONS || ""), /fsWatchCompat\.cjs/, "Linux must not preload macOS shim");
   const optOut = buildDevServerEnv({ TORNUS_KEEP_FSEVENTS: "1" }, {}, "darwin", "v24.20.0");
   assert.doesNotMatch(String(optOut.NODE_OPTIONS || ""), /fsWatchCompat\.cjs/, "TORNUS_KEEP_FSEVENTS=1 must opt out cleanly");
+});
+
+test("Runtime Dynamic SPxF Bank Mounting, GIS Format Ingestion (.geojson/.gpx) & Dataset Streamer", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-dyn-spxf-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "index.html"), "<html><body><div id='app'></div></body></html>", "utf-8");
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "gis-demo" }), "utf-8");
+    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src/app.ts"), "export const site = 'Caernarfon';\n", "utf-8");
+
+    const geoDir = path.join(tmpDir, "gis-geo");
+    const gpxDir = path.join(tmpDir, "gis-gpx");
+    fs.mkdirSync(geoDir, { recursive: true });
+    fs.mkdirSync(gpxDir, { recursive: true });
+    const sampleGeojson = JSON.stringify({
+      type: "FeatureCollection",
+      name: "segontium_mithraeum_survey",
+      features: [
+        {
+          type: "Feature",
+          properties: { id: "segontium_mithraeum", name: "Segontium Mithraeum Sanctuary", bngRef: "SH 4844 6260" },
+          geometry: { type: "Point", coordinates: [248440, 362600] },
+        },
+      ],
+    });
+    const sampleGpx = `<?xml version="1.0"?><gpx version="1.1"><trk><name>Dinorwig Slate Corridor</name><trkseg><trkpt lat="53.138" lon="-4.277"><ele>3.5</ele></trkpt></trkseg></trk></gpx>`;
+    fs.writeFileSync(path.join(geoDir, "mithraeum.geojson"), sampleGeojson, "utf-8");
+    fs.writeFileSync(path.join(gpxDir, "dinorwig.gpx"), sampleGpx, "utf-8");
+
+    // 1. KvCacheFabric dynamic addBank / removeBank + GIS Stage-1 local index routing
+    const cfg = loadTornusConfig(repoRoot);
+    const fabric = new KvCacheFabric(cfg, [], { active: false, persistTpmLedger: false });
+    assert.equal(fabric.hasBanks(), false);
+
+    const b1 = fabric.addBank({ id: "roman_gis", label: "Roman Mithraeum GeoJSON", paths: [geoDir] });
+    const b2 = fabric.addBank({ id: "slate_gpx", label: "Dinorwig Slate GPX", paths: [gpxDir] });
+    const bDup = fabric.addBank({ id: "roman_gis", label: "Duplicate ID Check", paths: [geoDir] });
+    assert.equal(b1.id, "roman_gis");
+    assert.equal(b1.status.totalFiles, 1, ".geojson must be ingested by SpecialistBrain");
+    assert.equal(b2.status.totalFiles, 1, ".gpx must be ingested by SpecialistBrain");
+    assert.notEqual(bDup.id, "roman_gis", "Duplicate bank ID must auto-suffix cleanly");
+    assert.equal(fabric.removeBank(bDup.id), true);
+
+    const rankedMithraeum = fabric.rankBanksByLocalIndex("Spawn the Segontium Mithraeum sanctuary at SH 4844 6260");
+    assert.equal(rankedMithraeum[0]?.bankId, "roman_gis", "GIS feature names inside .geojson must route Stage-1 IDF to the GeoJSON bank");
+    const rankedSlate = fabric.rankBanksByLocalIndex("Animate the Dinorwig Slate Corridor route");
+    assert.equal(rankedSlate[0]?.bankId, "slate_gpx", "GPX <name> tags must route Stage-1 IDF to the GPX bank");
+
+    // 2. End-to-end HTTP runtime test: POST /api/tornus/spxf/banks/add + GET /api/tornus/datasets/ + traversal guard + DELETE
+    const runtime = createTornusHttpRuntime({ mode: "wrap", repoRoot, targetDir: tmpDir });
+    assert.equal(runtime.session.getStatus().fabric, null, "Fabric starts null when zero banks attached");
+
+    const invokeHttp = async (method: string, url: string, body?: unknown): Promise<{ status: number; headers: Record<string, string>; text: string }> => {
+      const payload = body !== undefined ? Buffer.from(JSON.stringify(body), "utf-8") : null;
+      async function* bodyIter() {
+        if (payload) yield payload;
+      }
+      const req = Object.assign(bodyIter(), { method, url, headers: {} }) as unknown as IncomingMessage;
+      const stream = new PassThrough();
+      const chunks: Buffer[] = [];
+      stream.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      const headers: Record<string, string> = {};
+      const done = new Promise<void>((r) => stream.on("finish", r));
+      const res = Object.assign(stream, {
+        statusCode: 200,
+        setHeader(k: string, v: string) { headers[k.toLowerCase()] = String(v); },
+      }) as unknown as ServerResponse;
+      const handled = await runtime.handleHttpRequest(req, res);
+      assert.equal(handled, true, `Route ${method} ${url} should be handled`);
+      await done;
+      return { status: res.statusCode, headers, text: Buffer.concat(chunks).toString("utf-8") };
+    };
+
+    const addRes = await invokeHttp("POST", "/api/tornus/spxf/banks/add", {
+      label: "Dropped Roman Survey",
+      files: [{ name: "segontium-watchtowers.geojson", content: sampleGeojson }],
+      autoPrime: false,
+    });
+    assert.equal(addRes.status, 200);
+    const addJson = JSON.parse(addRes.text);
+    assert.equal(addJson.ok, true);
+    assert.equal(addJson.bank.id, "dropped_roman_survey");
+    assert.equal(addJson.datasetUrls[0], "/api/tornus/datasets/dropped_roman_survey/segontium-watchtowers.geojson");
+    assert.equal(runtime.session.getStatus().fabric?.specialistBanksCount, 1);
+
+    const listRes = await invokeHttp("GET", "/api/tornus/datasets/");
+    assert.equal(listRes.status, 200);
+    const listJson = JSON.parse(listRes.text);
+    assert.equal(listJson.datasets.length, 1);
+    assert.equal(listJson.datasets[0].files[0].name, "segontium-watchtowers.geojson");
+
+    const fileRes = await invokeHttp("GET", "/api/tornus/datasets/dropped_roman_survey/segontium-watchtowers.geojson");
+    assert.equal(fileRes.status, 200);
+    assert.match(fileRes.headers["content-type"] || "", /geo\+json/);
+    assert.equal(JSON.parse(fileRes.text).name, "segontium_mithraeum_survey");
+
+    const travRes = await invokeHttp("GET", "/api/tornus/datasets/..%2f..%2fetc/passwd");
+    assert.equal(travRes.status, 400, "Dataset streamer must reject path traversal attempts");
+
+    const delRes = await invokeHttp("DELETE", "/api/tornus/spxf/banks/dropped_roman_survey");
+    assert.equal(delRes.status, 200);
+    assert.equal(runtime.session.getStatus().fabric, null, "Deleting last bank returns fabric cleanly to null");
+
+    // 3. HUD script includes dropzone & dynamic mount endpoint
+    const wrapHud = buildHudScript("wrap");
+    assert.match(wrapHud, /spxf-dropzone/, "Wrap HUD must render dynamic SPxF GIS dataset dropzone");
+    assert.match(wrapHud, /\/api\/tornus\/spxf\/banks\/add/, "Wrap HUD must post dropped datasets to /api/tornus/spxf/banks/add");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Generalizable AAA Capabilities Contract, AmbientCG/Pack Bridge, GeoTerrain & Built-in Playbooks", async () => {
+  const repoRoot = path.resolve(process.cwd());
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-aaa-caps-"));
+  try {
+    // 1. Auto-inference + explicit tornus.json capabilities contract + built-in tornus://playbooks/ bank mounting
+    fs.mkdirSync(path.join(tmpDir, "src", "shaders"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src", "shaders", "main.wgsl"), "@fragment fn fs() {}", "utf-8");
+    fs.writeFileSync(
+      path.join(tmpDir, "tornus.json"),
+      JSON.stringify({
+        name: "webgpu-demo",
+        mode: "wrap",
+        defaultTier: "systems",
+        capabilities: {
+          renderer: "webgpu-custom",
+          pbrTextures: true,
+          gltfModels: true,
+          gpuInstancing: true,
+          foliageScatter: true,
+          realTerrainDem: true,
+          assetApiHint: "Use loadPbrPack('/api/tornus/assets/pack') and registerGltfProp().",
+        },
+        layers: {
+          layer0_exclude: [],
+          layer1_frozen: ["tornus.json"],
+          layer2b_systems: ["src/shaders/**"],
+          layer2a_content: ["src/**"],
+        },
+        spxf: {
+          banks: [
+            {
+              id: "aaa_playbook",
+              label: "WebGPU AAA PBR/glTF Playbook",
+              paths: ["tornus://playbooks/webgpu-aaa-pbr-gltf"],
+            },
+          ],
+        },
+      }),
+      "utf-8"
+    );
+
+    const manifest = loadManifest(tmpDir);
+    assert.ok(manifest?.capabilities);
+    assert.equal(manifest.capabilities?.renderer, "webgpu-custom");
+    assert.equal(manifest.capabilities?.pbrTextures, true);
+    assert.equal(manifest.capabilities?.gltfModels, true);
+
+    const resolvedCaps = resolveAppCapabilities(tmpDir, "wrap", manifest);
+    assert.equal(resolvedCaps.gpuInstancing, true);
+    assert.equal(resolvedCaps.foliageScatter, true);
+
+    // Non-manifest WebGPU repo still auto-infers renderer="webgpu-custom" with pbrTextures=false
+    const autoCaps = resolveAppCapabilities(tmpDir, "wrap", null);
+    assert.equal(autoCaps.renderer, "webgpu-custom");
+    assert.equal(autoCaps.pbrTextures, false);
+
+    // 2. Capability-aware executor grounding emits multi-map PBR URLs + glTF URLs + assetApiHint in wrap mode
+    const fakeBundle: PreBuildGroundingBundle = {
+      sceneIntent: "additive",
+      sceneIntentReason: "Add medieval ship & stone texture",
+      references: [],
+      assets: [
+        {
+          id: "castle_brick_02_white",
+          name: "Castle Brick 02 White",
+          kind: "texture",
+          provider: "polyhaven",
+          purpose: "Castle limestone masonry",
+          license: "CC0 1.0",
+          attribution: "Poly Haven",
+          urls: {
+            diffuse: "/api/tornus/assets/files/polyhaven/texture/castle_brick_02_white/1k/diffuse.jpg",
+            normal: "/api/tornus/assets/files/polyhaven/texture/castle_brick_02_white/1k/normal.jpg",
+            roughness: "/api/tornus/assets/files/polyhaven/texture/castle_brick_02_white/1k/roughness.jpg",
+          },
+          cached: true,
+        },
+        {
+          id: "dutch_ship_medium",
+          name: "Dutch Ship Medium",
+          kind: "model",
+          provider: "polyhaven",
+          purpose: "Moored historical vessel",
+          license: "CC0 1.0",
+          attribution: "Poly Haven",
+          urls: { gltf: "/api/tornus/assets/files/polyhaven/model/dutch_ship_medium/1k/dutch_ship_medium.gltf" },
+          cached: true,
+        },
+      ],
+      elapsedMs: 12,
+      estimatedUsd: 0,
+    };
+    const formatted = formatGroundingForExecutor(fakeBundle, "wrap", resolvedCaps);
+    assert.match(formatted, /WRAPPED 3D ENGINE CAPABILITIES/);
+    assert.match(formatted, /loadPbrPack\('\/api\/tornus\/assets\/pack'\)/);
+    assert.match(formatted, /normal="\/api\/tornus\/assets\/files\/polyhaven\/texture\/castle_brick_02_white\/1k\/normal\.jpg"/);
+    assert.match(formatted, /3D GLTF MODEL/);
+
+    // 3. AssetBridge AmbientCG provider + allowlist + pure-Node ZIP extractor
+    const bridge = new AssetBridge(tmpDir);
+    const providers = bridge.getProviders().map((p) => p.id);
+    assert.ok(providers.includes("ambientcg"), "AssetBridge must expose AmbientCG CC0 provider");
+    assert.doesNotThrow(() => assertAllowedUpstreamUrl("https://ambientcg.com/api/v2/full_json?q=grass"));
+    assert.doesNotThrow(() => assertAllowedUpstreamUrl("https://acg-download.struffelproductions.com/file/AmbientCG/Grass005_1K-JPG.zip"));
+    assert.throws(() => extractZipEntries(Buffer.from("not-a-zip")), /Invalid ZIP/);
+
+    // 4. GeoPipeline Web Mercator tile math for global DEM
+    const tile = latLonToMercatorTile(53.1393, -4.2768, 13);
+    assert.equal(Math.floor(tile.x), 3998);
+    assert.equal(Math.floor(tile.y), 2663);
+
+    // 5. HTTP runtime exposes capabilities in /status, mounts built-in tornus://playbooks/ bank, and validates /assets/pack & /geo/terrain
+    const runtime = createTornusHttpRuntime({ mode: "wrap", repoRoot, targetDir: tmpDir });
+    const invokeHttp = async (method: string, url: string, body?: unknown): Promise<{ status: number; text: string }> => {
+      const payload = body !== undefined ? Buffer.from(JSON.stringify(body), "utf-8") : null;
+      async function* bodyIter() {
+        if (payload) yield payload;
+      }
+      const req = Object.assign(bodyIter(), { method, url, headers: {} }) as unknown as IncomingMessage;
+      const stream = new PassThrough();
+      const chunks: Buffer[] = [];
+      stream.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      const done = new Promise<void>((r) => stream.on("finish", r));
+      const res = Object.assign(stream, { statusCode: 200, setHeader() {} }) as unknown as ServerResponse;
+      await runtime.handleHttpRequest(req, res);
+      await done;
+      return { status: res.statusCode, text: Buffer.concat(chunks).toString("utf-8") };
+    };
+
+    const stRes = await invokeHttp("GET", "/api/tornus/status");
+    assert.equal(stRes.status, 200);
+    const stJson = JSON.parse(stRes.text);
+    assert.equal(stJson.capabilities.pbrTextures, true);
+    assert.equal(stJson.fabric.specialistBanksCount, 1, "tornus://playbooks/webgpu-aaa-pbr-gltf must resolve & mount as a standby SPxF bank");
+    assert.equal(stJson.fabric.banks[0].id, "aaa_playbook");
+
+    const badPack = await invokeHttp("POST", "/api/tornus/assets/pack", { items: [] });
+    assert.equal(badPack.status, 400);
+
+    const badTerrain = await invokeHttp("GET", "/api/tornus/geo/terrain?lat=abc&lon=-4.2");
+    assert.equal(badTerrain.status, 400);
+
+    // 6. Satellite imagery manifest + tile bounds validation + true-polygon vectors validation
+    const imgRes = await invokeHttp("GET", "/api/tornus/geo/imagery?lat=53.1393&lon=-4.2768&sizeM=2048&zoom=16");
+    assert.equal(imgRes.status, 200);
+    const imgJson = JSON.parse(imgRes.text);
+    assert.equal(imgJson.provider, "esri");
+    assert.equal(imgJson.zoom, 16);
+    assert.ok(imgJson.tiles.length > 0 && imgJson.tiles[0].url.startsWith("/api/tornus/geo/tile?provider=esri"));
+    assert.ok(imgJson.bounds.maxLat > imgJson.bounds.minLat && imgJson.bounds.maxLon > imgJson.bounds.minLon);
+
+    const badTile = await invokeHttp("GET", "/api/tornus/geo/tile?provider=esri&z=99&x=0&y=0");
+    assert.equal(badTile.status, 400);
+
+    const badVec = await invokeHttp("GET", "/api/tornus/geo/vectors?lat=nan&lon=-4.2");
+    assert.equal(badVec.status, 400);
+
+    const earthRes = await invokeHttp("GET", "/api/tornus/geo/earth?zoom=3");
+    assert.equal(earthRes.status, 200);
+    const earthJson = JSON.parse(earthRes.text);
+    assert.equal(earthJson.zoom, 3);
+    assert.equal(earthJson.totalTiles, 64);
+    assert.match(earthJson.imageryTileTemplate, /\/api\/tornus\/geo\/tile/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
