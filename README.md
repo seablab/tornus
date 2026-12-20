@@ -145,9 +145,9 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
 
 ### Showcase · Caernarfon & *Segontium* 4-Era GIS Temporal Twin (`mote.gs` × Tornus + Dynamic `SPxF`)
 
-The *Temporal Twin* concept and North Wales setting for this showcase are inspired by Peter Seabrook's [UMD Esri Innovation Program award-winning project](https://geog.umd.edu/featured-content/msgis-student-peter-seabrook-nominated-esri-innovation-program-award), [*The Temporal Twin: Driving Unity with GIS – A Proof of Concept*](https://storymaps.arcgis.com/stories/10405931cb234bd084fd76af5e2cde65) (University of Maryland MSGIS, 2026), which demonstrated driving a spatially accurate 3D game engine directly from ArcGIS layers across the Eryri / Dinorwig landscape.
+I built this showcase independently, taking inspiration from Peter Seabrook's [UMD Esri Innovation Program award-winning project](https://geog.umd.edu/featured-content/msgis-student-peter-seabrook-nominated-esri-innovation-program-award), [*The Temporal Twin: Driving Unity with GIS – A Proof of Concept*](https://storymaps.arcgis.com/stories/10405931cb234bd084fd76af5e2cde65) (University of Maryland MSGIS, 2026), which demonstrated driving a spatially accurate 3D game engine directly from ArcGIS layers across the Eryri / Dinorwig landscape.
 
-Tornus's generalized **Geo + AAA 3D stack** (`GeoPipeline` with AWS Terrarium elevation, automated DEM spike cleaning, Esri World Imagery proxy, pure-Node Esri World Basemap v2 MVT building polygons, Whole-Planet Earth global manifests, AmbientCG/Poly Haven CC0 asset packs, standby WebGPU/GIS playbooks, and Runtime Dynamic `SPxF` `.geojson`/`.gpx` mounting) proved end-to-end by wrapping [`@3merillon/mote`](https://github.com/3merillon/mote) into a 1:1 scale 4-era temporal twin of **Caernarfon and Roman *Segontium* (North Wales)** — full demo repository at [**`seablab/mote-caernarfon`**](https://github.com/seablab/mote-caernarfon) and interactive gallery at [**`lab.seabrook.co/tornus/#caernarfon`**](https://lab.seabrook.co/tornus/#caernarfon):
+To test Tornus's generalized **Geo + Urban Layout + AAA 3D stack** (`GeoPipeline` with AWS Terrarium elevation, automated DEM spike cleaning, Esri World Imagery proxy, pure-Node Esri World Basemap v2 MVT building polygons, `UrbanLayout` 2D spatial conflict resolution and party/street wall tagging, Whole-Planet Earth global manifests, AmbientCG/Poly Haven CC0 asset packs, standby WebGPU/GIS playbooks, and Runtime Dynamic `SPxF` `.geojson`/`.gpx` mounting), I wrapped [`@3merillon/mote`](https://github.com/3merillon/mote) into a 1:1 scale 4-era temporal twin of **Caernarfon and Roman *Segontium* (North Wales)** — full demo repository at [**`seablab/mote-caernarfon`**](https://github.com/seablab/mote-caernarfon) and interactive gallery at [**`lab.seabrook.co/tornus/#caernarfon`**](https://lab.seabrook.co/tornus/#caernarfon):
 
 | 560 km Orbit · Whole-Planet Earth | 14.5 km Regional · Menai Strait & Anglesey |
 |---|---|
@@ -456,7 +456,7 @@ tornus/
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
 │   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
 ├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
-├── tests/                # 35 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, adapters)
+├── tests/                # 38 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, urban layout)
 ├── tornus.json           # Mode 1 stratified layer & SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
 ```
@@ -468,7 +468,7 @@ npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
 
 # Verify everything locally:
-npm test              # 35/35 unit tests (offline, ~3s)
+npm test              # 38/38 unit tests (offline, ~3s)
 npm run typecheck     # 0 TypeScript errors
 
 # Optional live API verification benchmarks (uses your SUBQ_API_KEY):
