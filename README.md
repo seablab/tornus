@@ -77,39 +77,64 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
 
 ## See It in Action
 
-<p align="center">
-  <img src="docs/assets/mode1-courtyard-plan-review.png" alt="Tornus 3D Courtyard with Stage Plan Review" width="100%">
-  <br>
-  <em><b>Mode 1 (<code>tornus world</code>, 1.71M tokens primed):</b> Type a plain-English request (<code>"Recreate the Dam level from GoldenEye 007 faithfully"</code>) and inspect or edit the 3-stage plan before clicking <b>Approve &amp; Build</b>.</em>
-</p>
-
-### Mode 1 · Live 3D → 2D Genre Flip (Same Session, Zero Reload)
+### Mode 1 · Empty Courtyard → Live Snap/Savant Cast → 2D Isometric Flip
 
 <p align="center">
-  <img src="docs/assets/mode1-lincoln-max-snap.jpg" alt="Before: Mode 1 3D Courtyard Abraham Lincoln and Max Quip" width="100%">
+  <img src="docs/assets/mode1-starter-courtyard.png" alt="Step 1: Tornus Mode 1 empty sunlit starter courtyard with floating orb and Cache Primed indicator" width="100%">
   <br>
-  <em><b>Before (Live 3D Courtyard):</b> Abraham Lincoln and Max Quip debating live in Three.js with real-time <code>SNAP</code> behavioral badges (<code>72%</code> / <code>87%</code>) and grounded Savant dialogue.</em>
+  <em><b>1. Starter Courtyard (<code>1.62M</code> tok primed in <code>38.1s</code>):</b> Where Mode 1 starts—just an empty sunlit courtyard, stone pillars, and the floating orb in the center, with the whole Three.js / Cannon-es / Tone.js codebase warm in Savant's prefix cache.</em>
 </p>
 
-> **↓ Prompt spoken into the running 3D world** (`99.7%–99.99%` cached · `$0.061` across 3 stages):
+> **↓ Prompt 1 spoken into the empty courtyard** (`99.7%–99.8%` cached · `$0.043` across 2 stages):
+> *"Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard. Have them wander around naturally on a relaxed walk-and-talk, talking out loud with comfortable pauses between lines, reacting to each other live using Lincoln's real history, and give me a small chat box so I can jump into their conversation. Use SubQ Snap for their live decision-making (where to move, what to react to, how to respond) and SubQ Savant to generate their dialogue in character, aware of each other and their surroundings."*
+
+<p align="center">
+  <img src="docs/assets/mode1-lincoln-max-snap.jpg" alt="Step 2: Mode 1 3D Courtyard Abraham Lincoln and Max Quip debating live via Snap and Savant" width="100%">
+  <br>
+  <em><b>2. Live 3D Courtyard (<code>SNAP</code> + Savant Banter):</b> Abraham Lincoln and Max Quip spawn into the same courtyard and debate live—driven by real-time <code>SNAP</code> behavioral badges (<code>72%</code> / <code>87%</code>) and grounded Savant dialogue.</em>
+</p>
+
+> **↓ Prompt 2 spoken into the running 3D world** (`99.7%–99.99%` cached · `$0.061` across 3 stages):
 > *"Reimagine this whole courtyard as a classic 2D pixel-art isometric point-and-click adventure game—like Fallout 2's tactile brass interface meets Monkey Island's point-and-click verbs and overhead dialogue. Ditch the 3D view completely and keep everything and everyone already here alive and wandering naturally inside the 2D world. Keep all character behavior and mechanics, just transfer it to the new world seamlessly."*
 
 <p align="center">
-  <img src="docs/assets/mode1-isometric-courtyard.jpg" alt="After: Mode 1 2D Pixel-Art Isometric Courtyard RPG" width="100%">
+  <img src="docs/assets/mode1-isometric-courtyard.jpg" alt="Step 3: Mode 1 2D Pixel-Art Isometric Courtyard RPG" width="100%">
   <br>
-  <em><b>After (Live 2D Isometric Adventure):</b> The exact same courtyard—all 8 pillars, the glowing orb, Lincoln, the Comedian, and the patrolling robot—hot-swapped live into a 2D pixel-art canvas with point-and-click verbs (<code>WALK TO</code>, <code>TALK TO</code>, <code>LOOK AT</code>, <code>USE</code>). Clicking <b>Undo</b> snaps straight back to 3D.</em>
+  <em><b>3. Live 2D Isometric Adventure (Zero Reload):</b> The exact same courtyard—all 8 pillars, the glowing orb, Lincoln, the Comedian, and the patrolling robot—hot-swapped live into a 2D pixel-art canvas with point-and-click verbs (<code>WALK TO</code>, <code>TALK TO</code>, <code>LOOK AT</code>, <code>USE</code>). Clicking <b>Undo</b> snaps straight back to 3D.</em>
 </p>
 
-| Mode 1 · Grounded 3D Dam Result (`1.73M` tok) | Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap |
+### Mode 1 · Full World Replacement — GoldenEye 007 Dam
+
+<p align="center">
+  <img src="docs/assets/mode1-courtyard-plan-review.png" alt="Before: Tornus 3D Courtyard with GoldenEye 007 Dam 3-stage Plan Review card" width="100%">
+  <br>
+  <em><b>Before (Stage Plan Review, <code>1.71M</code> tok primed):</b> Asking <code>"Recreate the Dam level from GoldenEye 007 faithfully"</code> opens an editable 3-stage plan with <code>Mode: Replace Starter (Undo restores)</code> before clicking <b>Approve &amp; Build (3)</b>.</em>
+</p>
+
+> **↓ `Approve & Build (3)`** (`99.65%–99.81%` cached · `18/18` Poly Haven CC0 PBR/HDRI/GLTF loads · `$0.103` build / `$0.276` incl. prime · 3-step **Undo** restores the starter courtyard cleanly).
+
+<p align="center">
+  <img src="docs/assets/mode1-3d-world-dam.png" alt="After: Mode 1 Grounded 3D GoldenEye Dam Result" width="82%">
+  <br>
+  <em><b>After (Grounded 3D Dam Result, <code>1.73M</code> tok):</b> Concrete dam crest, lookout towers, Poly Haven CC0 textures/HDRI sky, patrolling guards, stealth mechanics, and mission HUD built directly from the plan card above.</em>
+</p>
+
+### Mode 2 · Real Open-Source Excalidraw (`1.56M` tok + 7-Bank `9.59M` `SPxF`)
+
+| Mode 2 · Excalidraw Verlet Fabric & Strain Heatmap | Mode 2 · Torn Cloth Colliding With Hand-Drawn Ink |
 |---|---|
-| ![Mode 1 3D World Grounded Dam](docs/assets/mode1-3d-world-dam.png)<br>*3D Dam crest built from the plan card above with Poly Haven CC0 textures/HDRI, patrolling guards, and mission HUD (`99.65%` cached · `$0.276`).* | ![Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap](docs/assets/mode2-excalidraw-fabric-tear.gif)<br>*Wrapping the real Excalidraw monorepo (`1.56M` tok, `100.0%` cached): grab any converted rectangle to stretch, glow red under strain, rip holes, and lower tear strength live.* |
-| **Mode 2 · Torn Cloth Colliding With Hand-Drawn Ink** | **Mode 2 + `SPxF` · Live 4-Mode WebGL2 Optical Lens** |
-| ![Mode 2 Excalidraw Fabric Collisions on Drawn Stroke](docs/assets/mode2-excalidraw-fabric-collisions.gif)<br>*Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch, drape, and pile right onto the hand-drawn stroke.* | ![Mode 2 Excalidraw Live WebGL2 Optical Lens](docs/assets/mode2-excalidraw-webgl-lens.gif)<br>*Live GPU Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile in real time.* |
+| ![Mode 2 Excalidraw Live Fabric Tearing and Strain Heatmap](docs/assets/mode2-excalidraw-fabric-tear.gif)<br>*Wrapping the real Excalidraw monorepo (`1.56M` tok, `100.0%` cached): grab any converted rectangle to stretch, glow red under strain, rip holes, and lower tear strength live.* | ![Mode 2 Excalidraw Fabric Collisions on Drawn Stroke](docs/assets/mode2-excalidraw-fabric-collisions.gif)<br>*Sketch a wavy line underneath, drop tear strength, and the hanging fabric rips off its pins to catch, drape, and pile right onto the hand-drawn stroke.* |
 
 <p align="center">
   <img src="docs/assets/mode2-spxf-7banks.png" alt="Mode 2 SPxF 7 Prefix Banks 9.59M Hot" width="100%">
   <br>
-  <em><b>Mode 2 + <code>SPxF</code> (<code>9.59M</code> hot tokens across <code>7/7</code> prefix banks):</b> One click on <code>SPxF</code> warms 7 disjoint cached prefix banks on a single API key (<code>100.0%</code> cached on all 6 frozen banks) to build features like the WebGL2 lens above without blowing past 4M context.</em>
+  <em><b>Mode 2 + <code>SPxF</code> (<code>9.59M</code> hot tokens across <code>7/7</code> prefix banks):</b> One click on <code>SPxF</code> warms 7 disjoint cached prefix banks on a single API key (<code>100.0%</code> cached on all 6 frozen banks) to build GPU features like the WebGL2 lens below without blowing past 4M context.</em>
+</p>
+
+<p align="center">
+  <img src="docs/assets/mode2-excalidraw-webgl-lens.gif" alt="Mode 2 Excalidraw Live 4-Mode WebGL2 Optical Lens" width="88%">
+  <br>
+  <em><b>Mode 2 + <code>SPxF</code> (Live 4-Mode WebGL2 Optical Lens):</b> Live GPU Prismatic Glass, Liquid Ripple, and Black Hole Gravity Warp shaders bending both Excalidraw sketches and the fallen fabric pile in real time.</em>
 </p>
 
 <p align="center">
