@@ -57,6 +57,17 @@
         "label": "Tornus Engine & Docs",
         "paths": ["engine", "cli", "examples", "README.md", "ROADMAP.md"],
         "maxTokens": 1000000
+      },
+      {
+        "id": "tornus_3d_playbooks",
+        "label": "WebGPU SDF, GIS & Interactive Foley Playbooks",
+        "paths": [
+          "tornus://playbooks/interactive-spaces-and-foley",
+          "tornus://playbooks/webgpu-sdf-archviz",
+          "tornus://playbooks/real-world-gis-terrain",
+          "tornus://playbooks/webgpu-aaa-pbr-gltf"
+        ],
+        "maxTokens": 120000
       }
     ]
   },
