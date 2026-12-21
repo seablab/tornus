@@ -82,7 +82,7 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
 <p align="center">
   <img src="docs/assets/mode1-starter-courtyard.png" alt="Step 1: Tornus Mode 1 empty sunlit starter courtyard with floating orb and Cache Primed indicator" width="100%">
   <br>
-  <em><b>1. Starter Courtyard (<code>1.62M</code> tok primed in <code>38.1s</code>):</b> Where Mode 1 starts—just an empty sunlit courtyard, stone pillars, and the floating orb in the center, with the whole Three.js / Cannon-es / Tone.js codebase warm in Savant's prefix cache.</em>
+  <em><b>1. Starter Courtyard (<code>1.62M</code> tok primed in <code>38.1s</code>):</b> Where Mode 1 starts—a sunlit travertine courtyard, Doric colonnade, and emerald zellige orb basin with the whole Three.js / Cannon-es / Tone.js codebase warm in Savant's prefix cache. (Screenshot refreshed on Tornus's upgraded WebGPU + SDF renderer; HUD shows <code>$0.000</code> cold rather than the original prime run.)</em>
 </p>
 
 > **↓ Prompt 1 spoken into the empty courtyard** (`99.7%–99.8%` cached · `$0.043` across 2 stages):
@@ -116,7 +116,7 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
 <p align="center">
   <img src="docs/assets/mode1-3d-world-dam.png" alt="After: Mode 1 Grounded 3D GoldenEye Dam Result" width="82%">
   <br>
-  <em><b>After (Grounded 3D Dam Result, <code>1.73M</code> tok):</b> Concrete dam crest, lookout towers, Poly Haven CC0 textures/HDRI sky, patrolling guards, stealth mechanics, and mission HUD built directly from the plan card above.</em>
+  <em><b>After (Grounded 3D Dam Result, <code>1.73M</code> tok):</b> Shuttered concrete dam crest with wet SSR puddles, spillway towers, Poly Haven CC0 crates/barrels and alpine HDRI sky, patrolling guards, stealth mechanics, and mission HUD. (Visuals refreshed on Tornus's upgraded WebGPU + SDF renderer, so the HUD shows <code>$0.000</code> cold; build costs above are from the original live run in <code>bench_receipts.json</code>.)</em>
 </p>
 
 ### Mode 2 · Real Open-Source Excalidraw (`1.56M` tok → `9.59M` `SPxF`)
