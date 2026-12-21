@@ -1,5 +1,9 @@
 import type * as THREE from "three";
+import type { WebGPURenderer } from "three/webgpu";
 import type * as CANNON from "cannon-es";
+import type { TornusGraphicsRig } from "./graphics";
+import type { TornusMaterialsKit } from "./materials";
+import type { InteriorPortalZone, SdfPrimitiveSpec, SdfVolumeBounds, TornusSdfField } from "./sdfField";
 import type {
   FirstPersonWeaponHandle,
   FirstPersonWeaponOptions,
@@ -326,6 +330,12 @@ export interface ModuleScope {
    * for true isometric/2D/top-down modes). Automatically restores the default PerspectiveCamera on unmount/Undo!
    */
   setActiveCamera(camera: THREE.Camera | null, opts?: { disablePointerLockKey?: boolean }): void;
+  /** Register a 3D Signed Distance Field primitive (box, cylinder, sphere, or CSG subtraction cutout) for soft shadows, AO & weathering; auto-removed on Undo/HMR. */
+  addSdfShape(spec: SdfPrimitiveSpec | SdfPrimitiveSpec[]): void;
+  /** Register an enclosed architectural room/bunker with a window/doorway portal for physical indoor sky occlusion & portal light cones; auto-removed on Undo/HMR. */
+  addInteriorZone(zone: Omit<InteriorPortalZone, "ownerId">): void;
+  /** Override the 3D SDF volume world bounds while this module is mounted; auto-restored on Undo/HMR. */
+  setSdfVolumeBounds(bounds: SdfVolumeBounds): void;
 }
 
 export interface SpeakOptions {
@@ -387,7 +397,10 @@ export interface TornusAiBridge {
 export interface TornusRuntime {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: WebGPURenderer;
+  readonly graphics: TornusGraphicsRig;
+  readonly sdf: TornusSdfField;
+  readonly materials: TornusMaterialsKit;
   readonly physics: CANNON.World;
   readonly audio: TornusAudio;
   readonly ai: TornusAiBridge;

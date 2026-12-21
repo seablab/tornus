@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { WebGPURenderer } from "three/webgpu";
 import * as CANNON from "cannon-es";
 import {
   LAYER1_QUOTAS,
@@ -16,6 +17,9 @@ import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { createAssetBridge } from "./assetClient";
 import { sampleTerrainHeight } from "./builders";
+import { TornusGraphicsRig } from "./graphics";
+import { createTornusMaterials, type TornusMaterialsKit } from "./materials";
+import { TornusSdfField } from "./sdfField";
 import {
   createFirstPersonWeapon as buildFirstPersonWeapon,
   createHumanoid as buildHumanoid,
@@ -122,7 +126,10 @@ function disposeObject3D(root: THREE.Object3D) {
 export class TornusCore implements TornusRuntime {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: WebGPURenderer;
+  readonly graphics: TornusGraphicsRig;
+  readonly sdf: TornusSdfField;
+  readonly materials: TornusMaterialsKit;
   readonly physics: CANNON.World;
   readonly audio = createTornusAudio();
   readonly ai = createAiBridge();
@@ -183,28 +190,30 @@ export class TornusCore implements TornusRuntime {
     this.scene.background = new THREE.Color("#b7d4ec");
 
     this.camera = new THREE.PerspectiveCamera(
-      62,
+      54,
       window.innerWidth / Math.max(1, window.innerHeight),
-      0.1,
-      2_000_000
+      0.15,
+      4500
     );
     this.camera.rotation.order = "YXZ";
     this.activeCamera = this.camera;
     this.scene.add(this.camera);
     this.syncCamera();
 
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new WebGPURenderer({
       canvas: this.canvas,
       antialias: true,
-      logarithmicDepthBuffer: true,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+
+    this.sdf = new TornusSdfField();
+    this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
+    this.materials = createTornusMaterials(this.sdf);
+    this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
     this.assets = createAssetBridge(this.renderer, this.scene);
 
     this.physics = new CANNON.World({
@@ -366,25 +375,38 @@ export class TornusCore implements TornusRuntime {
       centerpiece.suspended = flags.hideCourtyard;
       for (const obj of centerpiece.objects) {
         obj.visible = !flags.hideCourtyard;
+        obj.traverse((child) => {
+          if ((child as THREE.Light).isLight) {
+            child.visible = !flags.hideCourtyard;
+          }
+        });
+      }
+    }
+
+    const lightingMod = this.modules.get("lighting");
+    if (lightingMod && !this.takeoverSuspendedIds.has("lighting")) {
+      for (const el of lightingMod.controlEls) {
+        el.style.display = flags.hideSky ? "none" : "";
       }
     }
 
     const env = this.modules.get("environment");
     if (env && !this.takeoverSuspendedIds.has("environment")) {
       for (const obj of env.objects) {
-        if (obj.name === "meadow_terrain") {
+        if (obj.name === "meadow_terrain" || obj.name.startsWith("meadow_")) {
           obj.visible = !flags.hideMeadow;
-        } else if (obj.name === "starter_sky_dome") {
+        } else if (obj.name === "starter_sky_dome" || obj.name === "tornus_cumulus_layer") {
           obj.visible = !flags.hideSky;
         } else if (
           obj.name === "stone_courtyard" ||
           obj.name === "ambient_motes" ||
-          obj.name.startsWith("courtyard_pillar_")
+          obj.name.startsWith("courtyard_")
         ) {
           obj.visible = !flags.hideCourtyard;
         }
       }
     }
+    this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
     if (env) {
       if ((flags.hideCourtyard || this.takeoverSuspendedIds.has("environment")) && !this.starterBodiesRemoved) {
         for (const pair of env.bodies) {
@@ -1032,6 +1054,19 @@ export class TornusCore implements TornusRuntime {
       setActiveCamera: (camera: THREE.Camera | null, opts?: { disablePointerLockKey?: boolean }) => {
         this.setActiveCamera(id, camera, opts);
       },
+      addSdfShape: (spec) => {
+        if (Array.isArray(spec)) {
+          this.sdf.addShapes(id, spec);
+        } else {
+          this.sdf.addShape(id, spec);
+        }
+      },
+      addInteriorZone: (zone) => {
+        this.sdf.addInteriorZone(id, zone);
+      },
+      setSdfVolumeBounds: (bounds) => {
+        this.sdf.setVolumeBounds(id, bounds);
+      },
     };
 
     this.modules.set(id, record);
@@ -1080,6 +1115,7 @@ export class TornusCore implements TornusRuntime {
         // Ignore cleanup failures
       }
     }
+    this.sdf.clearOwner(id);
     for (const { body } of rec.bodies) {
       this.physics.removeBody(body);
     }
@@ -1179,7 +1215,7 @@ export class TornusCore implements TornusRuntime {
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.graphics.onResize(window.innerWidth, window.innerHeight);
     });
 
     window.addEventListener("keydown", (e) => {
@@ -1547,8 +1583,10 @@ export class TornusCore implements TornusRuntime {
         }
       }
 
+      this.graphics.adaptToFps(this.fps, this.guardrailsMode === "auto");
+
       if (!this.webglCanvasHidden) {
-        this.renderer.render(this.scene, this.activeCamera);
+        this.graphics.render(this.activeCamera);
       }
     };
     this.rafId = requestAnimationFrame(tick);
@@ -1559,6 +1597,8 @@ export class TornusCore implements TornusRuntime {
     for (const id of Array.from(this.modules.keys())) {
       this.unmount(id);
     }
+    this.graphics.dispose();
+    this.sdf.dispose();
     this.renderer.dispose();
   }
 }

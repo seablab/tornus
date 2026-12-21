@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { PMREMGenerator, type WebGPURenderer } from "three/webgpu";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import type {
@@ -51,7 +52,7 @@ function loadTex(
  * and builds ready-to-use PBR materials, PMREM HDRI environments, normalized GLTF models, and 2D image textures.
  */
 export function createAssetBridge(
-  renderer: THREE.WebGLRenderer,
+  renderer: WebGPURenderer,
   scene: THREE.Scene
 ): TornusAssetBridge {
   const bundleCache = new Map<string, Promise<AssetBundle>>();
@@ -59,7 +60,7 @@ export function createAssetBridge(
   const rgbeLoader = new RGBELoader();
   const gltfLoader = new GLTFLoader();
 
-  const maxAniso = Math.min(8, renderer.capabilities?.getMaxAnisotropy?.() || 4);
+  const maxAniso = 8;
 
   async function search(
     query: string,
@@ -150,19 +151,20 @@ export function createAssetBridge(
       }
 
       const normalScale = opts?.normalScale ?? 1.0;
-      const mat = new THREE.MeshStandardMaterial({
+      const matParams: THREE.MeshStandardMaterialParameters = {
         color: opts?.color ?? 0xffffff,
-        map: map ?? undefined,
-        normalMap: normalMap ?? undefined,
         normalScale: new THREE.Vector2(normalScale, normalScale),
-        roughnessMap: roughnessMap ?? undefined,
         roughness: opts?.roughness ?? (roughnessMap ? 1.0 : 0.78),
-        aoMap: aoMap ?? undefined,
         aoMapIntensity: opts?.aoMapIntensity ?? 0.65,
-        metalnessMap: metalnessMap ?? undefined,
         metalness: opts?.metalness ?? (metalnessMap ? 1.0 : 0.05),
         envMapIntensity: opts?.envMapIntensity ?? 1.0,
-      });
+      };
+      if (map) matParams.map = map;
+      if (normalMap) matParams.normalMap = normalMap;
+      if (roughnessMap) matParams.roughnessMap = roughnessMap;
+      if (aoMap) matParams.aoMap = aoMap;
+      if (metalnessMap) matParams.metalnessMap = metalnessMap;
+      const mat = new THREE.MeshStandardMaterial(matParams);
       mat.userData.tornusAsset = {
         id: bundle.id,
         name: bundle.name,
@@ -199,11 +201,11 @@ export function createAssetBridge(
     });
     hdrTexture.mapping = THREE.EquirectangularReflectionMapping;
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
-    const envTarget = pmrem.fromEquirectangular(hdrTexture);
+    const pmrem = new PMREMGenerator(renderer) as unknown as {
+      fromEquirectangularAsync(tex: THREE.Texture): Promise<THREE.RenderTarget>;
+    };
+    const envTarget = await pmrem.fromEquirectangularAsync(hdrTexture);
     const envMap = envTarget.texture;
-    pmrem.dispose();
 
     const prevEnv = scene.environment;
     const prevBg = scene.background;
