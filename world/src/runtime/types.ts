@@ -77,7 +77,7 @@ export type AssetResolution = "1k" | "2k";
 
 export interface AssetSearchHit {
   id: string;
-  provider: "polyhaven" | "wikimedia";
+  provider: "polyhaven" | "ambientcg" | "wikimedia";
   kind: AssetKind;
   name: string;
   description: string;
@@ -93,7 +93,7 @@ export interface AssetSearchHit {
 
 export interface AssetBundle {
   id: string;
-  provider: "polyhaven" | "wikimedia";
+  provider: "polyhaven" | "ambientcg" | "wikimedia";
   kind: AssetKind;
   name: string;
   resolution: AssetResolution;
@@ -114,6 +114,20 @@ export interface AssetBundle {
   };
   files: string[];
   totalBytes: number;
+}
+
+declare global {
+  interface Window {
+    __TORNUS_STANDALONE__?: boolean;
+    __TORNUS_DEFER_BOOT__?: boolean;
+    __TORNUS_DEFAULT_SCENARIO__?: "courtyard" | "dam";
+    __TORNUS_STANDALONE_RESOLVE__?: (opts: {
+      query?: string;
+      id?: string;
+      kind: AssetKind;
+      resolution?: AssetResolution;
+    }) => AssetBundle | null;
+  }
 }
 
 export interface LoadPbrMaterialOptions {

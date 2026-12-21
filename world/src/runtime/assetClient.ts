@@ -67,6 +67,9 @@ export function createAssetBridge(
     kind: AssetKind = "texture",
     limit = 6
   ): Promise<AssetSearchHit[]> {
+    if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+      return [];
+    }
     const resp = await fetch(
       `/api/tornus/assets/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=${encodeURIComponent(String(limit))}`
     );
@@ -83,6 +86,14 @@ export function createAssetBridge(
     kind: AssetKind;
     resolution?: AssetResolution;
   }): Promise<AssetBundle> {
+    if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+      const hit = window.__TORNUS_STANDALONE_RESOLVE__?.(opts) ?? null;
+      if (hit) return Promise.resolve(hit);
+      return Promise.reject(
+        new Error(`Standalone asset not embedded: ${opts.id ?? opts.query ?? opts.kind}`)
+      );
+    }
+
     const key = `${opts.kind}:${opts.resolution ?? "1k"}:${(opts.id ?? "").trim().toLowerCase()}:${(opts.query ?? "").trim().toLowerCase()}`;
     const existing = bundleCache.get(key);
     if (existing) return existing;
@@ -173,7 +184,9 @@ export function createAssetBridge(
       };
       return mat;
     } catch (err) {
-      console.warn(`[Tornus AssetBridge] PBR fallback for "${queryOrId}":`, err);
+      if (typeof window === "undefined" || !window.__TORNUS_STANDALONE__) {
+        console.warn(`[Tornus AssetBridge] PBR fallback for "${queryOrId}":`, err);
+      }
       return new THREE.MeshStandardMaterial({
         color: opts?.fallbackColor ?? opts?.color ?? "#b8b0a2",
         roughness: opts?.roughness ?? 0.78,

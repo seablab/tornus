@@ -7,6 +7,7 @@ import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProvi
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
 import { GeoPipeline } from "./geoPipeline";
+import { exportStandaloneWorldHtml } from "./htmlExporter";
 import { buildHudScript } from "./hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore } from "./hudTheme";
 import { IntentClarifier } from "./intentClarifier";
@@ -348,6 +349,50 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         }
 
         // Safe Malleable HUD presentation endpoints (never touches frozen recovery plane)
+        if (pathname === "/api/tornus/export-html" && req.method === "POST") {
+          if (options.mode !== "world") {
+            sendJson(res, 400, {
+              error: "Standalone single-file HTML export is only available in Tornus Mode 1 (world).",
+            });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const defaultScenario: "courtyard" | "dam" =
+              body?.scenario === "dam" || body?.scenario === "goldeneye" ? "dam" : "courtyard";
+            const maxMb = Number(body?.maxMb);
+            const maxBytes =
+              Number.isFinite(maxMb) && maxMb >= 2
+                ? Math.floor(maxMb * 1024 * 1024)
+                : undefined;
+            const title =
+              typeof body?.title === "string" && body.title.trim() ? body.title.trim() : undefined;
+            const exported = await exportStandaloneWorldHtml({
+              repoRoot: options.repoRoot,
+              defaultScenario,
+              maxBytes,
+              title,
+            });
+            const filename =
+              defaultScenario === "dam" ? "tornus-goldeneye-dam.html" : "tornus-world.html";
+            sendJson(res, 200, {
+              ok: true,
+              filename,
+              byteLength: exported.byteLength,
+              jsBytes: exported.jsBytes,
+              assetRawBytes: exported.assetRawBytes,
+              assetGzipBytes: exported.assetGzipBytes,
+              embeddedAssets: exported.embeddedAssets,
+              skippedAssets: exported.skippedAssets,
+              defaultScenario: exported.defaultScenario,
+              html: exported.html,
+            });
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
         if (pathname === "/api/tornus/hud-theme" && req.method === "GET") {
           sendJson(res, 200, { theme: hudTheme.get() });
           return;

@@ -16,6 +16,24 @@ export function createGeoBridge(): TornusGeoBridge {
       const hit = placeCache.get(key);
       if (hit) return hit;
 
+      if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+        const offline: GeoPlaceSnapshot = {
+          query,
+          displayName: `${query} (offline standalone)`,
+          centerLat: 0,
+          centerLon: 0,
+          radiusMeters,
+          attribution: "Offline standalone fallback",
+          buildings: [],
+          roads: [],
+          landmarks: [],
+          cached: false,
+          fetchedAt: new Date().toISOString(),
+        };
+        placeCache.set(key, offline);
+        return offline;
+      }
+
       const resp = await fetch(
         `/api/geo/place?q=${encodeURIComponent(query)}&radius=${encodeURIComponent(String(radiusMeters))}`
       );
@@ -31,12 +49,28 @@ export function createGeoBridge(): TornusGeoBridge {
 
 export function createAiBridge(): TornusAiBridge {
   const knowledgeCache = new Map<string, KnowledgeDigest>();
+  let offlineTurnCounter = 0;
 
   return {
     async fetchKnowledge(topic: string): Promise<KnowledgeDigest> {
       const key = topic.trim().toLowerCase();
       const hit = knowledgeCache.get(key);
       if (hit) return hit;
+
+      if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+        const offline: KnowledgeDigest = {
+          topic,
+          title: topic,
+          summary: "",
+          extract: "",
+          keyFacts: [],
+          sourceUrl: "",
+          cached: false,
+          fetchedAt: new Date().toISOString(),
+        };
+        knowledgeCache.set(key, offline);
+        return offline;
+      }
 
       const resp = await fetch(`/api/knowledge/fetch?topic=${encodeURIComponent(topic)}`);
       if (!resp.ok) {
@@ -53,6 +87,19 @@ export function createAiBridge(): TornusAiBridge {
       situation: string;
       choices: string[];
     }): Promise<SnapDecisionResult> {
+      if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+        const choices = params.choices.length > 0 ? params.choices : ["idle"];
+        const choice = choices[offlineTurnCounter++ % choices.length] ?? "idle";
+        return {
+          choice,
+          probabilities: { [choice]: 1 },
+          confidence: 1,
+          latencyMs: 0,
+          model: "standalone-offline",
+          fallback: true,
+        };
+      }
+
       const resp = await fetch("/api/npc/decide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -80,6 +127,14 @@ export function createAiBridge(): TornusAiBridge {
       situation: string;
       recentDialogue?: string[];
     }): Promise<NpcSpeakResult> {
+      if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+        return {
+          text: "...",
+          latencyMs: 0,
+          model: "standalone-offline",
+        };
+      }
+
       const resp = await fetch("/api/npc/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -96,6 +151,16 @@ export function createAiBridge(): TornusAiBridge {
     },
 
     async consultSpecialist(question: string) {
+      if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
+        return {
+          answer: "Offline standalone export.",
+          label: "standalone",
+          elapsedMs: 0,
+          cachePct: 0,
+          available: false,
+        };
+      }
+
       const resp = await fetch("/api/tornus/specialist/consult", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

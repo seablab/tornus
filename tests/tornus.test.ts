@@ -19,6 +19,7 @@ import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
 import { buildGeocodeCandidates, latLonToMercatorTile, projectLatLonToMeters } from "../engine/geoPipeline";
 import { resolveUrbanLayout } from "../engine/urbanLayout";
+import { exportStandaloneWorldHtml, STANDALONE_HTML_HARD_LIMIT_BYTES } from "../engine/htmlExporter";
 import { buildHudScript } from "../engine/hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore, sanitizeHudTheme } from "../engine/hudTheme";
 import { parseClarificationJson } from "../engine/intentClarifier";
@@ -2288,4 +2289,37 @@ test("UrbanLayout spatial conflict resolver eliminates overlapping buildings, re
   // CCW rect(10,0,20,8): edge 0 = bottom (street), edge 3 = left (x=10 -> party wall!)
   assert.equal(h2.edgeRoles[0], "street");
   assert.equal(h2.edgeRoles[3], "party");
+});
+
+test("Standalone single-file WebGPU HTML exporter bundles world + gzipped assets strictly under 12 MB and wires HUD control", async () => {
+  const full = await exportStandaloneWorldHtml({
+    repoRoot,
+    defaultScenario: "courtyard",
+  });
+  assert.ok(full.byteLength < STANDALONE_HTML_HARD_LIMIT_BYTES, "Exported HTML must stay strictly under 12 MB");
+  assert.ok(full.jsBytes > 500_000, "Bundled ESM must include Three.js r188 WebGPU + TSL + physics + audio");
+  assert.match(full.html, /<!doctype html>/i);
+  assert.match(full.html, /id="tornus-standalone-assets"/);
+  assert.match(full.html, /id="world-canvas"/);
+
+  // Verify inline <script type="module"> contains zero premature </script closers
+  const modMatch = full.html.match(/<script type="module">([\s\S]*?)<\/script>\s*<\/body>/i);
+  assert.ok(modMatch && modMatch[1].length > 500_000, "Inline module script must be intact until closing </body>");
+  assert.doesNotMatch(modMatch![1], /<\/script/i, "Inline JS must escape any literal </script sequences");
+
+  // Tight cap control (3.0 MB): exporter must enforce custom maxBytes by trimming large asset packs
+  const tightCap = 3 * 1024 * 1024;
+  const compact = await exportStandaloneWorldHtml({
+    repoRoot,
+    defaultScenario: "dam",
+    maxBytes: tightCap,
+  });
+  assert.equal(compact.defaultScenario, "dam");
+  assert.ok(compact.byteLength <= tightCap, `Tight maxBytes (${tightCap}) must be respected (got ${compact.byteLength})`);
+
+  // HUD exposes Export HTML button visible in world mode and hidden in wrap mode
+  const worldHud = buildHudScript("world");
+  const wrapHud = buildHudScript("wrap");
+  assert.match(worldHud, /id="export-html-btn" class="btn-sm" style=""/);
+  assert.match(wrapHud, /id="export-html-btn" class="btn-sm" style="display:none;"/);
 });

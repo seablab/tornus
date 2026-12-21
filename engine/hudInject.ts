@@ -1035,6 +1035,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="spxf-btn" class="btn-sm spxf-btn" style="display:none;" title="Staged Prefix Fusion (SPxF) — expand live Staged Context Set across disjoint prefix banks">SPxF</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
+      <button id="export-html-btn" class="btn-sm" style="${mode === "world" ? "" : "display:none;"}" title="Package the entire live 3D WebGPU world + cached assets into a single <12MB zero-server .html file">Export HTML</button>
       <button id="chat-toggle-btn" class="btn-sm" title="Open or hide the Co-Creation Fork chat drawer">Chat</button>
       <button id="drawer-btn" class="btn-sm">Layers</button>
       <button id="hud-collapse-btn" class="btn-sm" title="Minimize or expand Tornus HUD">−</button>
@@ -1244,6 +1245,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const progressHdr = $("progress-hdr");
   const saveBtn = $("save-btn");
   const undoBtn = $("undo-btn");
+  const exportHtmlBtn = $("export-html-btn");
   const chatToggleBtn = $("chat-toggle-btn");
   const drawerBtn = $("drawer-btn");
   const hudCollapseBtn = $("hud-collapse-btn");
@@ -3838,6 +3840,63 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       }
     } catch {
       // ignore
+    }
+  });
+
+  exportHtmlBtn.addEventListener("click", async () => {
+    if (busy) return;
+    exportHtmlBtn.disabled = true;
+    const prevLabel = exportHtmlBtn.textContent;
+    exportHtmlBtn.textContent = "Packing…";
+    const scenBtn = document.getElementById("tornus-scenario-switch-btn");
+    const activeScenario =
+      scenBtn && scenBtn.textContent && scenBtn.textContent.indexOf("Return") >= 0
+        ? "dam"
+        : "courtyard";
+    startDonut(4000, "Bundling standalone <12 MB WebGPU HTML…", { deterministic: true });
+    thoughtStream.textContent =
+      "Bundling Three.js r188 WebGPU + TSL shaders + physics + gzipped CC0 assets into a single zero-server .html file…";
+    try {
+      const r = await fetch("/api/tornus/export-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: activeScenario }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data || !data.html) {
+        throw new Error((data && data.error) || "Export failed (HTTP " + r.status + ")");
+      }
+      const blob = new Blob([data.html], { type: "text/html;charset=utf-8" });
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = dlUrl;
+      a.download = data.filename || "tornus-world.html";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 10000);
+      const mb = (Number(data.byteLength || 0) / (1024 * 1024)).toFixed(2);
+      const embCount = Array.isArray(data.embeddedAssets) ? data.embeddedAssets.length : 0;
+      finishDonut(
+        true,
+        "Exported " + (data.filename || "tornus-world.html") + " (" + mb + " MB)",
+        "Zero-server standalone WebGPU file downloaded (" +
+          mb +
+          " MB < 12 MB cap · " +
+          embCount +
+          " embedded asset bundle" +
+          (embCount === 1 ? "" : "s") +
+          "). Open directly in any WebGPU browser."
+      );
+    } catch (err) {
+      finishDonut(
+        false,
+        "HTML export failed",
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      exportHtmlBtn.disabled = false;
+      exportHtmlBtn.textContent = prevLabel;
     }
   });
 

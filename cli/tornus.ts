@@ -7,6 +7,7 @@ import { createServer } from "vite";
 import { createHostAdapter } from "../engine/adapter";
 import { KvCacheFabric, type FabricBankSpec } from "../engine/cacheFabric";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
+import { exportStandaloneWorldHtml } from "../engine/htmlExporter";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { loadManifest, type MalleabilityTier } from "../engine/manifest";
@@ -85,6 +86,9 @@ Usage:
 
   tornus bench [--live]
       Run reproducible verification of Stratified Context, Append-Only Cache Preservation, and live Savant+Snap receipts.
+
+  tornus export-html [--out tornus-world.html] [--scenario courtyard|dam] [--max-mb 11.5]
+      Bundle Mode 1 (Live 3D WebGPU World + TSL shaders + cached CC0 assets) into a single <12 MB zero-server .html file.
 `);
 }
 
@@ -487,6 +491,45 @@ async function runBench(args: string[]): Promise<void> {
   console.log("[Bench] Saved receipts to", outPath);
 }
 
+async function runExportHtml(args: string[]): Promise<void> {
+  const rawScenario = (parseFlag(args, "--scenario") ?? "courtyard").trim().toLowerCase();
+  const defaultScenario: "courtyard" | "dam" =
+    rawScenario === "dam" || rawScenario === "goldeneye" ? "dam" : "courtyard";
+  const rawMaxMb = parseFlag(args, "--max-mb");
+  const maxBytes =
+    rawMaxMb && Number.isFinite(Number(rawMaxMb)) && Number(rawMaxMb) >= 2
+      ? Math.floor(Number(rawMaxMb) * 1024 * 1024)
+      : undefined;
+  const title = parseFlag(args, "--title");
+  const defaultName =
+    defaultScenario === "dam" ? "tornus-goldeneye-dam.html" : "tornus-world.html";
+  const outPath = path.resolve(process.cwd(), parseFlag(args, "--out") ?? defaultName);
+
+  const t0 = Date.now();
+  const res = await exportStandaloneWorldHtml({
+    repoRoot,
+    defaultScenario,
+    maxBytes,
+    title,
+  });
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, res.html, "utf-8");
+  const elapsedMs = Date.now() - t0;
+
+  const totalMb = (res.byteLength / (1024 * 1024)).toFixed(2);
+  const jsMb = (res.jsBytes / (1024 * 1024)).toFixed(2);
+  const gzMb = (res.assetGzipBytes / (1024 * 1024)).toFixed(2);
+  console.log(
+    `[Export HTML] Wrote ${outPath} (${totalMb} MB < 12.00 MB cap) in ${elapsedMs}ms\n` +
+      `  Scenario       : ${res.defaultScenario}\n` +
+      `  Minified JS    : ${jsMb} MB (Three.js r188 WebGPU + TSL + Cannon-es + Tone.js + world modules)\n` +
+      `  Embedded Assets: ${res.embeddedAssets.length} bundle(s) (${gzMb} MB gzipped) [${res.embeddedAssets.join(", ") || "none"}]\n` +
+      (res.skippedAssets.length > 0
+        ? `  Omitted (<12MB): ${res.skippedAssets.length} [${res.skippedAssets.join(", ")}]`
+        : `  Omitted (<12MB): 0 (100% of referenced cached assets embedded)`)
+  );
+}
+
 async function main(): Promise<void> {
   const [cmd, ...args] = process.argv.slice(2);
   if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
@@ -503,6 +546,8 @@ async function main(): Promise<void> {
     runInspect(args);
   } else if (cmd === "bench") {
     await runBench(args);
+  } else if (cmd === "export-html") {
+    await runExportHtml(args);
   } else {
     console.error(`Unknown command: ${cmd}`);
     printHelp();

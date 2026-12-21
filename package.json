@@ -16,6 +16,7 @@
     "bench": "tsx cli/tornus.ts bench",
     "playtest": "tsx cli/playtest.ts",
     "check:visual": "tsx cli/visualCheck.ts",
+    "export-html": "tsx cli/tornus.ts export-html",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

@@ -13,8 +13,12 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createServer, type ViteDevServer } from "vite";
+import {
+  exportStandaloneWorldHtml,
+  STANDALONE_HTML_HARD_LIMIT_BYTES,
+} from "../engine/htmlExporter";
 import { tornusVitePlugin } from "../engine/vitePlugin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -297,43 +301,66 @@ async function main(): Promise<void> {
   console.log("✔ Visual scorer failing controls verified (black, blown-white, and unshifted-underwater rejected)");
 
   const args = process.argv.slice(2);
+  const standaloneMode = args.includes("--standalone");
   const outDir = path.resolve(
     process.cwd(),
-    parseArg(args, "--out-dir") ?? path.join(repoRoot, ".tornus-cache", "visual-check")
+    parseArg(args, "--out-dir") ??
+      path.join(repoRoot, ".tornus-cache", standaloneMode ? "visual-check-standalone" : "visual-check")
   );
   const width = Number(parseArg(args, "--width") ?? 1440) || 1440;
   const height = Number(parseArg(args, "--height") ?? 900) || 900;
   fs.mkdirSync(outDir, { recursive: true });
 
-  const server = await createServer({
-    configFile: false,
-    root: path.join(repoRoot, "world"),
-    logLevel: "error",
-    resolve: {
-      alias: [
-        {
-          find: /^three$/,
-          replacement: path.join(repoRoot, "node_modules/three/build/three.webgpu.js"),
-        },
+  let server: ViteDevServer | null = null;
+  let baseUrl: string;
+
+  if (standaloneMode) {
+    const exported = await exportStandaloneWorldHtml({
+      repoRoot,
+      defaultScenario: "courtyard",
+    });
+    if (exported.byteLength >= STANDALONE_HTML_HARD_LIMIT_BYTES) {
+      throw new Error(`Standalone HTML exceeded 12 MB ceiling: ${exported.byteLength} bytes`);
+    }
+    const htmlPath = path.join(outDir, "tornus-world-standalone.html");
+    fs.writeFileSync(htmlPath, exported.html, "utf-8");
+    baseUrl = pathToFileURL(htmlPath).href;
+    console.log(
+      `✔ Exported offline standalone HTML: ${(exported.byteLength / (1024 * 1024)).toFixed(
+        2
+      )} MB (<12.00 MB cap, ${exported.embeddedAssets.length} embedded asset bundles, 0 HTTP servers) -> ${baseUrl}`
+    );
+  } else {
+    server = await createServer({
+      configFile: false,
+      root: path.join(repoRoot, "world"),
+      logLevel: "error",
+      resolve: {
+        alias: [
+          {
+            find: /^three$/,
+            replacement: path.join(repoRoot, "node_modules/three/build/three.webgpu.js"),
+          },
+        ],
+      },
+      server: {
+        port: 0,
+        host: "127.0.0.1",
+        strictPort: false,
+        fs: { allow: [repoRoot] },
+      },
+      plugins: [
+        tornusVitePlugin({
+          mode: "world",
+          repoRoot,
+        }),
       ],
-    },
-    server: {
-      port: 0,
-      host: "127.0.0.1",
-      strictPort: false,
-      fs: { allow: [repoRoot] },
-    },
-    plugins: [
-      tornusVitePlugin({
-        mode: "world",
-        repoRoot,
-      }),
-    ],
-  });
-  await server.listen();
-  const addr = server.httpServer?.address();
-  const port = typeof addr === "object" && addr ? addr.port : 5173;
-  const baseUrl = `http://127.0.0.1:${port}/`;
+    });
+    await server.listen();
+    const addr = server.httpServer?.address();
+    const port = typeof addr === "object" && addr ? addr.port : 5173;
+    baseUrl = `http://127.0.0.1:${port}/`;
+  }
 
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-visual-chrome-"));
   const chrome = spawn(
@@ -363,7 +390,9 @@ async function main(): Promise<void> {
       await Promise.race([exited, sleep(3500)]);
     }
     fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 120 });
-    await server.close();
+    if (server) {
+      await server.close();
+    }
   };
 
   try {

@@ -27,14 +27,19 @@ function moduleIdFromPath(path: string): string {
   return base.replace(/\.(ts|tsx|js|jsx)$/, "");
 }
 
-const initialModules = import.meta.glob<ModuleExport>("./modules/*.ts", { eager: true });
-
 declare global {
   interface Window {
     __TORNUS_MODULE_REFS__?: Map<string, WorldModule>;
     __TORNUS_LOAD_SCENARIO__?: (name: "courtyard" | "dam") => Promise<void>;
+    __TORNUS_PREBUNDLED_MODULES__?: Record<string, ModuleExport>;
   }
 }
+
+const initialModules: Record<string, ModuleExport> =
+  window.__TORNUS_PREBUNDLED_MODULES__ ??
+  (typeof import.meta.glob === "function"
+    ? import.meta.glob<ModuleExport>("./modules/*.ts", { eager: true })
+    : {});
 
 const prevRefs = (window.__TORNUS_MODULE_REFS__ ??= new Map<string, WorldModule>());
 
@@ -113,14 +118,26 @@ async function syncModules(entries: Record<string, ModuleExport>, isHotSwap: boo
 
   ensureScenarioSwitchControl();
   const params = new URLSearchParams(window.location.search);
-  const requested = (params.get("scenario") ?? params.get("scene") ?? "").toLowerCase();
+  const requested = (
+    params.get("scenario") ??
+    params.get("scene") ??
+    window.__TORNUS_DEFAULT_SCENARIO__ ??
+    ""
+  ).toLowerCase();
   if (!isHotSwap && (requested === "dam" || requested === "goldeneye")) {
     await loadBuiltInScenario("dam");
   }
 }
 
+export async function bootWorld(customEntries?: Record<string, ModuleExport>): Promise<void> {
+  const entries = customEntries ?? window.__TORNUS_PREBUNDLED_MODULES__ ?? initialModules;
+  await syncModules(entries, Boolean(import.meta.hot?.data?.booted));
+}
+
 // Mount initial world modules (runs on initial boot and on glob-level HMR updates when new files are created/deleted)
-void syncModules(initialModules, Boolean(import.meta.hot?.data?.booted));
+if (!window.__TORNUS_DEFER_BOOT__) {
+  void bootWorld();
+}
 
 if (import.meta.hot) {
   import.meta.hot.data.booted = true;
