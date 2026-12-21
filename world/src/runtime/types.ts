@@ -305,6 +305,234 @@ export interface SpatialSceneReport {
   warnings: string[];
 }
 
+export type Vec3Input =
+  | readonly [number, number, number]
+  | { readonly x: number; readonly y: number; readonly z: number };
+
+export interface BoneChainPoseSample {
+  /** Monotonically increasing timestamp or frame number (supports fractional exposure times). */
+  time: number;
+  /** Ordered 3D joint positions along one rigid chain in model or world space before projection. */
+  joints: readonly Vec3Input[];
+}
+
+export interface BoneChainAuditOptions {
+  /** Allowed percentage link-length drift from the reference pose before flagging failure (default 1.0%). */
+  maxDriftPct?: number;
+}
+
+export interface BoneChainRegistrationOptions {
+  /** Allowed percentage link-length drift from initial world link lengths (default 1.0%). */
+  maxDriftPct?: number;
+}
+
+export interface BoneChainLinkDrift {
+  linkIndex: number;
+  label: string;
+  referenceLength: number;
+  observedLength: number;
+  peakDriftPct: number;
+  peakTime: number;
+  exceeded: boolean;
+}
+
+export interface BoneChainAuditReport {
+  passed: boolean;
+  sampleCount: number;
+  maxDriftPct: number;
+  worstDriftPct: number;
+  worstLinkIndex: number;
+  links: BoneChainLinkDrift[];
+  warnings: string[];
+}
+
+export interface KinematicsChainDiagnostic {
+  chainId: string;
+  moduleId: string;
+  jointCount: number;
+  sampleCount: number;
+  maxDriftPct: number;
+  worstDriftPct: number;
+  worstLinkIndex: number;
+  passed: boolean;
+  links: BoneChainLinkDrift[];
+}
+
+export interface KinematicsSceneReport {
+  chainCount: number;
+  driftedChains: string[];
+  chains: KinematicsChainDiagnostic[];
+  warnings: string[];
+}
+
+export interface AttentionLeadState {
+  gazeAngle: number;
+  gazeVelocity: number;
+  headAngle: number;
+  headVelocity: number;
+  torsoAngle: number;
+  torsoVelocity: number;
+}
+
+export interface AttentionLeadOptions {
+  /** Natural frequency (rad/s) for rapid eye/glance acquisition (default 28). */
+  gazeOmega?: number;
+  /** Natural frequency (rad/s) for secondary head turn (default 10.5). */
+  headOmega?: number;
+  /** Natural frequency (rad/s) for delayed torso/coat follow-through (default 4.2). */
+  torsoOmega?: number;
+  /** Fraction `0..1` of relative gaze delta absorbed by the head turn (default 1.0). */
+  headFollowRatio?: number;
+  /** Fraction `0..1` of relative gaze delta absorbed by torso yaw (default 1.0). */
+  torsoFollowRatio?: number;
+}
+
+export interface ScreenMotionFrameSample {
+  frame: number;
+  worldPos: Vec3Input;
+  camera?: THREE.Camera;
+  screenX?: number;
+  screenY?: number;
+  inFrustum?: boolean;
+}
+
+export interface ScreenMotionAuditOptions {
+  viewportWidth?: number;
+  viewportHeight?: number;
+  /** Maximum allowed ratio of peak single-frame screen step to median screen step (default 3.2). */
+  maxJumpRatio?: number;
+  /** Minimum normalized viewport step (`0..1`) before flagging a screen-space leap (default 0.035). */
+  minFlagStepNorm?: number;
+}
+
+export interface ScreenMotionAuditReport {
+  passed: boolean;
+  frameCount: number;
+  outOfFrustumFrames: number;
+  medianScreenStepNorm: number;
+  maxScreenStepNorm: number;
+  medianScreenStepPx: number;
+  maxScreenStepPx: number;
+  maxWorldStepMeters: number;
+  jumpRatio: number;
+  worstStepFrame: number;
+  warnings: string[];
+}
+
+export interface MotionTrackObservation {
+  shot: string;
+  frame: number;
+  feature: string;
+  target: number | null;
+  before: number | null;
+  after: number | null;
+}
+
+export interface MotionTrackPeakMark {
+  frame: number;
+  amount: number;
+  target: number;
+  before: number;
+  after: number;
+  previousFrame?: {
+    frame: number;
+    target: number;
+    before: number;
+    after: number;
+  };
+}
+
+export interface MotionTrackErrorSummary {
+  medianAbs: number;
+  p90Abs: number;
+  medianSigned: number;
+  worstError: MotionTrackPeakMark | null;
+  worstStepEnding: MotionTrackPeakMark | null;
+}
+
+export interface MotionTrackComparisonReport {
+  shot: string;
+  feature: string;
+  pairedCount: number;
+  rowCount: number;
+  unpairedFrames: number[];
+  unlistedRanges: Array<[number, number]>;
+  before: MotionTrackErrorSummary | null;
+  after: MotionTrackErrorSummary | null;
+  largestRegression: MotionTrackPeakMark | null;
+}
+
+export interface LocalEnamelSample {
+  primer: number;
+  metal: number;
+  dx: number;
+  dy: number;
+  bead: number;
+  grain: number;
+}
+
+export interface TornusKinematicsKit {
+  /** Audit a rigid joint chain across pose samples and fail if any link length drifts beyond `maxDriftPct` (default 1%). */
+  auditBoneChain(samples: readonly BoneChainPoseSample[], opts?: BoneChainAuditOptions): BoneChainAuditReport;
+  /** Reconstruct exact 3D joint positions from unit directions and fixed rest lengths (0% bone-length drift). */
+  solveRigidChainPositions(
+    root: Vec3Input,
+    linkDirections: readonly Vec3Input[],
+    linkLengths: readonly number[]
+  ): Array<[number, number, number]>;
+  /** Step a 3-stage `gaze -> head -> torso` critically damped attention cascade with shortest-arc wrapping. */
+  stepAttentionLeadChain(
+    state: AttentionLeadState,
+    targetAngleRad: number,
+    dtSec: number,
+    opts?: AttentionLeadOptions
+  ): AttentionLeadState;
+  /** Audit a moving subject in both world coordinates and projected camera screen coordinates for 1-frame leaps. */
+  auditScreenMotionTrack(
+    frames: readonly ScreenMotionFrameSample[],
+    opts?: ScreenMotionAuditOptions
+  ): ScreenMotionAuditReport;
+  /** Compare `before` and `after` scalar feature tracks against `target`, surfacing p90, step jumps, and single-frame regressions. */
+  compareMotionTracks(rows: readonly MotionTrackObservation[]): MotionTrackComparisonReport[];
+  /** Deterministic CPU mirror of part-local weathered enamel, scratches, and water beads (`10 cm` scale in meters). */
+  sampleLocalEnamelCoat(localXYMeters: readonly [number, number], partSeed: number): LocalEnamelSample;
+  /** Rotate a part-local 2D surface slope `(dx, dy)` back into world/lighting space by `angleRad`. */
+  rotateLocalSlopeToWorld2D(slopeXY: readonly [number, number], angleRad: number): [number, number];
+  /** Inspect live bone-length drift across all `scope.registerBoneChain(...)` articulated chains. */
+  inspect(opts?: { moduleId?: string }): KinematicsSceneReport;
+}
+
+export type ContactFoleyMaterial = "metal" | "stone" | "wood" | "wet_asphalt" | "cloth_foliage";
+export type ContactFoleyPhase = "strike" | "loaded_damping" | "slip" | "release";
+
+export interface ContactFoleyOptions {
+  material?: ContactFoleyMaterial;
+  phase?: ContactFoleyPhase;
+  /** Normal impact speed in m/s (default 1.4). */
+  approachSpeed?: number;
+  /** Normalized sustained contact load `0..1` (default 0.55). */
+  pressure?: number;
+  /** Tangential scraping/scuff speed in m/s (default 0). */
+  tangentialSlip?: number;
+  /** Distance from active camera/listener in meters for level & high-frequency rolloff (default 1.5). */
+  distanceMeters?: number;
+  /** True when line-of-sight to the listener is obstructed by walls/floors (applies physical low-pass muffling). */
+  occluded?: boolean;
+  /** Monotonic stroke/step counter so consecutive strokes vary naturally without sounding like a motor. */
+  strokeIndex?: number;
+}
+
+export interface ComputedContactFoleyProfile {
+  material: ContactFoleyMaterial;
+  phase: ContactFoleyPhase;
+  baseFreqHz: number;
+  filterCutoffHz: number;
+  decaySec: number;
+  gainDb: number;
+  membraneWeight: number;
+  noiseWeight: number;
+}
+
 export type ControlSpec =
   | {
       id: string;
@@ -428,6 +656,11 @@ export interface ModuleScope {
   addInteriorZone(zone: Omit<InteriorPortalZone, "ownerId">): void;
   /** Override the 3D SDF volume world bounds while this module is mounted; auto-restored on Undo/HMR. */
   setSdfVolumeBounds(bounds: SdfVolumeBounds): void;
+  /**
+   * Register an articulated rigid joint chain (`>= 2` `THREE.Object3D` pivots/tips) for automatic post-update
+   * link-length drift verification (`maxDriftPct` default `1.0%`); auto-cleaned on HMR swap/Undo.
+   */
+  registerBoneChain(chainId: string, joints: readonly THREE.Object3D[], opts?: BoneChainRegistrationOptions): void;
 }
 
 export interface SpeakOptions {
@@ -446,6 +679,8 @@ export interface TornusAudio {
   playMaterialize(): void;
   playBeep(freq?: number, duration?: number): void;
   playImpact(strength?: number): void;
+  /** Synthesize physical contact foley (`strike`, `loaded_damping`, `slip`, `release`) coupled to surface speed, load, distance & occlusion. */
+  playContactFoley(opts: ContactFoleyOptions): void;
   playChime(notes?: string[]): void;
   /** Speak aloud via Web Speech API with real onStart/onEnd lifecycle callbacks and completion Promise. */
   speak(text: string, opts?: SpeakOptions): Promise<void>;
@@ -493,6 +728,7 @@ export interface TornusRuntime {
   readonly graphics: TornusGraphicsRig;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
+  readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio: TornusAudio;
   readonly ai: TornusAiBridge;
@@ -527,6 +763,8 @@ export interface TornusRuntime {
   };
   /** Zero-render CPU spatial, ground-clearance, support, overlap, and camera-frustum query across mounted solid scene objects. */
   inspectSpatial(opts?: SpatialInspectOptions): SpatialSceneReport;
+  /** Zero-render CPU rigid bone-length drift inspection across mounted `scope.registerBoneChain(...)` articulated chains. */
+  inspectKinematics(opts?: { moduleId?: string }): KinematicsSceneReport;
   /**
    * Hand camera/movement control to a vehicle, RTS, racing, or third-person module (disables ground snapping, ±75m walk clamp, and default drag-look).
    * Pass `{ disablePointerLockKey: true }` if your module uses the `F` key or custom cursor interactions. Automatically released on unmount/hot-swap!

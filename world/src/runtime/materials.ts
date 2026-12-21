@@ -24,9 +24,11 @@ import {
   min,
   mix,
   mul,
+  normalGeometry,
   normalWorld,
   normalWorldGeometry,
   normalize,
+  positionLocal,
   positionWorld,
   pow,
   screenUV,
@@ -38,9 +40,11 @@ import {
   texture,
   time,
   transformNormalByViewMatrix,
+  transformNormalToView,
   uv,
   vec2,
   vec3,
+  vec4,
   viewportDepthTexture,
   viewportLinearDepth,
   viewportSharedTexture,
@@ -128,6 +132,25 @@ export interface PhysicalWaterMaterialOptions {
   causticsIntensity?: number;
   /** Shoreline contact foam intensity `0..1` (default 0.55; lower e.g. 0.14 for calm architectural reflecting pools). */
   foamStrength?: number;
+}
+
+export interface WeatheredEnamelMaterialOptions {
+  /** Primary painted enamel / lacquer coat color (default deep marine enamel `"#0a2a46"`). */
+  baseColor?: THREE.ColorRepresentation;
+  /** Exposed dark primer color along chipped paint margins (default `"#1b2126"`). */
+  primerColor?: THREE.ColorRepresentation;
+  /** Bare substrate metal color in deep scores and worn lips (default brass/steel `"#8e5f2e"`). */
+  metalColor?: THREE.ColorRepresentation;
+  /** Stable per-part integer seed so adjacent moving blades/doors never share identical clone scratches (default 1). */
+  partSeed?: number;
+  /** Spatial frequency multiplier in part-local meter space (`1.0` = 10 cm reference scale from `enamel.hpp`). */
+  scale?: number;
+  /** Overall paint chipping and tapered scratch exposure `0..1` (default 0.62). */
+  wear?: number;
+  /** Hydrophobic rounded surface water bead coverage `0..1` (default 0.45). */
+  droplets?: number;
+  /** Base enamel coat roughness `0.04..0.75` (default 0.16). */
+  roughness?: number;
 }
 
 function colorVec3(input: THREE.ColorRepresentation): Node<"vec3"> {
@@ -224,6 +247,7 @@ export interface TornusMaterialsKit {
   createDressedStoneMaterial(opts?: DressedStoneMaterialOptions): MeshPhysicalNodeMaterial;
   createStochasticTerrainMaterial(opts?: StochasticTerrainMaterialOptions): MeshPhysicalNodeMaterial;
   createPhysicalWaterMaterial(opts?: PhysicalWaterMaterialOptions): MeshPhysicalNodeMaterial;
+  createWeatheredEnamelMaterial(opts?: WeatheredEnamelMaterialOptions): MeshPhysicalNodeMaterial;
 }
 
 export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
@@ -848,12 +872,170 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     return mat;
   }
 
+  /**
+   * 6. Part-Local Weathered Enamel, Tapered Scratches & Hydrophobic Water Beads (`positionLocal` TSL).
+   * Adapted from `petergpt/cpp-3d-styles` (`examples/wet-enamel/enamel.hpp`, MIT License):
+   * evaluates paint grain, primer chips, tapered bare-metal scores, and rounded water droplets strictly
+   * in the moving mesh's own local coordinates (`positionLocal` + `partSeed`) and transforms perturbed
+   * local bevel/droplet normals through `modelViewMatrix` via `transformNormalToView` so wear rides
+   * rotating blades, doors, instruments, and vehicles while highlights stay anchored to world lights.
+   */
+  function createWeatheredEnamelMaterial(opts?: WeatheredEnamelMaterialOptions): MeshPhysicalNodeMaterial {
+    const mat = new MeshPhysicalNodeMaterial();
+    const paintCol = colorVec3(opts?.baseColor ?? "#0a2a46");
+    const primerCol = colorVec3(opts?.primerColor ?? "#1b2126");
+    const metalCol = colorVec3(opts?.metalColor ?? "#8e5f2e");
+    const partSeed = Math.max(0, Math.floor(opts?.partSeed ?? 1));
+    const unitScale = Math.max(0.1, opts?.scale ?? 1.0) * 10.0; // 1 unit = 10 cm = 0.10 m
+    const wearAmt = THREE.MathUtils.clamp(opts?.wear ?? 0.62, 0, 1);
+    const dropletAmt = THREE.MathUtils.clamp(opts?.droplets ?? 0.45, 0, 1);
+    const baseRough = THREE.MathUtils.clamp(opts?.roughness ?? 0.16, 0.04, 0.75);
+
+    const seedOffset = vec2((partSeed * 17.371) % 97.0, (partSeed * 41.839) % 89.0);
+
+    // Triplanar local-space 2D coordinate (zero world-space swimming on rotating/moving parts!)
+    const localPlaneUv = Fn(() => {
+      const an = abs(normalGeometry);
+      const p = mul(positionLocal, unitScale);
+      const uvXY = vec2(p.x, p.y);
+      const uvXZ = vec2(p.x, p.z);
+      const uvZY = vec2(p.z, p.y);
+      const horizOrSide = mix(uvXY, uvXZ, step(an.z, an.y));
+      const picked = mix(horizOrSide, uvZY, step(max(an.y, an.z), an.x));
+      return add(picked, seedOffset);
+    })();
+
+    // Pack (primerMask, metalMask, bead, grain) into vec4 and (dx, dy) into vec2 as pure WGSL vector nodes
+    const enamelCoatNode = Fn(() => {
+      const p = vec2(localPlaneUv);
+      const grain = valueNoise2(mul(p, 38.0));
+      const mottling = fbm2(mul(p, 9.5));
+      const macro = valueNoise2(mul(p, 2.4));
+
+      const chipThreshold = 0.96 - wearAmt * 0.28;
+      const chips = smoothstep(
+        chipThreshold,
+        chipThreshold + 0.18,
+        add(add(mul(grain, 0.46), mul(mottling, 0.33)), mul(macro, 0.21))
+      );
+
+      const scoreGrid = mul(p, 3.2);
+      const cellId = floor(scoreGrid);
+      const cellLocal = sub(fract(scoreGrid), 0.5);
+      const cellRnd = hash22(add(cellId, vec2(partSeed * 3.1, partSeed * 7.7)));
+      const slant = sub(mul(cellRnd.y, 1.65), 0.825);
+      const reach = add(0.14, mul(hash22(add(cellId, vec2(1.0, 5.0))).x, 0.28));
+      const along = clamp(divConst(cellLocal.x, 0.32), -1.0, 1.0);
+      const taper = max(float(0.0), sub(1.0, mul(along, along)));
+      const cut = add(sub(cellLocal.y, mul(slant, cellLocal.x)), mul(0.05, mul(along, along)));
+      const halfWidth = mul(add(0.006, mul(0.018, mul(cellRnd.x, cellRnd.x))), taper);
+      const activeMask = mul(step(0.62 - wearAmt * 0.18, cellRnd.x), step(abs(cellLocal.x), reach));
+      const scratch = mul(
+        activeMask,
+        mul(sub(1.0, smoothstep(mul(halfWidth, 0.25), add(halfWidth, 0.012), abs(cut))), cellRnd.x)
+      );
+
+      const totalWear = mul(max(chips, scratch), wearAmt);
+      const primerMask = smoothstep(0.18, 0.54, totalWear);
+      const metalMask = smoothstep(0.52, 0.86, totalWear);
+
+      const beadGrid = mul(p, 16.0);
+      const bCell = floor(beadGrid);
+      const bRnd = hash22(add(bCell, vec2(14.0 + partSeed, 29.0)));
+      const bCenter = add(vec2(0.32, 0.32), mul(hash22(add(bCell, vec2(3.0, 7.0))), 0.36));
+      const bRadius = add(0.08, mul(0.22, bRnd.x));
+      const bDelta = mul(sub(fract(beadGrid), bCenter), float(1.0).div(bRadius));
+      const bDistSq = dot(bDelta, bDelta);
+      const beadActive = mul(step(1.02 - dropletAmt * 0.42, bRnd.x), step(bDistSq, 1.0));
+      const bead = mul(beadActive, sub(1.0, smoothstep(0.54, 1.0, bDistSq)));
+
+      return vec4(primerMask, metalMask, bead, grain);
+    })();
+
+    const enamelSlopeNode = Fn(() => {
+      const p = vec2(localPlaneUv);
+      const grain = enamelCoatNode.w;
+      const mottling = fbm2(mul(p, 9.5));
+
+      const scoreGrid = mul(p, 3.2);
+      const cellId = floor(scoreGrid);
+      const cellLocal = sub(fract(scoreGrid), 0.5);
+      const cellRnd = hash22(add(cellId, vec2(partSeed * 3.1, partSeed * 7.7)));
+      const slant = sub(mul(cellRnd.y, 1.65), 0.825);
+      const reach = add(0.14, mul(hash22(add(cellId, vec2(1.0, 5.0))).x, 0.28));
+      const along = clamp(divConst(cellLocal.x, 0.32), -1.0, 1.0);
+      const taper = max(float(0.0), sub(1.0, mul(along, along)));
+      const cut = add(sub(cellLocal.y, mul(slant, cellLocal.x)), mul(0.05, mul(along, along)));
+      const halfWidth = mul(add(0.006, mul(0.018, mul(cellRnd.x, cellRnd.x))), taper);
+      const activeMask = mul(step(0.62 - wearAmt * 0.18, cellRnd.x), step(abs(cellLocal.x), reach));
+      const scratch = mul(
+        activeMask,
+        mul(sub(1.0, smoothstep(mul(halfWidth, 0.25), add(halfWidth, 0.012), abs(cut))), cellRnd.x)
+      );
+
+      const beadGrid = mul(p, 16.0);
+      const bCell = floor(beadGrid);
+      const bRnd = hash22(add(bCell, vec2(14.0 + partSeed, 29.0)));
+      const bCenter = add(vec2(0.32, 0.32), mul(hash22(add(bCell, vec2(3.0, 7.0))), 0.36));
+      const bRadius = add(0.08, mul(0.22, bRnd.x));
+      const bDelta = mul(sub(fract(beadGrid), bCenter), float(1.0).div(bRadius));
+      const bead = enamelCoatNode.z;
+
+      const wallSign = clamp(cut.div(add(mul(halfWidth, 0.35), 0.002)), -1.0, 1.0);
+      const scratchWall = mul(mul(0.38 * wearAmt, scratch), wallSign);
+      const baseDx = add(mul(0.03, sub(grain, 0.5)), mul(scratchWall, mul(slant, -1.0)));
+      const baseDy = add(mul(0.032, sub(mottling, 0.5)), scratchWall);
+      const hasBead = step(0.02, bead);
+      const dx = mix(baseDx, mul(bDelta.x, mul(bead, -0.72)), hasBead);
+      const dy = mix(baseDy, mul(bDelta.y, mul(bead, -0.72)), hasBead);
+      return vec2(dx, dy);
+    })();
+
+    const sdfInfo = sdf.sampleAnalyticInteriorNode(positionWorld, normalWorld);
+
+    mat.colorNode = Fn(() => {
+      const grainShade = add(0.84, mul(0.3, enamelCoatNode.w));
+      const painted = mix(mul(paintCol, grainShade), primerCol, enamelCoatNode.x);
+      const exposed = mix(painted, mul(metalCol, add(0.72, mul(0.5, enamelCoatNode.w))), enamelCoatNode.y);
+      return mul(exposed, sub(1.0, mul(0.18, enamelCoatNode.z)));
+    })();
+
+    mat.aoNode = min(sdfInfo.x, sdfInfo.y);
+    mat.roughnessNode = Fn(() => {
+      const rPrimer = mix(float(baseRough), float(0.58), enamelCoatNode.x);
+      const rMetal = mix(rPrimer, float(0.24), enamelCoatNode.y);
+      return clamp(mix(rMetal, float(0.035), enamelCoatNode.z), 0.03, 0.92);
+    })();
+    mat.metalnessNode = clamp(mul(enamelCoatNode.y, 0.92), 0.0, 1.0);
+    mat.clearcoatNode = clamp(
+      max(sub(float(0.85), mul(enamelCoatNode.x, 0.7)), enamelCoatNode.z),
+      0.0,
+      1.0
+    );
+    mat.clearcoatRoughnessNode = mix(float(0.09), float(0.02), enamelCoatNode.z);
+
+    mat.normalNode = Fn(() => {
+      const nLoc = normalize(normalGeometry);
+      const an = abs(nLoc);
+      const refAxis = mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), step(0.9, an.y));
+      const tLoc = normalize(cross(refAxis, nLoc));
+      const bLoc = normalize(cross(nLoc, tLoc));
+      const perturbedLocal = normalize(
+        add(add(nLoc, mul(tLoc, enamelSlopeNode.x)), mul(bLoc, enamelSlopeNode.y))
+      );
+      return transformNormalToView(perturbedLocal);
+    })();
+
+    return mat;
+  }
+
   return {
     createSdfTileMaterial,
     createPouredConcreteMaterial,
     createDressedStoneMaterial,
     createStochasticTerrainMaterial,
     createPhysicalWaterMaterial,
+    createWeatheredEnamelMaterial,
   };
 }
 

@@ -61,9 +61,10 @@
       },
       {
         "id": "tornus_3d_playbooks",
-        "label": "WebGPU SDF, GIS & Interactive Foley Playbooks",
+        "label": "WebGPU SDF, GIS, Procedural Animation & Interactive Foley Playbooks",
         "paths": [
           "tornus://playbooks/interactive-spaces-and-foley",
+          "tornus://playbooks/procedural-animation-and-staging",
           "tornus://playbooks/webgpu-sdf-archviz",
           "tornus://playbooks/real-world-gis-terrain",
           "tornus://playbooks/webgpu-aaa-pbr-gltf"

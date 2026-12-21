@@ -685,14 +685,85 @@ async function main(): Promise<void> {
       }
     }
 
+    // Real-GPU WGSL compilation & live rigid-bone drift smoke check for createWeatheredEnamelMaterial + registerBoneChain
+    const enamelProbe = await evaluate<{ ok: boolean; reason?: string; worstDriftPct?: number }>(`(async () => {
+      const core = window.__TORNUS_CORE__;
+      if (!core) return { ok: false, reason: "missing __TORNUS_CORE__" };
+      let probePassed = false;
+      let probeReason = "";
+      let worstDrift = -1;
+      await core.mountOrSwap("__enamel_kinematics_probe__", {
+        name: "__enamel_kinematics_probe__",
+        mount(rt, scope) {
+          const mat = rt.materials.createWeatheredEnamelMaterial({
+            baseColor: "#0a2a46",
+            primerColor: "#1b2126",
+            metalColor: "#8e5f2e",
+            partSeed: 3,
+            wear: 0.68,
+            droplets: 0.52,
+          });
+          const pivotA = rt.createHumanoid({ name: "probe_rig" });
+          let targetMesh = null;
+          pivotA.group.traverse((n) => {
+            if (!targetMesh && n && n.isMesh) targetMesh = n;
+          });
+          if (!targetMesh) {
+            probeReason = "no mesh found for WGSL probe";
+            return;
+          }
+          targetMesh.material = mat;
+          const camPos = rt.getActiveCamera().position;
+          const lookDir = rt.getAimRay().direction;
+          pivotA.group.position.set(
+            camPos.x + lookDir.x * 3.5,
+            camPos.y + lookDir.y * 3.5 - 0.8,
+            camPos.z + lookDir.z * 3.5
+          );
+          scope.addObject(pivotA.group);
+          scope.registerBoneChain("probe_spine", [pivotA.hips, pivotA.torso, pivotA.head], { maxDriftPct: 1.0 });
+          scope.onUpdate((dt, elapsed) => {
+            pivotA.update(dt, { mode: "walk", speed: 1.6 });
+            pivotA.torso.rotation.y = Math.sin(elapsed * 3.0) * 0.35;
+          });
+          scope.onCleanup(() => {
+            mat.dispose();
+            pivotA.dispose();
+          });
+          probePassed = true;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 220));
+      const kin = core.inspectKinematics({ moduleId: "__enamel_kinematics_probe__" });
+      worstDrift = kin.chains[0]?.worstDriftPct ?? -1;
+      const chainOk = kin.chainCount === 1 && kin.driftedChains.length === 0 && worstDrift >= 0 && worstDrift <= 1.0;
+      core.unmount("__enamel_kinematics_probe__");
+      if (!probePassed) return { ok: false, reason: probeReason || "mount failed" };
+      if (!chainOk) return { ok: false, reason: "kinematics chain drift or missing sample", worstDriftPct: worstDrift };
+      return { ok: true, worstDriftPct: worstDrift };
+    })()`);
+
+    let probeOk = enamelProbe.ok;
+    if (!probeOk) {
+      console.error(`✖ Weathered enamel WGSL & live kinematics probe failed: ${enamelProbe.reason ?? "unknown"}`);
+    } else {
+      console.log(
+        `✔ Real-GPU WGSL createWeatheredEnamelMaterial & live bone-chain probe passed (drift=${(
+          enamelProbe.worstDriftPct ?? 0
+        ).toFixed(4)}%, 0 WGSL errors)`
+      );
+    }
+
     const report = {
       timestamp: new Date().toISOString(),
       threeVersion: JSON.parse(fs.readFileSync(path.join(repoRoot, "node_modules/three/package.json"), "utf-8")).version,
       viewport: { width, height },
       consoleErrors,
       webgpuIssues,
+      enamelKinematicsProbe: enamelProbe,
       shots: shotResults,
       allPassed:
+        probeOk &&
         consoleErrors.length === 0 &&
         webgpuIssues.length === 0 &&
         shotResults.every((s) => s.pass),

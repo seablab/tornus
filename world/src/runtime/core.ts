@@ -3,19 +3,23 @@ import { WebGPURenderer } from "three/webgpu";
 import * as CANNON from "cannon-es";
 import {
   LAYER1_QUOTAS,
+  type BoneChainRegistrationOptions,
   type ControlSpec,
   type GuardrailsMode,
+  type KinematicsSceneReport,
   type ModuleScope,
   type PlayerSnapshot,
   type ReplaceStarterSceneOptions,
   type SpatialInspectOptions,
   type SpatialSceneReport,
   type TornusAssetBridge,
+  type TornusKinematicsKit,
   type TornusRuntime,
   type WorldEvent,
   type WorldModule,
 } from "./types";
 import { createEmptySpatialReport, inspectSpatialScene, type SpatialSceneEntryInput } from "./spatialDiagnostics";
+import { createEmptyKinematicsReport, createTornusKinematics, KinematicsRegistry } from "./kinematics";
 import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { createAssetBridge } from "./assetClient";
@@ -102,6 +106,7 @@ export interface RuntimeDiagnostics {
     rotationY?: number;
   }>;
   spatial: SpatialSceneReport;
+  kinematics: KinematicsSceneReport;
   warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
   recentEvents: WorldEvent[];
@@ -134,6 +139,7 @@ export class TornusCore implements TornusRuntime {
   readonly graphics: TornusGraphicsRig;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
+  readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio = createTornusAudio();
   readonly ai = createAiBridge();
@@ -149,6 +155,7 @@ export class TornusCore implements TornusRuntime {
   private readonly recentEvents: WorldEvent[] = [];
   private readonly errors: Array<{ moduleId: string; message: string; timestamp: number }> = [];
   private readonly raycaster = new THREE.Raycaster();
+  private readonly kinematicsRegistry = new KinematicsRegistry();
 
   // Persistent player camera rig (survives every HMR hot-swap!)
   private readonly playerPos = new THREE.Vector3(0, 1.75, 11.5);
@@ -217,6 +224,7 @@ export class TornusCore implements TornusRuntime {
     this.sdf = new TornusSdfField();
     this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
     this.materials = createTornusMaterials(this.sdf);
+    this.kinematics = createTornusKinematics(this.kinematicsRegistry);
     this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
     this.assets = createAssetBridge(this.renderer, this.scene);
 
@@ -690,6 +698,13 @@ export class TornusCore implements TornusRuntime {
     });
   }
 
+  inspectKinematics(opts?: { moduleId?: string }): KinematicsSceneReport {
+    if (this.webglCanvasHidden) {
+      return createEmptyKinematicsReport();
+    }
+    return this.kinematicsRegistry.inspect(opts);
+  }
+
   getDiagnostics(): RuntimeDiagnostics {
     let objectCount = 0;
     let reflectorPasses = 0;
@@ -819,6 +834,10 @@ export class TornusCore implements TornusRuntime {
     for (const sw of spatial.warnings) {
       warnings.push(sw);
     }
+    const kinematics = this.inspectKinematics();
+    for (const kw of kinematics.warnings) {
+      warnings.push(kw);
+    }
 
     return {
       player: this.getPlayerSnapshot(6),
@@ -852,6 +871,7 @@ export class TornusCore implements TornusRuntime {
       lights,
       topObjects,
       spatial,
+      kinematics,
       warnings: warnings.slice(0, 14),
       quotas: LAYER1_QUOTAS,
       recentEvents: this.getRecentEvents(8),
@@ -1097,6 +1117,13 @@ export class TornusCore implements TornusRuntime {
       setSdfVolumeBounds: (bounds) => {
         this.sdf.setVolumeBounds(id, bounds);
       },
+      registerBoneChain: (
+        chainId: string,
+        joints: readonly THREE.Object3D[],
+        opts?: BoneChainRegistrationOptions
+      ) => {
+        this.kinematicsRegistry.registerChain(id, chainId, joints, opts);
+      },
     };
 
     this.modules.set(id, record);
@@ -1146,6 +1173,7 @@ export class TornusCore implements TornusRuntime {
       }
     }
     this.sdf.clearOwner(id);
+    this.kinematicsRegistry.clearOwner(id);
     for (const { body } of rec.bodies) {
       this.physics.removeBody(body);
     }
@@ -1619,6 +1647,7 @@ export class TornusCore implements TornusRuntime {
               for (const fn of rec.updaters) {
                 fn(dt, this.elapsed);
               }
+              this.kinematicsRegistry.sampleModuleChains(rec.id, this.elapsed);
               const modMs = performance.now() - tMod;
               if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
                 rec.slowFrameStrikes++;
