@@ -1038,7 +1038,9 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const maxPoly = Number(parsedUrl.searchParams.get("maxPolycount") ?? 0) || undefined;
             const rawProv = (parsedUrl.searchParams.get("provider") ?? "auto").toLowerCase();
             const provider: AssetProviderId | "auto" =
-              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "wikimedia" ? rawProv : "auto";
+              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "paintedworlds" || rawProv === "wikimedia"
+                ? rawProv
+                : "auto";
             const hits = await assets.search(q, kind, limit, { maxPolycount: maxPoly, provider });
             sendJson(res, 200, { query: q, kind, hits });
           } catch (err) {
@@ -1055,7 +1057,9 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const resolution: AssetResolution = body?.resolution === "2k" ? "2k" : "1k";
             const rawProv = String(body?.provider ?? "auto").toLowerCase();
             const provider: AssetProviderId | "auto" =
-              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "wikimedia" ? rawProv : "auto";
+              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "paintedworlds" || rawProv === "wikimedia"
+                ? rawProv
+                : "auto";
             const maxPolycount = typeof body?.maxPolycount === "number" && body.maxPolycount > 0 ? body.maxPolycount : undefined;
             const bundle = await assets.resolve({
               query: typeof body?.query === "string" ? body.query : undefined,

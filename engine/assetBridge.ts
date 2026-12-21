@@ -5,7 +5,7 @@ import zlib from "node:zlib";
 
 export type AssetKind = "texture" | "hdri" | "model" | "image";
 export type AssetResolution = "1k" | "2k";
-export type AssetProviderId = "polyhaven" | "ambientcg" | "wikimedia";
+export type AssetProviderId = "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
 
 export interface AssetSearchHit {
   id: string;
@@ -96,6 +96,20 @@ interface PolyHavenCatalogEntry {
   thumbnail_url?: string;
 }
 
+export interface PaintedWorldsCatalogEntry {
+  id: string;
+  name: string;
+  collection: string;
+  collectionName: string;
+  category: string;
+  effect: string;
+  tileWidthCm: number;
+  bytes: number;
+  downloadUrl: string;
+  sha256: string;
+  studioUrl: string;
+}
+
 const USER_AGENT = "Tornus-AssetBridge/0.1 (local-runtime-malleable-software; CC0/open-assets)";
 
 const ALLOWED_UPSTREAM_HOSTS = new Set([
@@ -108,7 +122,17 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
   "commons.wikimedia.org",
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
+  "huggingface.co",
+  "kennethfal-painted-worlds.static.hf.space",
+  "cas-bridge.xethub.hf.co",
 ]);
+
+function isAllowedHuggingFaceCdnHost(host: string): boolean {
+  return (
+    host.endsWith(".cdn.hf.co") ||
+    /^cdn-lfs(?:-[a-z0-9-]+)?\.(?:hf\.co|huggingface\.co)$/.test(host)
+  );
+}
 
 /** Minimal pure-Node ZIP central-directory extractor (handles STORE=0 and DEFLATE=8 with zero external deps). */
 export function extractZipEntries(zipBuf: Buffer): Array<{ name: string; data: Buffer }> {
@@ -184,10 +208,394 @@ export function assertAllowedUpstreamUrl(rawUrl: string): URL {
   if (parsed.protocol !== "https:") {
     throw new Error(`Upstream asset URL must use https: (${parsed.protocol})`);
   }
-  if (!ALLOWED_UPSTREAM_HOSTS.has(parsed.hostname.toLowerCase())) {
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_UPSTREAM_HOSTS.has(host) && !isAllowedHuggingFaceCdnHost(host)) {
     throw new Error(`Upstream host "${parsed.hostname}" is not in the Layer-1 Asset Bridge allowlist.`);
   }
   return parsed;
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Buffers(typeBuf: Buffer, dataBuf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < typeBuf.length; i++) {
+    c = CRC32_TABLE[(c ^ typeBuf[i]) & 0xff] ^ (c >>> 8);
+  }
+  for (let i = 0; i < dataBuf.length; i++) {
+    c = CRC32_TABLE[(c ^ dataBuf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, "ascii");
+  const out = Buffer.allocUnsafe(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  typeBuf.copy(out, 4);
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32Buffers(typeBuf, data), 8 + data.length);
+  return out;
+}
+
+export function decodePng8Bit(pngBuf: Buffer): {
+  width: number;
+  height: number;
+  colorType: 0 | 2 | 6;
+  bpp: 1 | 3 | 4;
+  pixels: Uint8Array;
+} | null {
+  if (pngBuf.length < 33 || !pngBuf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let interlace = -1;
+  const idats: Buffer[] = [];
+
+  let pos = 8;
+  while (pos + 12 <= pngBuf.length) {
+    const len = pngBuf.readUInt32BE(pos);
+    const type = pngBuf.subarray(pos + 4, pos + 8).toString("ascii");
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > pngBuf.length) return null;
+    if (type === "IHDR") {
+      if (len < 13) return null;
+      width = pngBuf.readUInt32BE(dataStart);
+      height = pngBuf.readUInt32BE(dataStart + 4);
+      bitDepth = pngBuf[dataStart + 8];
+      colorType = pngBuf[dataStart + 9];
+      const comp = pngBuf[dataStart + 10];
+      const filt = pngBuf[dataStart + 11];
+      interlace = pngBuf[dataStart + 12];
+      if (comp !== 0 || filt !== 0) return null;
+    } else if (type === "IDAT") {
+      idats.push(pngBuf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    bitDepth !== 8 ||
+    interlace !== 0 ||
+    (colorType !== 0 && colorType !== 2 && colorType !== 6) ||
+    idats.length === 0
+  ) {
+    return null;
+  }
+
+  const bpp: 1 | 3 | 4 = colorType === 0 ? 1 : colorType === 2 ? 3 : 4;
+  const stride = width * bpp;
+  const expectedRaw = height * (1 + stride);
+  let raw: Buffer;
+  try {
+    raw = zlib.inflateSync(Buffer.concat(idats));
+  } catch {
+    return null;
+  }
+  if (raw.length < expectedRaw) return null;
+
+  const pixels = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const rawRow = y * (1 + stride);
+    const filter = raw[rawRow];
+    const dstRow = y * stride;
+    const prevRow = (y - 1) * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[rawRow + 1 + i];
+      const a = i >= bpp ? pixels[dstRow + i - bpp] : 0;
+      const b = y > 0 ? pixels[prevRow + i] : 0;
+      const c = y > 0 && i >= bpp ? pixels[prevRow + i - bpp] : 0;
+      let val = x;
+      if (filter === 1) {
+        val = (x + a) & 0xff;
+      } else if (filter === 2) {
+        val = (x + b) & 0xff;
+      } else if (filter === 3) {
+        val = (x + ((a + b) >> 1)) & 0xff;
+      } else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        val = (x + pr) & 0xff;
+      } else if (filter !== 0) {
+        return null;
+      }
+      pixels[dstRow + i] = val;
+    }
+  }
+
+  return { width, height, colorType: colorType as 0 | 2 | 6, bpp, pixels };
+}
+
+export function encodePng8Bit(
+  width: number,
+  height: number,
+  colorType: 0 | 2 | 6,
+  pixels: Uint8Array
+): Buffer {
+  const bpp = colorType === 0 ? 1 : colorType === 2 ? 3 : 4;
+  const stride = width * bpp;
+  const raw = Buffer.allocUnsafe(height * (1 + stride));
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * stride;
+    const dstRow = y * (1 + stride);
+    raw[dstRow] = 1; // Sub filter for compact continuous-tone compression
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? pixels[srcRow + i - bpp] : 0;
+      raw[dstRow + 1 + i] = (pixels[srcRow + i] - a) & 0xff;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const compressed = zlib.deflateSync(raw, { level: 4 });
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    makePngChunk("IHDR", ihdr),
+    makePngChunk("IDAT", compressed),
+    makePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * Convert a DirectX-convention tangent-space normal PNG (`NormalDX`, -Y green)
+ * into an OpenGL-convention normal PNG (`NormalGL`, +Y green) for Three.js / WebGPU.
+ */
+export function convertNormalDxPngToGl(pngBuf: Buffer): Buffer {
+  const decoded = decodePng8Bit(pngBuf);
+  if (!decoded || decoded.bpp < 3) return pngBuf;
+  const { width, height, colorType, bpp, pixels } = decoded;
+  for (let i = 1; i < pixels.length; i += bpp) {
+    pixels[i] = 255 - pixels[i];
+  }
+  return encodePng8Bit(width, height, colorType, pixels);
+}
+
+/**
+ * Unpack an Unreal/glTF-style packed `ORM` PNG (`R=AO, G=Roughness, B=Metallic`)
+ * into three standalone 8-bit grayscale PNGs so `.r == .g == .b` across both Three.js
+ * and custom WebGPU / WebGL shaders.
+ */
+export function splitOrmPngToGrayscaleMaps(
+  pngBuf: Buffer
+): { ao: Buffer; roughness: Buffer; metalness: Buffer } | null {
+  const decoded = decodePng8Bit(pngBuf);
+  if (!decoded || decoded.bpp < 3) return null;
+  const { width, height, bpp, pixels } = decoded;
+  const count = width * height;
+  const ao = new Uint8Array(count);
+  const roughness = new Uint8Array(count);
+  const metalness = new Uint8Array(count);
+  for (let idx = 0, p = 0; idx < count; idx++, p += bpp) {
+    ao[idx] = pixels[p];
+    roughness[idx] = pixels[p + 1];
+    metalness[idx] = pixels[p + 2];
+  }
+  return {
+    ao: encodePng8Bit(width, height, 0, ao),
+    roughness: encodePng8Bit(width, height, 0, roughness),
+    metalness: encodePng8Bit(width, height, 0, metalness),
+  };
+}
+
+function parseCsvRow(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export function parsePaintedWorldsCatalogCsv(csvText: string): Record<string, PaintedWorldsCatalogEntry> {
+  const lines = csvText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return {};
+  const headers = parseCsvRow(lines[0]).map((h) => h.toLowerCase());
+  const colIdx = (name: string) => headers.indexOf(name.toLowerCase());
+
+  const iId = colIdx("id");
+  const iMat = colIdx("material");
+  const iColl = colIdx("collection");
+  const iCat = colIdx("category");
+  const iEff = colIdx("effect");
+  const iCm = colIdx("tile width (cm)");
+  const iBytes = colIdx("bytes");
+  const iDl = colIdx("download");
+  const iSha = colIdx("sha-256");
+  const iStudio = colIdx("edit in studio");
+  if (iId < 0 || iMat < 0 || iDl < 0) return {};
+
+  const catalog: Record<string, PaintedWorldsCatalogEntry> = {};
+  for (let r = 1; r < lines.length; r++) {
+    const cols = parseCsvRow(lines[r]);
+    const id = (cols[iId] ?? "").trim().toUpperCase();
+    if (!/^PW_\d{3}$/.test(id)) continue;
+    const collection = cols[iColl] ?? "";
+    const collectionName = collection.replace(/^\d+\s+/, "").trim() || collection;
+    catalog[id] = {
+      id,
+      name: cols[iMat] ?? id,
+      collection,
+      collectionName,
+      category: (cols[iCat] ?? "stone").toLowerCase(),
+      effect: cols[iEff] ?? "",
+      tileWidthCm: Number(cols[iCm] ?? 200) || 200,
+      bytes: Number(cols[iBytes] ?? 0) || 0,
+      downloadUrl: cols[iDl] ?? "",
+      sha256: (cols[iSha] ?? "").toLowerCase(),
+      studioUrl: cols[iStudio] ?? `https://kennethfal-painted-worlds.static.hf.space/#${id}`,
+    };
+  }
+  return catalog;
+}
+
+export function parsePaintedWorldsAssetId(
+  rawId: string
+): { baseId: string; useEffect: boolean; canonicalId: string } | null {
+  const trimmed = rawId.trim().replace(/^#/, "");
+  const effectPrefixMatch = /^effects\/(PW_\d{3})$/i.exec(trimmed);
+  if (effectPrefixMatch) {
+    const baseId = effectPrefixMatch[1].toUpperCase();
+    return { baseId, useEffect: true, canonicalId: `${baseId}_effect` };
+  }
+  const suffixMatch = /^(PW_\d{3})(?:[_:-]effect)?$/i.exec(trimmed);
+  if (!suffixMatch) return null;
+  const baseId = suffixMatch[1].toUpperCase();
+  const useEffect = /[_:-]effect$/i.test(trimmed);
+  return { baseId, useEffect, canonicalId: useEffect ? `${baseId}_effect` : baseId };
+}
+
+const EXPLICIT_STYLIZED_QUERY_RE =
+  /\b(stylized|hand[- ]?painted|painterly|painted[- ]?worlds?|cel[- ]?shaded|toon)\b/i;
+
+const PAINTED_WORLDS_STYLE_META_STOP = new Set([
+  "stylized", "hand", "painted", "painterly", "worlds", "world", "cel", "shaded", "toon", "cartoon", "style",
+]);
+
+export function scorePaintedWorldsEntry(
+  entry: PaintedWorldsCatalogEntry,
+  tokens: string[],
+  rawQuery: string
+): { baseScore: number; effectScore: number } {
+  const idLow = entry.id.toLowerCase();
+  const nameLow = entry.name.toLowerCase();
+  const catLow = entry.category.toLowerCase();
+  const collLow = entry.collectionName.toLowerCase();
+  const effLow = entry.effect.toLowerCase();
+  const qLow = rawQuery.trim().toLowerCase().replace(/^#(?:effects\/)?/, "");
+
+  const contentTokens = tokens.filter((t) => !PAINTED_WORLDS_STYLE_META_STOP.has(t));
+  const activeTokens = contentTokens.length > 0 ? contentTokens : tokens;
+
+  let baseScore = 0;
+  let effectBonus = 0;
+
+  if (qLow && (idLow === qLow || `${idLow}_effect` === qLow || nameLow === qLow)) {
+    baseScore += 140;
+  } else if (qLow && (nameLow.includes(qLow) || qLow.includes(nameLow))) {
+    baseScore += 42;
+  }
+  if (/[_:-]effect$/i.test(rawQuery.trim()) || /^#?effects\//i.test(rawQuery.trim())) {
+    effectBonus += 60;
+  }
+
+  let matchedBase = 0;
+  let matchedAny = 0;
+  for (const tok of activeTokens) {
+    let baseHit = false;
+    let effHit = false;
+    const nameWords = nameLow.split(/[^a-z0-9]+/);
+    const collWords = collLow.split(/[^a-z0-9]+/);
+    const effWords = effLow.split(/[^a-z0-9]+/);
+
+    if (idLow === tok || nameWords.includes(tok)) {
+      baseScore += 38;
+      baseHit = true;
+    } else if (nameLow.includes(tok)) {
+      baseScore += 22;
+      baseHit = true;
+    }
+    if (catLow === tok) {
+      baseScore += 26;
+      baseHit = true;
+    } else if (catLow.includes(tok)) {
+      baseScore += 14;
+      baseHit = true;
+    }
+    if (collWords.includes(tok)) {
+      baseScore += 18;
+      baseHit = true;
+    } else if (collLow.includes(tok)) {
+      baseScore += 10;
+      baseHit = true;
+    }
+    if (effWords.includes(tok)) {
+      effectBonus += 32;
+      effHit = true;
+    } else if (effLow.includes(tok)) {
+      effectBonus += 18;
+      effHit = true;
+    }
+    if (baseHit) matchedBase++;
+    if (baseHit || effHit) matchedAny++;
+  }
+
+  if (activeTokens.length > 1 && matchedBase === activeTokens.length) {
+    baseScore += 24;
+  }
+  const effectScore =
+    effectBonus > 0
+      ? baseScore + effectBonus + (activeTokens.length > 1 && matchedAny === activeTokens.length ? 20 : 0)
+      : 0;
+
+  return {
+    baseScore: Number(baseScore.toFixed(2)),
+    effectScore: Number(effectScore.toFixed(2)),
+  };
 }
 
 export function resolveSafeCachePath(cacheRoot: string, relUrlPath: string): string {
@@ -346,6 +754,10 @@ export class AssetBridge {
     string,
     { fetchedAt: number; hits: AssetSearchHit[] }
   >();
+  private paintedWorldsCatalogCache: {
+    fetchedAt: number;
+    data: Record<string, PaintedWorldsCatalogEntry>;
+  } | null = null;
 
   constructor(rootDir: string) {
     this.cacheRoot = path.join(rootDir, ".tornus-cache", "assets");
@@ -365,6 +777,13 @@ export class AssetBridge {
         name: "AmbientCG (2,500+ CC0 Photographed PBR Material Sets)",
         kinds: ["texture"],
         license: "CC0 1.0 Public Domain",
+        requiresKey: false,
+      },
+      {
+        id: "paintedworlds",
+        name: "Painted Worlds (500 Stylized / Hand-Painted 1K PBR Materials + Smart Weathering Variants)",
+        kinds: ["texture"],
+        license: "Apache-2.0",
         requiresKey: false,
       },
       {
@@ -509,6 +928,16 @@ export class AssetBridge {
 
     if (kind === "texture" && provider === "ambientcg") {
       return this.searchAmbientCgTextures(cleanQuery || "stone", clampedLimit);
+    }
+
+    if (
+      kind === "texture" &&
+      (provider === "paintedworlds" ||
+        (provider === "auto" &&
+          cleanQuery.length > 0 &&
+          (parsePaintedWorldsAssetId(cleanQuery) !== null || EXPLICIT_STYLIZED_QUERY_RE.test(cleanQuery))))
+    ) {
+      return this.searchPaintedWorldsTextures(cleanQuery || "stone", clampedLimit);
     }
 
     const typeKey = kind === "texture" ? "textures" : kind === "hdri" ? "hdris" : "models";
@@ -731,6 +1160,264 @@ export class AssetBridge {
     return bundle;
   }
 
+  private async getPaintedWorldsCatalog(): Promise<Record<string, PaintedWorldsCatalogEntry>> {
+    if (
+      this.paintedWorldsCatalogCache &&
+      Date.now() - this.paintedWorldsCatalogCache.fetchedAt < CATALOG_TTL_MS
+    ) {
+      return this.paintedWorldsCatalogCache.data;
+    }
+
+    const diskPath = path.join(this.cacheRoot, "catalogs", "paintedworlds_textures.json");
+    if (fs.existsSync(diskPath)) {
+      const stat = fs.statSync(diskPath);
+      if (Date.now() - stat.mtimeMs < CATALOG_TTL_MS) {
+        const data = JSON.parse(fs.readFileSync(diskPath, "utf-8")) as Record<string, PaintedWorldsCatalogEntry>;
+        this.paintedWorldsCatalogCache = { fetchedAt: stat.mtimeMs, data };
+        return data;
+      }
+    }
+
+    const url = "https://huggingface.co/datasets/KennethFal/PaintedWorlds-Materials/raw/main/catalog.csv";
+    assertAllowedUpstreamUrl(url);
+    const resp = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT, Accept: "text/csv,text/plain,*/*" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!resp.ok) {
+      if (fs.existsSync(diskPath)) {
+        const stale = JSON.parse(fs.readFileSync(diskPath, "utf-8")) as Record<string, PaintedWorldsCatalogEntry>;
+        this.paintedWorldsCatalogCache = { fetchedAt: Date.now(), data: stale };
+        return stale;
+      }
+      throw new Error(`Painted Worlds catalog fetch failed (${resp.status})`);
+    }
+    if (resp.url) assertAllowedUpstreamUrl(resp.url);
+    const csvText = await resp.text();
+    const data = parsePaintedWorldsCatalogCsv(csvText);
+    if (Object.keys(data).length === 0) {
+      throw new Error("Painted Worlds catalog.csv contained no valid material entries.");
+    }
+
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    const tmp = `${diskPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data), "utf-8");
+    fs.renameSync(tmp, diskPath);
+    this.paintedWorldsCatalogCache = { fetchedAt: Date.now(), data };
+    return data;
+  }
+
+  private async searchPaintedWorldsTextures(query: string, limit: number): Promise<AssetSearchHit[]> {
+    const catalog = await this.getPaintedWorldsCatalog();
+    const cleanQuery = query.trim();
+    const explicitId = parsePaintedWorldsAssetId(cleanQuery);
+    const tokens = tokenizeQuery(cleanQuery);
+
+    const hits: AssetSearchHit[] = [];
+    for (const entry of Object.values(catalog)) {
+      if (explicitId && entry.id !== explicitId.baseId) continue;
+
+      const { baseScore, effectScore } = cleanQuery
+        ? scorePaintedWorldsEntry(entry, tokens, cleanQuery)
+        : { baseScore: 50, effectScore: 0 };
+
+      const thumb = `https://kennethfal-painted-worlds.static.hf.space/thumbs/${entry.id}.jpg`;
+      const baseTags = [
+        entry.category,
+        ...tokenizeQuery(entry.collectionName),
+        "stylized",
+        "hand-painted",
+      ];
+
+      if ((!explicitId || !explicitId.useEffect) && (!cleanQuery || baseScore > 0 || explicitId)) {
+        hits.push({
+          id: entry.id,
+          provider: "paintedworlds",
+          kind: "texture",
+          name: entry.name,
+          description: `Stylized 1K PBR surface from ${entry.collectionName} (${entry.tileWidthCm} cm tile)`,
+          tags: baseTags,
+          categories: [entry.category, entry.collectionName],
+          license: "Apache-2.0",
+          attribution: "Painted Worlds by KennethFal (Apache-2.0)",
+          thumbnailUrl: thumb,
+          score: explicitId && !explicitId.useEffect ? 200 : baseScore,
+        });
+      }
+
+      if (
+        entry.effect &&
+        ((explicitId && explicitId.useEffect) || (!explicitId && effectScore > baseScore && effectScore > 0))
+      ) {
+        hits.push({
+          id: `${entry.id}_effect`,
+          provider: "paintedworlds",
+          kind: "texture",
+          name: `${entry.name} (${entry.effect})`,
+          description: `Stylized 1K PBR surface with ${entry.effect.toLowerCase()} smart layer from ${entry.collectionName} (${entry.tileWidthCm} cm tile)`,
+          tags: [...baseTags, ...tokenizeQuery(entry.effect)],
+          categories: [entry.category, entry.collectionName, entry.effect],
+          license: "Apache-2.0",
+          attribution: "Painted Worlds by KennethFal (Apache-2.0)",
+          thumbnailUrl: thumb,
+          score: explicitId && explicitId.useEffect ? 200 : effectScore,
+        });
+      }
+    }
+
+    hits.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    if (hits.length === 0 && cleanQuery) {
+      return this.searchPaintedWorldsTextures("", limit);
+    }
+    return hits.slice(0, limit);
+  }
+
+  private async resolvePaintedWorldsTexture(
+    rawAssetId: string,
+    _resolution: AssetResolution
+  ): Promise<ResolvedAssetBundle> {
+    const catalog = await this.getPaintedWorldsCatalog();
+    let parsed = parsePaintedWorldsAssetId(rawAssetId);
+    if (!parsed || !catalog[parsed.baseId]) {
+      const hits = await this.searchPaintedWorldsTextures(rawAssetId.replace(/[_-]+/g, " "), 3);
+      if (hits.length === 0) {
+        throw new Error(`Painted Worlds texture "${rawAssetId}" not found.`);
+      }
+      parsed = parsePaintedWorldsAssetId(hits[0].id);
+      if (!parsed || !catalog[parsed.baseId]) {
+        throw new Error(`Painted Worlds catalog entry "${rawAssetId}" could not be resolved.`);
+      }
+    }
+
+    const entry = catalog[parsed.baseId];
+    const safeId = sanitizeSegment(parsed.canonicalId);
+    const baseRelDir = `paintedworlds/texture/${safeId}/1k`;
+    const manifestCachePath = resolveSafeCachePath(this.cacheRoot, `${baseRelDir}/_bundle.json`);
+
+    if (fs.existsSync(manifestCachePath)) {
+      const cached = JSON.parse(fs.readFileSync(manifestCachePath, "utf-8")) as ResolvedAssetBundle;
+      const ok =
+        cached.files.length > 0 &&
+        cached.files.every((rel) => fs.existsSync(resolveSafeCachePath(this.cacheRoot, rel)));
+      if (ok) return { ...cached, cached: true };
+    }
+
+    if (!entry.downloadUrl) {
+      throw new Error(`Painted Worlds entry "${entry.id}" has no download URL.`);
+    }
+    if (entry.bytes > MAX_ASSET_FILE_BYTES) {
+      throw new Error(`Painted Worlds archive "${entry.id}" exceeds ${MAX_ASSET_FILE_BYTES} byte safety cap.`);
+    }
+
+    assertAllowedUpstreamUrl(entry.downloadUrl);
+    const zResp = await fetch(entry.downloadUrl, {
+      headers: { "User-Agent": USER_AGENT },
+      redirect: "follow",
+      signal: AbortSignal.timeout(35_000),
+    });
+    if (!zResp.ok) {
+      throw new Error(`Painted Worlds ZIP download failed (${zResp.status}) for "${entry.id}"`);
+    }
+    if (zResp.url) assertAllowedUpstreamUrl(zResp.url);
+
+    const zipBuf = Buffer.from(await zResp.arrayBuffer());
+    if (zipBuf.byteLength > MAX_ASSET_FILE_BYTES) {
+      throw new Error(`Painted Worlds ZIP exceeds ${MAX_ASSET_FILE_BYTES} byte safety cap.`);
+    }
+    if (entry.sha256 && /^[0-9a-f]{64}$/.test(entry.sha256)) {
+      const actualSha = crypto.createHash("sha256").update(zipBuf).digest("hex");
+      if (actualSha !== entry.sha256) {
+        throw new Error(`Painted Worlds SHA-256 mismatch for "${entry.id}" (expected ${entry.sha256}, got ${actualSha}).`);
+      }
+    }
+
+    const entries = extractZipEntries(zipBuf);
+    const prefix = parsed.useEffect ? `T_${entry.id}_Effect_` : `T_${entry.id}_`;
+    const findSourcePng = (suffix: string): Buffer | null => {
+      const target = `${prefix}${suffix}`.toLowerCase();
+      const hit = entries.find(
+        (e) =>
+          e.name.toLowerCase().startsWith("sourceart/") &&
+          path.posix.basename(e.name).toLowerCase() === target
+      );
+      return hit ? hit.data : null;
+    };
+
+    const baseColorBuf = findSourcePng("BaseColor.png");
+    const normalDxBuf = findSourcePng("NormalDX.png");
+    const ormBuf = findSourcePng("ORM.png");
+    const heightBuf = findSourcePng("Height.png");
+
+    if (!baseColorBuf && !normalDxBuf) {
+      throw new Error(`Painted Worlds archive "${entry.id}" contained no SourceArt/${prefix}*.png maps.`);
+    }
+
+    const urls: ResolvedAssetBundle["urls"] = {};
+    const files: string[] = [];
+    let totalBytes = 0;
+
+    const writeMap = (slot: keyof ResolvedAssetBundle["urls"], filename: string, data: Buffer) => {
+      const relPath = `${baseRelDir}/${filename}`;
+      const dest = resolveSafeCachePath(this.cacheRoot, relPath);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, data);
+      fs.renameSync(tmp, dest);
+      files.push(relPath);
+      totalBytes += data.byteLength;
+      urls[slot] = this.toPublicFileUrl(relPath);
+    };
+
+    if (baseColorBuf) {
+      writeMap("diffuse", "diffuse.png", baseColorBuf);
+    }
+    if (normalDxBuf) {
+      writeMap("normal", "normal.png", convertNormalDxPngToGl(normalDxBuf));
+    }
+    if (ormBuf) {
+      const split = splitOrmPngToGrayscaleMaps(ormBuf);
+      if (split) {
+        writeMap("ao", "ao.png", split.ao);
+        writeMap("roughness", "roughness.png", split.roughness);
+        writeMap("metalness", "metalness.png", split.metalness);
+      } else {
+        // Fallback: preserve packed ORM (R=AO, G=Roughness, B=Metallic)
+        writeMap("orm" as keyof ResolvedAssetBundle["urls"], "orm.png", ormBuf);
+        const ormUrl = this.toPublicFileUrl(`${baseRelDir}/orm.png`);
+        urls.ao = ormUrl;
+        urls.roughness = ormUrl;
+        urls.metalness = ormUrl;
+        delete (urls as Record<string, string | undefined>).orm;
+      }
+    }
+    if (heightBuf) {
+      writeMap("displacement", "displacement.png", heightBuf);
+    }
+
+    const displayName = parsed.useEffect && entry.effect ? `${entry.name} (${entry.effect})` : entry.name;
+    const bundle: ResolvedAssetBundle = {
+      id: parsed.canonicalId,
+      provider: "paintedworlds",
+      kind: "texture",
+      name: displayName,
+      resolution: "1k",
+      license: "Apache-2.0",
+      attribution: "Painted Worlds by KennethFal (Apache-2.0)",
+      cached: false,
+      resolvedAt: new Date().toISOString(),
+      urls,
+      files,
+      totalBytes,
+    };
+
+    fs.mkdirSync(path.dirname(manifestCachePath), { recursive: true });
+    const tmpManifest = `${manifestCachePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpManifest, JSON.stringify(bundle, null, 2), "utf-8");
+    fs.renameSync(tmpManifest, manifestCachePath);
+    return bundle;
+  }
+
   private async searchWikimediaImages(query: string, limit: number): Promise<AssetSearchHit[]> {
     const cacheKey = `${query.trim().toLowerCase()}:${limit}`;
     const mem = this.wikimediaQueryCache.get(cacheKey);
@@ -842,6 +1529,23 @@ export class AssetBridge {
       return this.resolveAmbientCgTexture(acgId, resolution);
     }
 
+    const explicitPwId = kind === "texture" && opts.id ? parsePaintedWorldsAssetId(opts.id) : null;
+    if (
+      kind === "texture" &&
+      (opts.provider === "paintedworlds" ||
+        ((!opts.provider || opts.provider === "auto") && explicitPwId !== null))
+    ) {
+      let pwId = explicitPwId ? explicitPwId.canonicalId : (opts.id ?? "").trim();
+      if (!pwId) {
+        const q = (opts.query ?? "").trim();
+        if (!q) throw new Error("Provide either 'id' or 'query' to resolve a Painted Worlds texture.");
+        const hits = await this.searchPaintedWorldsTextures(q, 3);
+        if (hits.length === 0) throw new Error(`No Painted Worlds textures matched "${q}".`);
+        pwId = hits[0].id;
+      }
+      return this.resolvePaintedWorldsTexture(pwId, resolution);
+    }
+
     // 1. Resolve exact Poly Haven asset ID (either explicit or top ranked search hit)
     let assetId = (opts.id ?? "").trim();
     let meta: AssetSearchHit | undefined;
@@ -856,6 +1560,9 @@ export class AssetBridge {
       if (meta.provider === "ambientcg" && kind === "texture") {
         return this.resolveAmbientCgTexture(meta.id, resolution);
       }
+      if (meta.provider === "paintedworlds" && kind === "texture") {
+        return this.resolvePaintedWorldsTexture(meta.id, resolution);
+      }
       assetId = meta.id;
     } else {
       const typeKey = kind === "texture" ? "textures" : kind === "hdri" ? "hdris" : "models";
@@ -868,6 +1575,9 @@ export class AssetBridge {
         meta = hits[0];
         if (meta.provider === "ambientcg" && kind === "texture") {
           return this.resolveAmbientCgTexture(meta.id, resolution);
+        }
+        if (meta.provider === "paintedworlds" && kind === "texture") {
+          return this.resolvePaintedWorldsTexture(meta.id, resolution);
         }
         assetId = meta.id;
       } else {
@@ -1120,13 +1830,21 @@ export class AssetBridge {
    * ready-to-load asset IDs and zero-CORS `/api/tornus/assets/files/...` URLs without guessing.
    */
   async preFetch(
-    requests: Array<{ query: string; kind: AssetKind; purpose?: string; resolution?: AssetResolution; maxPolycount?: number }>
+    requests: Array<{
+      query: string;
+      kind: AssetKind;
+      purpose?: string;
+      provider?: AssetProviderId | "auto";
+      resolution?: AssetResolution;
+      maxPolycount?: number;
+    }>
   ): Promise<Array<ResolvedAssetBundle & { purpose: string; thumbnailUrl?: string; query: string }>> {
     const cleanReqs = requests
       .map((r) => ({
         query: (r.query ?? "").trim(),
         kind: r.kind,
         purpose: (r.purpose ?? r.query ?? "").trim(),
+        provider: r.provider ?? ("auto" as AssetProviderId | "auto"),
         resolution: r.resolution ?? ("1k" as AssetResolution),
         maxPolycount: r.maxPolycount ?? (r.kind === "model" ? 150_000 : undefined),
       }))
@@ -1135,12 +1853,15 @@ export class AssetBridge {
 
     if (cleanReqs.length === 0) return [];
 
-    const perAssetTimeoutMs = 15_000;
+    const perAssetTimeoutMs = 20_000;
     const settled = await Promise.allSettled(
       cleanReqs.map((req) =>
         Promise.race([
           (async () => {
-            const hits = await this.search(req.query, req.kind, 3, { maxPolycount: req.maxPolycount });
+            const hits = await this.search(req.query, req.kind, 3, {
+              maxPolycount: req.maxPolycount,
+              provider: req.provider,
+            });
             if (hits.length === 0) return null;
             // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
             const top = hits[0];

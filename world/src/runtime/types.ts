@@ -74,10 +74,11 @@ export interface TornusGeoBridge {
 
 export type AssetKind = "texture" | "hdri" | "model" | "image";
 export type AssetResolution = "1k" | "2k";
+export type AssetProviderId = "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
 
 export interface AssetSearchHit {
   id: string;
-  provider: "polyhaven" | "ambientcg" | "wikimedia";
+  provider: AssetProviderId;
   kind: AssetKind;
   name: string;
   description: string;
@@ -93,7 +94,7 @@ export interface AssetSearchHit {
 
 export interface AssetBundle {
   id: string;
-  provider: "polyhaven" | "ambientcg" | "wikimedia";
+  provider: AssetProviderId;
   kind: AssetKind;
   name: string;
   resolution: AssetResolution;
@@ -132,6 +133,7 @@ declare global {
 
 export interface LoadPbrMaterialOptions {
   resolution?: AssetResolution;
+  provider?: AssetProviderId | "auto";
   repeat?: number | [number, number];
   normalScale?: number;
   roughness?: number;
@@ -182,11 +184,22 @@ export interface LoadedModelResult {
 }
 
 export interface TornusAssetBridge {
-  /** Search Poly Haven CC0 textures/HDRIs/GLTF models or Wikimedia Commons open images by plain English. */
-  search(query: string, kind?: AssetKind, limit?: number): Promise<AssetSearchHit[]>;
+  /** Search Poly Haven / AmbientCG CC0 textures/HDRIs/GLTFs, Painted Worlds stylized PBR textures, or Wikimedia Commons open images. */
+  search(
+    query: string,
+    kind?: AssetKind,
+    limit?: number,
+    opts?: { provider?: AssetProviderId | "auto" }
+  ): Promise<AssetSearchHit[]>;
   /** Resolve and locally cache an asset bundle (returns zero-CORS /api/tornus/assets/files/... URLs). */
-  resolve(opts: { query?: string; id?: string; kind: AssetKind; resolution?: AssetResolution }): Promise<AssetBundle>;
-  /** One-line CC0 PBR material loader (diffuse + normal_gl + roughness + ao + metalness with graceful fallback). */
+  resolve(opts: {
+    query?: string;
+    id?: string;
+    kind: AssetKind;
+    resolution?: AssetResolution;
+    provider?: AssetProviderId | "auto";
+  }): Promise<AssetBundle>;
+  /** One-line PBR material loader (diffuse + normal_gl + roughness + ao + metalness with graceful fallback). */
   loadPBRMaterial(queryOrId: string, opts?: LoadPbrMaterialOptions): Promise<THREE.MeshStandardMaterial>;
   /** One-line CC0 HDRI sky + PMREM IBL environment loader (call returned handle.dispose() in scope.onCleanup!). */
   loadHDRI(queryOrId: string, opts?: LoadHdriOptions): Promise<LoadedHdriResult>;

@@ -10,10 +10,17 @@ import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
 import {
   AssetBridge,
   assertAllowedUpstreamUrl,
+  convertNormalDxPngToGl,
+  decodePng8Bit,
+  encodePng8Bit,
   extractZipEntries,
   mimeTypeForPath,
+  parsePaintedWorldsAssetId,
+  parsePaintedWorldsCatalogCsv,
   resolveSafeCachePath,
   scoreCatalogEntry,
+  scorePaintedWorldsEntry,
+  splitOrmPngToGrayscaleMaps,
 } from "../engine/assetBridge";
 import { KvCacheFabric } from "../engine/cacheFabric";
 import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
@@ -39,6 +46,7 @@ import {
   detectExplicitSceneIntent,
   formatGroundingForExecutor,
   formatGroundingForExpander,
+  isStylizedArtDirection,
   parseGroundingProbeJson,
   type PreBuildGroundingBundle,
 } from "../engine/preBuildGrounding";
@@ -2322,4 +2330,175 @@ test("Standalone single-file WebGPU HTML exporter bundles world + gzipped assets
   const wrapHud = buildHudScript("wrap");
   assert.match(worldHud, /id="export-html-btn" class="btn-sm" style=""/);
   assert.match(wrapHud, /id="export-html-btn" class="btn-sm" style="display:none;"/);
+});
+
+test("Painted Worlds stylized PBR provider enforces SSRF controls, NormalDX->GL flip, ORM unpacking, and two-way art-direction style gating", () => {
+  // 1. SSRF allowlist + failing controls for Hugging Face & static Space hosts
+  assert.equal(
+    assertAllowedUpstreamUrl("https://huggingface.co/datasets/KennethFal/PaintedWorlds-Materials/raw/main/catalog.csv").hostname,
+    "huggingface.co"
+  );
+  assert.equal(
+    assertAllowedUpstreamUrl("https://us.aws.cdn.hf.co/xet-bridge-us/pack/PW_032-Unreal-5.9.zip").hostname,
+    "us.aws.cdn.hf.co"
+  );
+  assert.equal(
+    assertAllowedUpstreamUrl("https://kennethfal-painted-worlds.static.hf.space/thumbs/PW_032.jpg").hostname,
+    "kennethfal-painted-worlds.static.hf.space"
+  );
+  // Failing controls: arbitrary *.hf.space user subdomains and http:// must be rejected
+  assert.throws(
+    () => assertAllowedUpstreamUrl("https://untrusted-user-evil.static.hf.space/payload.zip"),
+    /allowlist/i
+  );
+  assert.throws(
+    () => assertAllowedUpstreamUrl("http://huggingface.co/datasets/KennethFal/PaintedWorlds-Materials/raw/main/catalog.csv"),
+    /must use https/i
+  );
+
+  // 2. Provider registration, catalog.csv parser, ID normalization & clean vs _effect scoring
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-paintedworlds-test-"));
+  try {
+    const bridge = new AssetBridge(tmpDir);
+    const pwProv = bridge.getProviders().find((p) => p.id === "paintedworlds");
+    assert.ok(pwProv, "AssetBridge must register paintedworlds provider");
+    assert.equal(pwProv!.license, "Apache-2.0");
+
+    assert.deepEqual(parsePaintedWorldsAssetId("PW_032"), {
+      baseId: "PW_032",
+      useEffect: false,
+      canonicalId: "PW_032",
+    });
+    assert.deepEqual(parsePaintedWorldsAssetId("#PW_032"), {
+      baseId: "PW_032",
+      useEffect: false,
+      canonicalId: "PW_032",
+    });
+    assert.deepEqual(parsePaintedWorldsAssetId("#effects/PW_032"), {
+      baseId: "PW_032",
+      useEffect: true,
+      canonicalId: "PW_032_effect",
+    });
+    assert.deepEqual(parsePaintedWorldsAssetId("pw_032_effect"), {
+      baseId: "PW_032",
+      useEffect: true,
+      canonicalId: "PW_032_effect",
+    });
+    assert.equal(parsePaintedWorldsAssetId("castle_brick_02_white"), null);
+
+    const sampleCsv = [
+      "ID,Material,Collection,Category,Effect,Tile width (cm),Bytes,Download,SHA-256,Edit in Studio",
+      "PW_032,Gold veined azurite,03 Living Cavern,magic,Crystal growth,180,13250591,https://huggingface.co/datasets/KennethFal/PaintedWorlds-Materials/resolve/main/materials/03-Living-Cavern/PW_032-Unreal-5.9.zip?download=true,23e358f3db54f633045908004140605e7299d3c10fa3a650ec948d3ef84ab65b,https://kennethfal-painted-worlds.static.hf.space/#effects/PW_032",
+      "PW_004,Painted cedar shingles,01 Lantern Market,roof,Peeling paint,220,13775872,https://huggingface.co/datasets/KennethFal/PaintedWorlds-Materials/resolve/main/materials/01-Lantern-Market/PW_004-Unreal-5.9.zip?download=true,aa9221b49fbe1a60a04e910550374ef5fb57ee8a84940cb6d59114b20a166c1b,https://kennethfal-painted-worlds.static.hf.space/#effects/PW_004",
+    ].join("\n");
+    const parsedCatalog = parsePaintedWorldsCatalogCsv(sampleCsv);
+    assert.equal(Object.keys(parsedCatalog).length, 2);
+    assert.equal(parsedCatalog.PW_032.name, "Gold veined azurite");
+    assert.equal(parsedCatalog.PW_032.collectionName, "Living Cavern");
+    assert.equal(parsedCatalog.PW_032.tileWidthCm, 180);
+
+    const cleanMatch = scorePaintedWorldsEntry(
+      parsedCatalog.PW_032,
+      ["gold", "veined", "azurite"],
+      "gold veined azurite"
+    );
+    assert.ok(cleanMatch.baseScore > cleanMatch.effectScore, "Base query without effect token prefers clean variant");
+
+    const crystalMatch = scorePaintedWorldsEntry(
+      parsedCatalog.PW_032,
+      ["stylized", "azurite", "crystal", "cavern"],
+      "stylized azurite crystal cavern"
+    );
+    assert.ok(
+      crystalMatch.effectScore > crystalMatch.baseScore,
+      "Query naming smart-layer effect ('crystal') promotes _effect variant"
+    );
+
+    // 3. Pure-Node DirectX -> OpenGL normal Y-inversion & ORM -> grayscale channel splitter
+    // 2x2 RGB pixels: [R, G, B]
+    const dxPixels = new Uint8Array([
+      128, 40, 255,   110, 200, 240,
+      90, 128, 250,   160, 10, 220,
+    ]);
+    const dxPng = encodePng8Bit(2, 2, 2, dxPixels);
+    const glPng = convertNormalDxPngToGl(dxPng);
+    const glDecoded = decodePng8Bit(glPng);
+    assert.ok(glDecoded && glDecoded.width === 2 && glDecoded.height === 2 && glDecoded.colorType === 2);
+    assert.deepEqual(
+      Array.from(glDecoded!.pixels),
+      [
+        128, 215, 255,  110, 55, 240,
+        90, 127, 250,   160, 245, 220,
+      ],
+      "NormalDX -> NormalGL must invert only the Green channel (255 - G) and preserve R & B"
+    );
+
+    const ormPixels = new Uint8Array([
+      240, 85, 0,    180, 140, 255,
+      200, 60, 12,   255, 210, 0,
+    ]);
+    const ormPng = encodePng8Bit(2, 2, 2, ormPixels);
+    const split = splitOrmPngToGrayscaleMaps(ormPng);
+    assert.ok(split, "splitOrmPngToGrayscaleMaps must unpack 8-bit RGB ORM PNG");
+    const aoDec = decodePng8Bit(split!.ao)!;
+    const roughDec = decodePng8Bit(split!.roughness)!;
+    const metalDec = decodePng8Bit(split!.metalness)!;
+    assert.equal(aoDec.colorType, 0);
+    assert.equal(roughDec.colorType, 0);
+    assert.equal(metalDec.colorType, 0);
+    assert.deepEqual(Array.from(aoDec.pixels), [240, 180, 200, 255]);
+    assert.deepEqual(Array.from(roughDec.pixels), [85, 140, 60, 210]);
+    assert.deepEqual(Array.from(metalDec.pixels), [0, 255, 12, 0]);
+
+    // 4. Two-way art-direction style gating in PreBuildGrounder
+    assert.equal(isStylizedArtDirection("Recreate the Dam level from GoldenEye 007 faithfully"), false);
+    assert.equal(isStylizedArtDirection("Build 1315 AD Medieval Caernarfon Castle and Roman Segontium"), false);
+    assert.equal(isStylizedArtDirection("Build a photorealistic fantasy castle with LiDAR terrain"), false);
+    assert.equal(isStylizedArtDirection("Build a hand-painted crystal cavern with glowing runes"), true);
+    assert.equal(isStylizedArtDirection("Create a stylized Warcraft-style fantasy RPG tavern"), true);
+    assert.equal(isStylizedArtDirection("Tile the altar with #PW_032 stone"), true);
+
+    // Guardrail failing control: if LLM hallucinates provider="paintedworlds" on a realistic prompt, clamp it out!
+    const realisticProbe = parseGroundingProbeJson(
+      JSON.stringify({
+        sceneIntent: "replace_world",
+        sceneIntentReason: "Recreate concrete dam",
+        fidelityChecklist: ["Concrete dam crest"],
+        referenceQueries: [],
+        assetQueries: [
+          { query: "concrete wall", kind: "texture", purpose: "Dam wall", provider: "paintedworlds" },
+          { query: "overcast mountain", kind: "hdri", purpose: "Sky" },
+        ],
+      }),
+      "Recreate the Dam level from GoldenEye 007 faithfully",
+      "world"
+    );
+    assert.equal(
+      realisticProbe.assetQueries[0].provider,
+      undefined,
+      "Photorealistic / standard prompts must strip hallucinated paintedworlds provider back to CC0 default"
+    );
+
+    // Positive control: stylized prompt routes texture queries to paintedworlds while keeping hdri/model on Poly Haven
+    const stylizedProbe = parseGroundingProbeJson(
+      JSON.stringify({
+        sceneIntent: "replace_world",
+        sceneIntentReason: "Stylized crystal cavern",
+        fidelityChecklist: ["Glowing azurite cavern walls"],
+        referenceQueries: [],
+        assetQueries: [
+          { query: "gold veined azurite crystal", kind: "texture", purpose: "Cavern walls" },
+          { query: "overcast sky", kind: "hdri", purpose: "Ambient IBL" },
+          { query: "wooden crate", kind: "model", purpose: "Miner supply crate" },
+        ],
+      }),
+      "Build a hand-painted crystal cavern with glowing runes",
+      "world"
+    );
+    assert.equal(stylizedProbe.assetQueries[0].provider, "paintedworlds");
+    assert.equal(stylizedProbe.assetQueries[1].provider, undefined);
+    assert.equal(stylizedProbe.assetQueries[2].provider, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

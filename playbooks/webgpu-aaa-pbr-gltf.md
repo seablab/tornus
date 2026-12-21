@@ -11,10 +11,10 @@ Use this playbook when upgrading or extending a wrapped custom WebGPU / WebGL 3D
   "gpuInstancing": true,
   "foliageScatter": true,
   "realTerrainDem": true,
-  "assetApiHint": "Fetch CC0 PBR packs & glTF models from /api/tornus/assets/pack or /api/tornus/assets/resolve (Poly Haven + AmbientCG)."
+  "assetApiHint": "Fetch CC0 PBR packs & glTF models from /api/tornus/assets/pack or /api/tornus/assets/resolve (Poly Haven + AmbientCG CC0 photographed PBR by default; pass provider='paintedworlds' for stylized/hand-painted fantasy & sci-fi 1K PBR)."
 }
 ```
-When `pbrTextures` or `gltfModels` are `true`, Tornus's `PreBuildGrounder` automatically pre-fetches polycount-safe (`<= 150,000` tris) CC0 assets and hands exact same-origin URLs (`diffuse`, `normal`, `roughness`, `ao`, `gltf`) to Brain A.
+When `pbrTextures` or `gltfModels` are `true`, Tornus's `PreBuildGrounder` automatically pre-fetches polycount-safe (`<= 150,000` tris) CC0 assets (or style-gated **Painted Worlds** Apache-2.0 stylized 1K PBR materials when the prompt calls for a hand-painted, stylized, fantasy-magic, or alien-biome aesthetic) and hands exact same-origin URLs (`diffuse`, `normal`, `roughness`, `ao`, `metalness`, `gltf`) to Brain A.
 
 ## 2. Fetching Real Photographed PBR Maps & glTF Models in One Call
 Call `POST /api/tornus/assets/pack` with a named array of materials and models:

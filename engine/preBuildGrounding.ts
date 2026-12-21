@@ -1,4 +1,10 @@
-import type { AssetBridge, AssetKind, AssetProviderId, ResolvedAssetBundle } from "./assetBridge";
+import {
+  parsePaintedWorldsAssetId,
+  type AssetBridge,
+  type AssetKind,
+  type AssetProviderId,
+  type ResolvedAssetBundle,
+} from "./assetBridge";
 import type { TornusConfig } from "./config";
 import type {
   KnowledgePipeline,
@@ -23,6 +29,7 @@ export interface GroundingAssetQuery {
   query: string;
   kind: AssetKind;
   purpose: string;
+  provider?: AssetProviderId | "auto";
 }
 
 export interface GroundingPlanProbe {
@@ -79,6 +86,33 @@ const EXPLICIT_KEEP_STARTER_RE =
 const EXPLICIT_REPLACE_WORLD_RE =
   /\b(recreate\s+(?:the\s+)?[\w\s'-]{2,48}?\s+(?:level|mission|map|scene|world|dam|facility|base|arena|city|stadium|island|temple)|replace (?:the )?(?:starter|courtyard|whole scene|entire scene|world)|wipe (?:the )?(?:starter|courtyard|scene)|turn (?:this|the (?:whole )?(?:world|scene)) into\b|build a full (?:level|world|environment)|start from scratch)\b/i;
 
+const EXPLICIT_PAINTED_WORLDS_RE =
+  /(?:\bpainted[- ]?worlds?\b|(?:#|(?:\b))PW_\d{3}(?:[_:-]effect)?\b|#?effects\/PW_\d{3}\b)/i;
+
+const EXPLICIT_PHOTOREAL_RE =
+  /\b(photoreal(?:istic)?|photo[- ]real|realistic|archviz|architectural visualization|lidar|gis|arcgis|satellite|digital twin|true[- ]scale|cad|scanned)\b/i;
+
+const STYLIZED_ART_STYLE_RE =
+  /\b(stylized|hand[- ]?painted|painterly|cel[- ]?shaded|toon|cartoon(?:y)?|illustrated|storybook|ghibli|arcane[- ]style|warcraft(?:-style)?|sea of thieves|fable[- ]style|torchlight|borderlands[- ]style|watercolor)\b/i;
+
+const STYLIZED_WORLD_THEME_RE =
+  /\b(fantasy\s+(?:rpg|world|dungeon|cavern|cave|village|tavern|town|castle|market|forest|sanctum|temple)|magic(?:al)?\s+(?:cavern|cave|crystal|sanctum|forest|ruins|dungeon|tower|portal|runes?)|enchanted|eldritch|crystal\s+(?:cavern|cave|sanctum|grotto|mine)|spore\s+garden|bioluminescent\s+(?:cavern|cave|forest|fungus)|wizard(?:'s)?\s+tower|alchemist(?:'s)?|glowing\s+(?:corruption|runes?|crystals?|veins?)|alien\s+(?:infestation|hive|flora|cavern|ruins|hull|starship)|crashed\s+(?:alien\s+)?starship|lantern\s+market)\b/i;
+
+/**
+ * Deterministic art-direction guardrail:
+ * Keeps default 3D material searches strictly photographed (Poly Haven + AmbientCG CC0)
+ * so hand-painted tiles with baked crevice shadows never leak into photorealistic builds,
+ * while unlocking Painted Worlds stylized 1K PBR materials when the prompt calls for a
+ * stylized, painterly, fantasy-magic, or alien-biome aesthetic.
+ */
+export function isStylizedArtDirection(instruction: string): boolean {
+  const clean = instruction.trim();
+  if (!clean) return false;
+  if (EXPLICIT_PAINTED_WORLDS_RE.test(clean)) return true;
+  if (EXPLICIT_PHOTOREAL_RE.test(clean)) return false;
+  return STYLIZED_ART_STYLE_RE.test(clean) || STYLIZED_WORLD_THEME_RE.test(clean);
+}
+
 /**
  * Deterministic safeguard so explicit user intent on replacement vs additive never gets overridden.
  */
@@ -129,7 +163,7 @@ export function parseGroundingProbeJson(
       sceneIntentReason?: string;
       fidelityChecklist?: unknown[];
       referenceQueries?: Array<{ topic?: string; focus?: string; wikiHost?: string }>;
-      assetQueries?: Array<{ query?: string; kind?: string; purpose?: string }>;
+      assetQueries?: Array<{ query?: string; kind?: string; purpose?: string; provider?: string }>;
     };
 
     const rawIntent = String(obj.sceneIntent ?? "").trim().toLowerCase();
@@ -182,6 +216,7 @@ export function parseGroundingProbeJson(
         : ["image", "texture"]
     );
 
+    const stylizedArt = isStylizedArtDirection(instruction);
     const assetQueries: GroundingAssetQuery[] = Array.isArray(obj.assetQueries)
       ? obj.assetQueries
           .map((a) => {
@@ -192,10 +227,26 @@ export function parseGroundingProbeJson(
                 : mode === "world"
                   ? "texture"
                   : "image";
+            const query = typeof a?.query === "string" ? a.query.trim().slice(0, 64) : "";
+            const purpose = typeof a?.purpose === "string" ? a.purpose.trim().slice(0, 90) : "";
+            const rawProv = String(a?.provider ?? "").trim().toLowerCase();
+            const explicitPwQuery = parsePaintedWorldsAssetId(query) !== null;
+            let provider: AssetProviderId | "auto" | undefined;
+            if (kind === "texture") {
+              if (explicitPwQuery || stylizedArt) {
+                provider =
+                  !explicitPwQuery && (rawProv === "polyhaven" || rawProv === "ambientcg")
+                    ? (rawProv as AssetProviderId)
+                    : "paintedworlds";
+              } else if (rawProv === "polyhaven" || rawProv === "ambientcg") {
+                provider = rawProv as AssetProviderId;
+              }
+            }
             return {
-              query: typeof a?.query === "string" ? a.query.trim().slice(0, 64) : "",
+              query,
               kind,
-              purpose: typeof a?.purpose === "string" ? a.purpose.trim().slice(0, 90) : "",
+              purpose,
+              ...(provider ? { provider } : {}),
             };
           })
           .filter((a) => a.query.length >= 2 && allowedKinds.has(a.kind))
@@ -374,8 +425,12 @@ export function formatGroundingForExecutor(
             : `- [HDRI · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const hdri = await runtime.assets.loadHDRI("${a.id}", { setEnvironment: true, setBackground: true }); scope.onCleanup(() => hdri.dispose());\``;
         }
         if (a.kind === "texture") {
-          const pbrTint = isMoody ? liftHexColor(bundle.visualPalette!.structureLower, 2.3, 98) : "";
-          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4]${isMoody ? `, color: "${pbrTint}", envMapIntensity: 0.45` : ""} });\``;
+          const pbrTint =
+            isMoody && a.provider !== "paintedworlds"
+              ? liftHexColor(bundle.visualPalette!.structureLower, 2.3, 98)
+              : "";
+          const provTag = a.provider === "paintedworlds" ? `, ${a.license}` : "";
+          return `- [PBR MATERIAL · ${a.purpose}] "${a.name}" (id="${a.id}"${provTag}) -> \`const mat = await runtime.assets.loadPBRMaterial("${a.id}", { repeat: [4, 4]${pbrTint ? `, color: "${pbrTint}", envMapIntensity: 0.45` : ""} });\``;
         }
         if (a.kind === "model") {
           return `- [3D GLTF MODEL · ${a.purpose}] "${a.name}" (id="${a.id}") -> \`const m = await runtime.assets.loadModel("${a.id}", { targetHeight: 1.4 }); scope.addObject(m.group);\``;
@@ -459,9 +514,13 @@ export class PreBuildGrounder {
     const supports3dAssets =
       params.mode === "world" ||
       Boolean(params.capabilities?.pbrTextures || params.capabilities?.gltfModels);
+    const stylizedArt = isStylizedArtDirection(clean);
 
     const assetHint = supports3dAssets
-      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete CC0 Poly Haven / AmbientCG assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" (real game-ready props like "barrel", "crate", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). Use simple 1-3 word descriptive search terms that exist in a real CC0 asset library (NEVER search proprietary IP names!).`
+      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" (real game-ready props like "barrel", "crate", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). Use simple 1-3 word descriptive search terms that exist in an open asset library (NEVER search proprietary IP names!).` +
+        (stylizedArt
+          ? ` Stylized/fantasy art direction detected: "texture" queries will search Painted Worlds (500 hand-painted 1K PBR surfaces across magic/crystal caverns, lantern market, castle walls, timber, shingles, foliage, sci-fi starship, and alien spores — e.g. "gold veined azurite crystal", "painted cedar shingles", "mossy temple floor", "alien hull spores"); keep "hdri" and "model" as simple Poly Haven CC0 terms.`
+          : "")
       : `For 2D/web apps, ONLY request "image" (Wikimedia Commons photos/diagrams/SVGs) if the user explicitly asks for real external photography, portraits, planets, maps, or historical diagrams—NEVER request 3D PBR "texture" or "model" assets for 2D simulations, physics, UI tools, or editors! When the user explicitly asks for a multi-item real photo set (e.g. multiple planets or landmarks), emit 3-4 DISTINCT specific "image" queries. Return [] for pure code/UI/physics/shader/data tools.`;
 
     const checklistHint =

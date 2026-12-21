@@ -49,7 +49,7 @@ interface PackedGltfDescriptor {
 
 interface PackedBundleManifestEntry {
   id: string;
-  provider: "polyhaven" | "ambientcg" | "wikimedia";
+  provider: "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
   kind: AssetKind;
   name: string;
   resolution: AssetResolution;
@@ -482,7 +482,7 @@ async function unpackEmbeddedAssets(): Promise<void> {
   const manifest = JSON.parse(headerText) as {
     bundles: Array<{
       id: string;
-      provider: "polyhaven" | "ambientcg" | "wikimedia";
+      provider: "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
       kind: "texture" | "hdri" | "model" | "image";
       name: string;
       resolution: "1k" | "2k";

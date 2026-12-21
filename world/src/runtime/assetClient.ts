@@ -5,6 +5,7 @@ import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
 import type {
   AssetBundle,
   AssetKind,
+  AssetProviderId,
   AssetResolution,
   AssetSearchHit,
   LoadedHdriResult,
@@ -65,13 +66,15 @@ export function createAssetBridge(
   async function search(
     query: string,
     kind: AssetKind = "texture",
-    limit = 6
+    limit = 6,
+    opts?: { provider?: AssetProviderId | "auto" }
   ): Promise<AssetSearchHit[]> {
     if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
       return [];
     }
+    const provParam = opts?.provider ? `&provider=${encodeURIComponent(opts.provider)}` : "";
     const resp = await fetch(
-      `/api/tornus/assets/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=${encodeURIComponent(String(limit))}`
+      `/api/tornus/assets/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=${encodeURIComponent(String(limit))}${provParam}`
     );
     if (!resp.ok) {
       throw new Error(`Asset search failed (${resp.status}): ${await resp.text()}`);
@@ -85,6 +88,7 @@ export function createAssetBridge(
     id?: string;
     kind: AssetKind;
     resolution?: AssetResolution;
+    provider?: AssetProviderId | "auto";
   }): Promise<AssetBundle> {
     if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
       const hit = window.__TORNUS_STANDALONE_RESOLVE__?.(opts) ?? null;
@@ -94,7 +98,7 @@ export function createAssetBridge(
       );
     }
 
-    const key = `${opts.kind}:${opts.resolution ?? "1k"}:${(opts.id ?? "").trim().toLowerCase()}:${(opts.query ?? "").trim().toLowerCase()}`;
+    const key = `${opts.provider ?? "auto"}:${opts.kind}:${opts.resolution ?? "1k"}:${(opts.id ?? "").trim().toLowerCase()}:${(opts.query ?? "").trim().toLowerCase()}`;
     const existing = bundleCache.get(key);
     if (existing) return existing;
 
@@ -115,12 +119,21 @@ export function createAssetBridge(
     return p;
   }
 
-  function resolveQueryOrId(queryOrId: string, kind: AssetKind, resolution?: AssetResolution): Promise<AssetBundle> {
+  function resolveQueryOrId(
+    queryOrId: string,
+    kind: AssetKind,
+    resolution?: AssetResolution,
+    provider?: AssetProviderId | "auto"
+  ): Promise<AssetBundle> {
     const clean = queryOrId.trim();
     const looksLikeExactId =
-      clean.startsWith("https://") || (/^[a-z0-9][a-z0-9_-]{1,80}$/i.test(clean) && !clean.includes(" "));
+      clean.startsWith("https://") ||
+      /^#?(?:effects\/)?PW_\d{3}(?:[_:-]effect)?$/i.test(clean) ||
+      (/^[a-z0-9][a-z0-9_-]{1,80}$/i.test(clean) && !clean.includes(" "));
     return resolve(
-      looksLikeExactId ? { id: clean, kind, resolution } : { query: clean, kind, resolution }
+      looksLikeExactId
+        ? { id: clean, kind, resolution, provider }
+        : { query: clean, kind, resolution, provider }
     );
   }
 
@@ -137,7 +150,7 @@ export function createAssetBridge(
     const resolution: AssetResolution = opts?.resolution ?? "1k";
 
     try {
-      const bundle = await resolveQueryOrId(queryOrId, "texture", resolution);
+      const bundle = await resolveQueryOrId(queryOrId, "texture", resolution, opts?.provider);
 
       const [map, normalMap, roughnessMap, aoMap, metalnessMap] = await Promise.all([
         bundle.urls.diffuse
@@ -162,11 +175,12 @@ export function createAssetBridge(
       }
 
       const normalScale = opts?.normalScale ?? 1.0;
+      const defaultAoIntensity = bundle.provider === "paintedworlds" ? 0.28 : 0.65;
       const matParams: THREE.MeshStandardMaterialParameters = {
         color: opts?.color ?? 0xffffff,
         normalScale: new THREE.Vector2(normalScale, normalScale),
         roughness: opts?.roughness ?? (roughnessMap ? 1.0 : 0.78),
-        aoMapIntensity: opts?.aoMapIntensity ?? 0.65,
+        aoMapIntensity: opts?.aoMapIntensity ?? defaultAoIntensity,
         metalness: opts?.metalness ?? (metalnessMap ? 1.0 : 0.05),
         envMapIntensity: opts?.envMapIntensity ?? 1.0,
       };
