@@ -8,11 +8,14 @@ import {
   type ModuleScope,
   type PlayerSnapshot,
   type ReplaceStarterSceneOptions,
+  type SpatialInspectOptions,
+  type SpatialSceneReport,
   type TornusAssetBridge,
   type TornusRuntime,
   type WorldEvent,
   type WorldModule,
 } from "./types";
+import { createEmptySpatialReport, inspectSpatialScene, type SpatialSceneEntryInput } from "./spatialDiagnostics";
 import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { createAssetBridge } from "./assetClient";
@@ -98,6 +101,7 @@ export interface RuntimeDiagnostics {
     size?: { x: number; y: number; z: number };
     rotationY?: number;
   }>;
+  spatial: SpatialSceneReport;
   warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
   recentEvents: WorldEvent[];
@@ -666,6 +670,26 @@ export class TornusCore implements TornusRuntime {
     return Array.from(this.modules.keys()).sort();
   }
 
+  inspectSpatial(opts?: SpatialInspectOptions): SpatialSceneReport {
+    if (this.webglCanvasHidden) {
+      return createEmptySpatialReport();
+    }
+    const entries: SpatialSceneEntryInput[] = [];
+    for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
+      const mountOrder = this.moduleFirstMountEpoch.get(rec.id) ?? 0;
+      for (const obj of rec.objects) {
+        entries.push({ moduleId: rec.id, object: obj, mountOrder });
+      }
+    }
+    return inspectSpatialScene({
+      entries,
+      camera: this.activeCamera,
+      getTerrainHeight: (x, z) => this.getTerrainHeight(x, z),
+      options: opts,
+    });
+  }
+
   getDiagnostics(): RuntimeDiagnostics {
     let objectCount = 0;
     let reflectorPasses = 0;
@@ -791,6 +815,11 @@ export class TornusCore implements TornusRuntime {
       }
     }
 
+    const spatial = this.inspectSpatial({ maxEntities: 24 });
+    for (const sw of spatial.warnings) {
+      warnings.push(sw);
+    }
+
     return {
       player: this.getPlayerSnapshot(6),
       pointerLocked: this.isPointerLocked(),
@@ -822,7 +851,8 @@ export class TornusCore implements TornusRuntime {
       sharedKeys: Array.from(this.shared.keys()).sort(),
       lights,
       topObjects,
-      warnings: warnings.slice(0, 12),
+      spatial,
+      warnings: warnings.slice(0, 14),
       quotas: LAYER1_QUOTAS,
       recentEvents: this.getRecentEvents(8),
       errors: this.errors.slice(-6),

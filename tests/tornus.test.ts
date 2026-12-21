@@ -56,6 +56,12 @@ import { parseCoCreationReply, TornusSession } from "../engine/session";
 import { heuristicRoute, SNAP_CASCADE_CONFIDENCE_THRESHOLD } from "../engine/snapRouter";
 import { SpecialistBrain } from "../engine/specialist";
 import { createTornusHttpRuntime } from "../engine/vitePlugin";
+import * as THREE from "three";
+import {
+  computeVisibleSolidBounds,
+  inspectSpatialScene,
+  projectBoxToScreen,
+} from "../world/src/runtime/spatialDiagnostics";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -2501,4 +2507,142 @@ test("Painted Worlds stylized PBR provider enforces SSRF controls, NormalDX->GL 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Zero-render spatial diagnostics verifies ground contact, stacked/enclosed support, near-plane screen clipping, and failing controls", () => {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.2, 500);
+  camera.position.set(0, 2.0, 10.0);
+  camera.lookAt(0, 1.8, 0);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+
+  const solidMat = new THREE.MeshStandardMaterial({ color: "#cccccc" });
+
+  // 0. Giant 900m sky dome + particle cloud (failing-control trap: sky dome must NEVER falsely "support" mid-air props!)
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(450, 16, 12), solidMat);
+  skyDome.name = "starter_sky_dome";
+  const dustPoints = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial());
+  dustPoints.name = "ambient_motes";
+  scene.add(skyDome, dustPoints);
+
+  // 1. Grounded column (4.4m tall, plinth embedded -0.2m into terrain y=0)
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 4.6, 12), solidMat);
+  pillar.name = "courtyard_pillar_1";
+  pillar.position.set(-3.0, 2.1, 0); // min.y = -0.2, max.y = 4.4
+  scene.add(pillar);
+
+  // 2. Architrave beam resting on top of the column at y = 4.4m (must resolve support="object", NOT floating!)
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.6, 0.9), solidMat);
+  lintel.name = "courtyard_lintel";
+  lintel.position.set(-3.0, 4.7, 0); // min.y = 4.4, max.y = 5.0
+  scene.add(lintel);
+
+  // 3. Wall-mounted camera with intangible 4.6m transparent laser scan cone inside a concrete bunker
+  const bunker = new THREE.Mesh(new THREE.BoxGeometry(20, 5.0, 10), solidMat);
+  bunker.name = "facility_bunker";
+  bunker.position.set(40, 2.5, 0);
+  const secCam = new THREE.Group();
+  secCam.name = "bunker_security_cam";
+  secCam.position.set(36, 4.1, 3.8);
+  const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.6), solidMat);
+  const laserCone = new THREE.Mesh(
+    new THREE.ConeGeometry(1.0, 4.8, 16, 1, true),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.03, depthWrite: false })
+  );
+  laserCone.position.z = 2.6;
+  const hiddenHelper = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), solidMat);
+  hiddenHelper.visible = false;
+  secCam.add(camBody, laserCone, hiddenHelper);
+  scene.add(bunker, secCam);
+
+  // Verify computeVisibleSolidBounds excludes invisible helpers & intangible transparent scan cones
+  const camBox = computeVisibleSolidBounds(secCam);
+  const camSize = camBox.getSize(new THREE.Vector3());
+  assert.ok(camSize.x < 0.5 && camSize.y < 0.4 && camSize.z < 0.7, `Expected compact housing bounds, got ${JSON.stringify(camSize)}`);
+
+  // Clean baseline report (zero floating, zero sunken, zero overlaps)
+  const cleanReport = inspectSpatialScene({
+    entries: [
+      { moduleId: "environment", object: skyDome, mountOrder: 1 },
+      { moduleId: "environment", object: dustPoints, mountOrder: 1 },
+      { moduleId: "environment", object: pillar, mountOrder: 1 },
+      { moduleId: "environment", object: lintel, mountOrder: 1 },
+      { moduleId: "facility", object: bunker, mountOrder: 2 },
+      { moduleId: "facility", object: secCam, mountOrder: 2 },
+    ],
+    camera,
+    getTerrainHeight: () => 0,
+  });
+
+  assert.deepEqual(cleanReport.floatingEntities, []);
+  assert.deepEqual(cleanReport.sunkenEntities, []);
+  assert.equal(cleanReport.overlaps.length, 0);
+  assert.equal(cleanReport.warnings.length, 0);
+
+  const byName = new Map(cleanReport.entities.map((e) => [e.name, e]));
+  assert.equal(byName.has("ambient_motes"), false, "Points-only FX must not pollute solid spatial entities");
+  assert.equal(byName.get("starter_sky_dome")?.support, "aerial_or_env");
+  assert.equal(byName.get("courtyard_pillar_1")?.support, "ground");
+  assert.equal(byName.get("courtyard_pillar_1")?.screen.inFrustum, true);
+  assert.equal(byName.get("courtyard_pillar_1")?.screen.insideFraction, 1);
+  assert.equal(byName.get("courtyard_lintel")?.support, "object");
+  assert.equal(byName.get("courtyard_lintel")?.supportedBy, "courtyard_pillar_1");
+  assert.equal(byName.get("bunker_security_cam")?.support, "object");
+  assert.equal(byName.get("bunker_security_cam")?.supportedBy, "facility_bunker");
+
+  // Failing controls:
+  // A) Floating barrel at y=2.2m in mid-air (inside skyDome!) MUST fail as "floating"
+  const floatingBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.9, 12), solidMat);
+  floatingBarrel.name = "midair_barrel";
+  floatingBarrel.position.set(1.5, 2.65, 0); // min.y = 2.2m above y=0
+
+  // B) Sunken crate buried 75% below terrain y=0 MUST fail as "sunken"
+  const sunkenCrate = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.0, 1.0), solidMat);
+  sunkenCrate.name = "buried_crate";
+  sunkenCrate.position.set(4.0, -0.35, 0); // min.y = -0.85, max.y = +0.15
+
+  // C) Statue spawned directly inside courtyard_pillar_1 MUST fail as pairwise overlap
+  const collidingStatue = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.8, 0.8), solidMat);
+  collidingStatue.name = "overlapping_statue";
+  collidingStatue.position.set(-3.0, 0.9, 0);
+
+  // D) Grounded behind-camera object + near-plane straddling corridor beam
+  const behindProp = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), solidMat);
+  behindProp.name = "behind_camera_prop";
+  behindProp.position.set(0, 0.5, 18.0); // grounded (min.y=0), behind camera at z=10 looking toward -Z
+  scene.add(floatingBarrel, sunkenCrate, collidingStatue, behindProp);
+
+  const anomalyReport = inspectSpatialScene({
+    entries: [
+      { moduleId: "environment", object: skyDome, mountOrder: 1 },
+      { moduleId: "environment", object: pillar, mountOrder: 1 },
+      { moduleId: "props", object: floatingBarrel, mountOrder: 3 },
+      { moduleId: "props", object: sunkenCrate, mountOrder: 3 },
+      { moduleId: "props", object: collidingStatue, mountOrder: 3 },
+      { moduleId: "props", object: behindProp, mountOrder: 3 },
+    ],
+    camera,
+    getTerrainHeight: () => 0,
+  });
+
+  assert.deepEqual(anomalyReport.floatingEntities, ["midair_barrel"]);
+  assert.deepEqual(anomalyReport.sunkenEntities, ["buried_crate"]);
+  assert.equal(anomalyReport.overlaps.length, 1);
+  assert.equal(anomalyReport.overlaps[0].entityB, "overlapping_statue");
+  assert.ok(anomalyReport.overlaps[0].overlapRatio > 0.7);
+  assert.ok(anomalyReport.warnings.some((w) => w.includes('Floating object "midair_barrel"')));
+  assert.ok(anomalyReport.warnings.some((w) => w.includes('Sunken object "buried_crate"')));
+  assert.ok(anomalyReport.warnings.some((w) => w.includes('Spatial overlap:')));
+
+  const behindDiag = anomalyReport.entities.find((e) => e.name === "behind_camera_prop");
+  assert.ok(behindDiag);
+  assert.equal(behindDiag.screen.inFrustum, false);
+  assert.equal(behindDiag.screen.insideFraction, 0);
+
+  // Near-plane straddling box (from z=-2 in front of camera to z=+15 behind camera) must clip cleanly without NDC inversion
+  const straddleBox = new THREE.Box3(new THREE.Vector3(-0.5, 1.0, -2.0), new THREE.Vector3(0.5, 2.5, 15.0));
+  const straddleProj = projectBoxToScreen(straddleBox, camera);
+  assert.equal(straddleProj.inFrustum, true);
+  assert.ok(straddleProj.viewportCoverage > 0.05 && straddleProj.insideFraction > 0);
 });

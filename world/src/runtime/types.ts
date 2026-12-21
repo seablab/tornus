@@ -240,6 +240,71 @@ export interface PlayerSnapshot {
   pitch: number;
 }
 
+export type SpatialSupportKind = "ground" | "object" | "floating" | "sunken" | "aerial_or_env";
+
+export interface SpatialScreenProjection {
+  /** True when the object's world AABB intersects the active camera frustum. */
+  inFrustum: boolean;
+  /** Normalized viewport X/Y bounds (0,0 = top-left, 1,1 = bottom-right), near-plane clipped. */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  /** Fraction (0..1) of the object's projected screen box that lies inside the [0..1] viewport. */
+  insideFraction: number;
+  /** Fraction (0..1) of total viewport area covered by the clamped screen box. */
+  viewportCoverage: number;
+  /** Euclidean distance in meters from active camera to object AABB center. */
+  distance: number;
+}
+
+export interface SpatialEntityDiagnostic {
+  name: string;
+  moduleId: string;
+  type: string;
+  bounds: {
+    min: { x: number; y: number; z: number };
+    max: { x: number; y: number; z: number };
+    size: { x: number; y: number; z: number };
+    center: { x: number; y: number; z: number };
+  };
+  terrainY: number;
+  /** Signed vertical gap in meters (`bounds.min.y - terrainY`; positive = above terrain, negative = below terrain). */
+  terrainClearance: number;
+  support: SpatialSupportKind;
+  supportedBy?: string;
+  screen: SpatialScreenProjection;
+}
+
+export interface SpatialOverlapDiagnostic {
+  entityA: string;
+  moduleA: string;
+  entityB: string;
+  moduleB: string;
+  /** Intersection volume divided by the smaller entity's AABB volume (0..1). */
+  overlapRatio: number;
+  overlapMeters: { x: number; y: number; z: number };
+}
+
+export interface SpatialInspectOptions {
+  /** Optional module ID filter (still evaluates cross-module support surfaces before filtering output). */
+  moduleId?: string;
+  /** Optional exact object names to query. */
+  names?: string[];
+  /** Maximum entities returned in `entities` array (default 24, max 120). */
+  maxEntities?: number;
+}
+
+export interface SpatialSceneReport {
+  entityCount: number;
+  inFrustumCount: number;
+  floatingEntities: string[];
+  sunkenEntities: string[];
+  overlaps: SpatialOverlapDiagnostic[];
+  entities: SpatialEntityDiagnostic[];
+  warnings: string[];
+}
+
 export type ControlSpec =
   | {
       id: string;
@@ -460,6 +525,8 @@ export interface TornusRuntime {
     min: THREE.Vector3;
     max: THREE.Vector3;
   };
+  /** Zero-render CPU spatial, ground-clearance, support, overlap, and camera-frustum query across mounted solid scene objects. */
+  inspectSpatial(opts?: SpatialInspectOptions): SpatialSceneReport;
   /**
    * Hand camera/movement control to a vehicle, RTS, racing, or third-person module (disables ground snapping, ±75m walk clamp, and default drag-look).
    * Pass `{ disablePointerLockKey: true }` if your module uses the `F` key or custom cursor interactions. Automatically released on unmount/hot-swap!

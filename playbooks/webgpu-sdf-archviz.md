@@ -17,6 +17,7 @@ Tornus Mode 1 renders on `three@0.188.0` through `THREE.WebGPURenderer` + `Rende
   const csm = runtime.graphics.attachCascadedShadows(sun, { cascades: 3, maxFar: 260 });
   scope.onCleanup(() => csm.dispose());
   ```
+- **Physical Optical-Depth Fog & Volumetric Shafts (`THREE.FogExp2`):** Parameterize atmospheric haze by target **optical depth** $\tau \in [0.20, 0.50]$ across the intended readable sightline `viewDepthMeters`: `density = tau / viewDepthMeters` (e.g., `0.0020–0.0038` for `80–240 m` outdoor vistas; never `>= 0.015`, which whites out scenes past `30 m`). Visible light shafts and beams come from layout—a bright sun, dark shadowed surroundings, and narrow geometric blockers/portals (`columns`, `tree crowns`, `addInteriorZone` windows) feeding `GodraysNode`—never from cranking fog density.
 - Never use raw GLSL `THREE.ShaderMaterial` on `WebGPURenderer`; compose pure TypeScript TSL (`import { Fn, uv, vec3, mix, smoothstep } from "three/tsl"`) on `MeshPhysicalNodeMaterial` (`from "three/webgpu"`), which `tsc` verifies in <100 ms. Upstream Three.js `r188` WebGPU + TSL documentation is mounted in Tornus's `three_audio_types` `SPxF` bank (`playbooks/three-r188-llms-full.txt`).
 
 ## 2. 3D Signed Distance Field GI, Soft Shadows & Portal Masking (`runtime.sdf` & `scope`)

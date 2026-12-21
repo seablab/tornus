@@ -504,6 +504,13 @@ async function main(): Promise<void> {
       isUnderwater: boolean;
       hasGodrays: boolean;
       runtimeErrors: number;
+      spatial: {
+        entityCount: number;
+        inFrustumCount: number;
+        floatingEntities: string[];
+        sunkenEntities: string[];
+        overlaps: number;
+      };
       pass: boolean;
       reasons: string[];
     }> = [];
@@ -549,6 +556,13 @@ async function main(): Promise<void> {
         isUnderwater: boolean;
         hasGodrays: boolean;
         runtimeErrors: number;
+        spatial: {
+          entityCount: number;
+          inFrustumCount: number;
+          floatingEntities: string[];
+          sunkenEntities: string[];
+          overlaps: number;
+        };
       }>(`(async () => {
         const b64 = ${JSON.stringify(shotPng.data)};
         const img = new Image();
@@ -592,6 +606,13 @@ async function main(): Promise<void> {
           isUnderwater: core.graphics.isUnderwater(),
           hasGodrays: core.graphics.hasActiveGodrays(),
           runtimeErrors: diag.errors.length,
+          spatial: {
+            entityCount: diag.spatial.entityCount,
+            inFrustumCount: diag.spatial.inFrustumCount,
+            floatingEntities: diag.spatial.floatingEntities,
+            sunkenEntities: diag.spatial.sunkenEntities,
+            overlaps: diag.spatial.overlaps.length,
+          },
         };
       })()`);
 
@@ -606,6 +627,20 @@ async function main(): Promise<void> {
       if (Boolean(shot.expectUnderwater) !== meta.isUnderwater) {
         reasons.push(`expected isUnderwater=${Boolean(shot.expectUnderwater)}, got ${meta.isUnderwater}`);
       }
+      if (meta.spatial.entityCount === 0 || meta.spatial.inFrustumCount === 0) {
+        reasons.push(
+          `spatial inspector saw zero visible entities in camera frustum (entities=${meta.spatial.entityCount}, inFrustum=${meta.spatial.inFrustumCount})`
+        );
+      }
+      if (meta.spatial.floatingEntities.length > 0) {
+        reasons.push(`unintended floating entities: ${meta.spatial.floatingEntities.join(", ")}`);
+      }
+      if (meta.spatial.sunkenEntities.length > 0) {
+        reasons.push(`unintended sunken entities: ${meta.spatial.sunkenEntities.join(", ")}`);
+      }
+      if (meta.spatial.overlaps > 0) {
+        reasons.push(`unintended discrete entity spatial overlaps (${meta.spatial.overlaps})`);
+      }
 
       shotResults.push({
         id: shot.id,
@@ -615,6 +650,7 @@ async function main(): Promise<void> {
         isUnderwater: meta.isUnderwater,
         hasGodrays: meta.hasGodrays,
         runtimeErrors: meta.runtimeErrors,
+        spatial: meta.spatial,
         pass: reasons.length === 0,
         reasons,
       });
@@ -624,7 +660,7 @@ async function main(): Promise<void> {
           1
         )} std=${meta.stats.luminanceStdDev.toFixed(1)} B/R=${meta.stats.blueToRedRatio.toFixed(
           2
-        )} godrays=${meta.hasGodrays} underwater=${meta.isUnderwater} -> ${outPath}`
+        )} godrays=${meta.hasGodrays} underwater=${meta.isUnderwater} spatial=${meta.spatial.inFrustumCount}/${meta.spatial.entityCount} -> ${outPath}`
       );
       if (reasons.length > 0) {
         console.error(`    Reasons: ${reasons.join("; ")}`);
