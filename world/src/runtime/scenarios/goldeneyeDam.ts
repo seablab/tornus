@@ -57,14 +57,23 @@ function createAlpineGorgeGeometry(): THREE.BufferGeometry {
     const ridge = Math.pow(roll, 1.35) * 34;
 
     // Deep gorge walls & valley floor below the dam crest (crowning horizon above y = -1m uses the real photographed Poly Haven alpine HDRI peaks!)
-    const baseChannelY = z >= 0 ? VALLEY_FLOOR : RESERVOIR_LEVEL - 9;
+    const baseChannelY = z >= 0 ? VALLEY_FLOOR : RESERVOIR_LEVEL - 14;
     let h = Math.min(-1.2, baseChannelY + rimEnvelope * (28 + ridge * 0.65));
+
+    // Carve open submerged alpine reservoir basin behind the upstream dam face so reservoir water (-26m) has real 8..16m depth!
+    if (z < -CREST_HALF_WIDTH) {
+      const basinDepthMask =
+        THREE.MathUtils.smoothstep(-z, CREST_HALF_WIDTH + 1.5, CREST_HALF_WIDTH + 16) *
+        (1 - THREE.MathUtils.smoothstep(Math.abs(x - 10), 115, 225)) *
+        (1 - THREE.MathUtils.smoothstep(-z, 210, 325));
+      h = THREE.MathUtils.lerp(h, RESERVOIR_LEVEL - 13.5 + roll * 3.2, basinDepthMask);
+    }
 
     // Keep dam crest, downstream face, and eastern bunker completely clear of terrain
     const clearDamZone =
       (1 - THREE.MathUtils.smoothstep(Math.abs(z), CREST_HALF_WIDTH + 6, CREST_HALF_WIDTH + 32)) *
       (1 - THREE.MathUtils.smoothstep(Math.abs(x - 22), 132, 165));
-    h = THREE.MathUtils.lerp(h, Math.min(h, -12), clearDamZone);
+    h = THREE.MathUtils.lerp(h, Math.min(h, RESERVOIR_LEVEL - 6), clearDamZone);
 
     pos.setY(i, h);
   }
@@ -537,12 +546,25 @@ export const goldeneyeDamScenarioModule: WorldModule = {
       waveScale: 0.48,
       waveStrength: 0.15,
       roughness: 0.035,
+      absorptionDepth: 11.5,
+      refractionStrength: 0.026,
+      causticsIntensity: 0.46,
     });
     const reservoir = new THREE.Mesh(waterGeo, waterMat);
     reservoir.name = "reservoir_water";
     reservoir.position.set(10, RESERVOIR_LEVEL, -195);
     reservoir.receiveShadow = true;
     scope.addObject(reservoir);
+
+    const unregisterReservoirVolume = runtime.graphics.registerWaterVolume({
+      id: "arkhangelsk_dam_reservoir",
+      level: RESERVOIR_LEVEL,
+      bounds: { minX: -260, maxX: 280, minZ: -385, maxZ: -CREST_HALF_WIDTH },
+      deepColor: "#091c28",
+      shallowColor: "#1c4d5e",
+      clarityMeters: 16.0,
+    });
+    scope.onCleanup(unregisterReservoirVolume);
 
     // =========================================================================
     // 6. STEEL LATTICE WATCHTOWERS, MILITARY CARGO COVER & ARTICULATED GUARDS

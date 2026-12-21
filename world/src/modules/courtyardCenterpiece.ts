@@ -44,15 +44,28 @@ export const courtyardCenterpieceModule: WorldModule = {
       worldSpace: true,
     });
 
-    // Crystal-clear rippled reflecting basin water (SSR + Beer-Lambert tint)
+    // Crystal-clear refractive reflecting basin water (viewportSharedTexture bed refraction + Beer-Lambert depth + TSL caustics!)
     const basinWaterMat = runtime.materials.createPhysicalWaterMaterial({
       deepColor: "#0e3b38",
       shallowColor: "#246c63",
       waveScale: 2.2,
       waveStrength: 0.055,
       roughness: 0.025,
-      opacity: 0.78,
+      absorptionDepth: 1.65,
+      refractionStrength: 0.022,
+      causticsIntensity: 0.72,
+      foamStrength: 0.12,
     });
+
+    const unregisterBasinWater = runtime.graphics.registerWaterVolume({
+      id: "courtyard_reflecting_basin",
+      level: 0.54,
+      bounds: { centerX: 0, centerZ: 0, radius: 2.74 },
+      deepColor: "#0e3b38",
+      shallowColor: "#246c63",
+      clarityMeters: 4.5,
+    });
+    scope.onCleanup(unregisterBasinWater);
 
     // Precision-machined antique brushed brass & blued bronze astrolabe gimbals
     const antiqueBrassMat = new MeshPhysicalNodeMaterial({
@@ -119,7 +132,9 @@ export const courtyardCenterpieceModule: WorldModule = {
       basinRimGroup.add(outerWall, innerTileLiner, copingCap);
     }
 
-    const waterDisc = new THREE.Mesh(new THREE.CylinderGeometry(2.74, 2.74, 0.04, 32), basinWaterMat);
+    const waterDiscGeo = new THREE.CircleGeometry(2.74, 48);
+    waterDiscGeo.rotateX(-Math.PI / 2);
+    const waterDisc = new THREE.Mesh(waterDiscGeo, basinWaterMat);
     waterDisc.position.y = 0.54;
     waterDisc.receiveShadow = true;
 

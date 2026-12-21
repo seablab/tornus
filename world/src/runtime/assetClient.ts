@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { PMREMGenerator, type WebGPURenderer } from "three/webgpu";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
+import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
 import type {
   AssetBundle,
   AssetKind,
@@ -57,7 +57,7 @@ export function createAssetBridge(
 ): TornusAssetBridge {
   const bundleCache = new Map<string, Promise<AssetBundle>>();
   const texLoader = new THREE.TextureLoader();
-  const rgbeLoader = new RGBELoader();
+  const rgbeLoader = new HDRLoader();
   const gltfLoader = new GLTFLoader();
 
   const maxAniso = 8;
@@ -201,10 +201,9 @@ export function createAssetBridge(
     });
     hdrTexture.mapping = THREE.EquirectangularReflectionMapping;
 
-    const pmrem = new PMREMGenerator(renderer) as unknown as {
-      fromEquirectangularAsync(tex: THREE.Texture): Promise<THREE.RenderTarget>;
-    };
-    const envTarget = await pmrem.fromEquirectangularAsync(hdrTexture);
+    await renderer.init();
+    const pmrem = new PMREMGenerator(renderer);
+    const envTarget = pmrem.fromEquirectangular(hdrTexture);
     const envMap = envTarget.texture;
 
     const prevEnv = scene.environment;

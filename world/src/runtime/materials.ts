@@ -1,26 +1,34 @@
 import * as THREE from "three";
-import { MeshPhysicalNodeMaterial } from "three/webgpu";
+import { MeshPhysicalNodeMaterial, type Node } from "three/webgpu";
 import {
   Fn,
   abs,
   add,
+  cameraFar,
+  cameraNear,
+  cameraPosition,
   clamp,
   color,
   cos,
   cross,
   dot,
-  floor,
+  exp,
   float,
+  floor,
   fract,
+  frontFacing,
   length,
+  linearDepth,
   max,
   min,
   mix,
   mul,
-  normalLocal,
   normalWorld,
   normalize,
   positionWorld,
+  pow,
+  screenUV,
+  select,
   sin,
   smoothstep,
   step,
@@ -30,6 +38,9 @@ import {
   uv,
   vec2,
   vec3,
+  viewportDepthTexture,
+  viewportLinearDepth,
+  viewportSharedTexture,
 } from "three/tsl";
 import type { TornusSdfField } from "./sdfField";
 
@@ -49,7 +60,7 @@ export interface SdfTileMaterialOptions {
   handmade?: number;
   /** Use world-space planar projection instead of mesh UVs (default false; ideal for variable-sized walls/floors). */
   worldSpace?: boolean;
-  /** Optional world-space projection plane when `worldSpace` is true (`"xz"` for floors, `"xy"` / `"zy"` / `"triplanar"` for walls). */
+  /** Optional world-space projection plane when `worldSpace` is true (`"xz"` for floors, `"xy"` / `"zy"` / `"auto"` for walls). */
   worldPlane?: "xz" | "xy" | "zy" | "auto";
 }
 
@@ -104,21 +115,33 @@ export interface PhysicalWaterMaterialOptions {
   waveStrength?: number;
   flowDirection?: [number, number];
   roughness?: number;
+  /** Legacy fallback opacity; physical water now renders depth-refractive Beer-Lambert transmission automatically! */
   opacity?: number;
+  /** Optical clarity depth in meters before deep-water extinction dominates (default 6.5m for rivers/reservoirs, 1.8m for shallow basins). */
+  absorptionDepth?: number;
+  /** Screen-space underwater bed refraction distortion strength (default 0.032). */
+  refractionStrength?: number;
+  /** Projected underwater sun caustics intensity `0..1.5` (default 0.55). */
+  causticsIntensity?: number;
+  /** Shoreline contact foam intensity `0..1` (default 0.55; lower e.g. 0.14 for calm architectural reflecting pools). */
+  foamStrength?: number;
 }
 
-// Fast GPU deterministic 2D ->vec2 hash in TSL
-const hash22 = Fn(([p_in]: [ReturnType<typeof vec2>]) => {
+function colorVec3(input: THREE.ColorRepresentation): Node<"vec3"> {
+  const c = new THREE.Color(input);
+  const colNode = color(c);
+  return vec3(colNode.r, colNode.g, colNode.b);
+}
+
+// Fast GPU deterministic 2D -> vec2 hash in TSL
+const hash22 = Fn(([p_in]: [Node<"vec2">]) => {
   const p = vec2(p_in);
-  const q = vec2(
-    dot(p, vec2(127.1, 311.7)),
-    dot(p, vec2(269.5, 183.3))
-  );
+  const q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
   return fract(mul(sin(q), 43758.5453));
 });
 
 // Smooth 2D value noise in TSL
-const valueNoise2 = Fn(([p_in]: [ReturnType<typeof vec2>]) => {
+const valueNoise2 = Fn(([p_in]: [Node<"vec2">]) => {
   const p = vec2(p_in);
   const i = floor(p);
   const f = fract(p);
@@ -133,10 +156,13 @@ const valueNoise2 = Fn(([p_in]: [ReturnType<typeof vec2>]) => {
 });
 
 // 3-octave FBM noise for organic weathering, glaze pooling, puddles, and clouds
-const fbm2 = Fn(([p_in]: [ReturnType<typeof vec2>]) => {
+const fbm2 = Fn(([p_in]: [Node<"vec2">]) => {
   const p0 = vec2(p_in);
   const n0 = valueNoise2(p0);
-  const p1 = add(vec2(sub(mul(p0.x, 1.62), mul(p0.y, 1.21)), add(mul(p0.x, 1.21), mul(p0.y, 1.62))), vec2(13.7, 7.3));
+  const p1 = add(
+    vec2(sub(mul(p0.x, 1.62), mul(p0.y, 1.21)), add(mul(p0.x, 1.21), mul(p0.y, 1.62))),
+    vec2(13.7, 7.3)
+  );
   const n1 = valueNoise2(p1);
   const p2 = add(mul(p1, 2.07), vec2(5.1, 19.4));
   const n2 = valueNoise2(p2);
@@ -144,18 +170,16 @@ const fbm2 = Fn(([p_in]: [ReturnType<typeof vec2>]) => {
 });
 
 /** Perturb world normal cleanly along a tangent basis derived from `normalWorld`. */
-const perturbWorldNormal = Fn(
-  ([nWorld, tiltU, tiltV]: [ReturnType<typeof vec3>, ReturnType<typeof float>, ReturnType<typeof float>]) => {
-    const n = normalize(nWorld);
-    const upRef = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), step(0.92, abs(n.y)));
-    const tangent = normalize(cross(upRef, n));
-    const bitangent = normalize(cross(n, tangent));
-    return normalize(add(n, add(mul(tangent, tiltU), mul(bitangent, tiltV))));
-  }
-);
+const perturbWorldNormal = Fn(([nWorld, tiltU, tiltV]: [Node<"vec3">, Node<"float">, Node<"float">]) => {
+  const n = normalize(nWorld);
+  const upRef = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), step(0.92, abs(n.y)));
+  const tangent = normalize(cross(upRef, n));
+  const bitangent = normalize(cross(n, tangent));
+  return normalize(add(n, add(mul(tangent, tiltU), mul(bitangent, tiltV))));
+});
 
 /** World-space planar 2D coordinates `(u, v)` automatically aligned to floor (`xz`) or vertical walls. */
-const autoWorldUv = Fn(([posW, normW]: [ReturnType<typeof vec3>, ReturnType<typeof vec3>]) => {
+const autoWorldUv = Fn(([posW, normW]: [Node<"vec3">, Node<"vec3">]) => {
   const n = abs(normW);
   const isFloor = step(0.65, n.y);
   const isZWall = step(n.x, n.z);
@@ -167,7 +191,7 @@ const autoWorldUv = Fn(([posW, normW]: [ReturnType<typeof vec3>, ReturnType<type
  * Dual-scale rotated stochastic texture sampler: blends crisp close-up detail with a 37-degree
  * rotated macro scale modulated by FBM noise so 1K PBR textures NEVER visibly repeat in a grid.
  */
-function sampleStochasticColorNode(map: THREE.Texture, worldUv: ReturnType<typeof vec2>, scale: number) {
+function sampleStochasticColorNode(map: THREE.Texture, worldUv: Node<"vec2">, scale: number): Node<"vec3"> {
   const uvA = mul(worldUv, scale);
   const rotU = sub(mul(worldUv.x, 0.7986), mul(worldUv.y, 0.6018));
   const rotV = add(mul(worldUv.x, 0.6018), mul(worldUv.y, 0.7986));
@@ -176,7 +200,7 @@ function sampleStochasticColorNode(map: THREE.Texture, worldUv: ReturnType<typeo
   return mix(texture(map, uvA).rgb, texture(map, uvB).rgb, mul(mask, 0.58));
 }
 
-function sampleStochasticNormalXY(normalMap: THREE.Texture, worldUv: ReturnType<typeof vec2>, scale: number) {
+function sampleStochasticNormalXY(normalMap: THREE.Texture, worldUv: Node<"vec2">, scale: number): Node<"vec2"> {
   const uvA = mul(worldUv, scale);
   const rotU = sub(mul(worldUv.x, 0.7986), mul(worldUv.y, 0.6018));
   const rotV = add(mul(worldUv.x, 0.6018), mul(worldUv.y, 0.7986));
@@ -201,13 +225,11 @@ export interface TornusMaterialsKit {
 export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
   /**
    * 1. Procedural 2D SDF Ceramic / Zellige / Mosaic Tile Material ("Fatte a mano").
-   * Computes exact signed distance to tile joints for subway, square, vertical, hex, or herringbone
-   * layouts with rounded glaze bevels, per-tile handmade normal tilt wobble, clearcoat glaze, and 3D SDF GI/AO.
    */
   function createSdfTileMaterial(opts?: SdfTileMaterialOptions): MeshPhysicalNodeMaterial {
     const mat = new MeshPhysicalNodeMaterial();
-    const baseCol = color(opts?.baseColor ?? "#1d5b44");
-    const groutCol = color(opts?.groutColor ?? "#cfc9be");
+    const baseCol = colorVec3(opts?.baseColor ?? "#1d5b44");
+    const groutCol = colorVec3(opts?.groutColor ?? "#cfc9be");
     const pattern: SdfTilePattern = opts?.pattern ?? "subway";
     const surface: SdfTileSurface = opts?.surface ?? "glossy";
     const density = opts?.density ?? 5.5;
@@ -227,19 +249,16 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       return mul(autoWorldUv(positionWorld, normalWorld), density);
     })();
 
-    // Returns vec4(edgeDist, cellHashX, cellHashY, bevelGradX_packed) & computes normal/albedo cleanly
     const evalTile = Fn(() => {
       const p = vec2(coordsNode);
-      // Subtle handmade edge wobble so grout lines aren't laser-cut CAD vectors
       const wobble = mul(sub(valueNoise2(mul(p, 3.4)), 0.5), 0.032 * handmade);
       const pw = add(p, vec2(wobble, mul(wobble, -0.8)));
 
-      let cellId = vec2(0.0, 0.0);
-      let local = vec2(0.0, 0.0); // centered [-0.5..0.5] in tile aspect
-      let edgeDist = float(0.25);
+      let cellId: Node<"vec2"> = vec2(0.0, 0.0);
+      let local: Node<"vec2"> = vec2(0.0, 0.0);
+      let edgeDist: Node<"float"> = float(0.25);
 
       if (pattern === "subway") {
-        // Classic 2:1 metro brick offset by 0.5 every row
         const scaled = vec2(mul(pw.x, 0.5), pw.y);
         const row = floor(scaled.y);
         const stagX = add(scaled.x, mul(fract(mul(row, 0.5)), 1.0));
@@ -249,7 +268,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         const dy = sub(0.5, abs(local.y));
         edgeDist = min(dx, dy);
       } else if (pattern === "vertical") {
-        // Vertical 1:2.5 stacked reed/kitkat tiles
         const scaled = vec2(mul(pw.x, 1.35), mul(pw.y, 0.48));
         cellId = floor(scaled);
         local = sub(fract(scaled), 0.5);
@@ -257,15 +275,10 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         const dy = divConst(sub(0.5, abs(local.y)), 0.48);
         edgeDist = min(dx, dy);
       } else if (pattern === "herringbone") {
-        // Interlocking 2:1 herringbone ("Spina di pesce") at 45 degrees!
         const c45 = 0.70710678;
-        const rp = vec2(
-          mul(add(pw.x, pw.y), c45),
-          mul(sub(pw.y, pw.x), c45)
-        );
+        const rp = vec2(mul(add(pw.x, pw.y), c45), mul(sub(pw.y, pw.x), c45));
         const k = add(floor(rp.x), floor(rp.y));
-        const parity = fract(mul(k, 0.5)).mul(2.0); // 0 or 1
-        // Horizontal 2x1 plank vs vertical 1x2 plank interlocking on diagonal staircase
+        const parity = fract(mul(k, 0.5)).mul(2.0);
         const hId = vec2(floor(divConst(add(rp.x, parity), 2.0)), floor(rp.y));
         const hLoc = vec2(sub(fract(divConst(add(rp.x, parity), 2.0)), 0.5), sub(fract(rp.y), 0.5));
         const vId = vec2(floor(rp.x), floor(divConst(add(rp.y, sub(1.0, parity)), 2.0)));
@@ -277,13 +290,9 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         const dV = min(sub(0.5, abs(vLoc.x)), mul(sub(0.5, abs(vLoc.y)), 2.0));
         edgeDist = mix(dH, dV, chooseVert);
       } else if (pattern === "hex") {
-        // Exact axial hexagonal tile SDF
         const s = vec2(1.0, 1.7320508);
         const h = mul(s, 0.5);
-        const a = sub(
-          sub(pw, mul(s, floor(vec2(pw.x, divConst(pw.y, 1.7320508))))),
-          h
-        );
+        const a = sub(sub(pw, mul(s, floor(vec2(pw.x, divConst(pw.y, 1.7320508))))), h);
         const b = sub(
           sub(sub(pw, h), mul(s, floor(vec2(sub(pw.x, 0.5), divConst(sub(pw.y, 0.8660254), 1.7320508))))),
           h
@@ -296,7 +305,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         const hexDist = max(add(mul(ag.x, 0.5), mul(ag.y, 0.8660254)), ag.x);
         edgeDist = sub(0.5, hexDist);
       } else {
-        // Square tile grid
         cellId = floor(pw);
         local = sub(fract(pw), 0.5);
         edgeDist = min(sub(0.5, abs(local.x)), sub(0.5, abs(local.y)));
@@ -311,7 +319,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     const bevelBand = sub(1.0, smoothstep(groutW, groutW + 0.085, evalTile.x));
 
     mat.colorNode = Fn(() => {
-      // Kiln-baked per-tile glaze depth & subtle edge pooling (darker emerald where glaze pools near bevel!)
       const kilnShift = add(0.84, mul(evalTile.y, 0.30 * handmade));
       const warmShift = mix(vec3(0.95, 1.0, 1.04), vec3(1.06, 1.0, 0.94), evalTile.z);
       const glazePool = mix(float(0.86), float(1.05), smoothstep(groutW, groutW + 0.16, evalTile.x));
@@ -321,36 +328,35 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       const groutAo = mix(float(0.68), float(0.92), smoothstep(0.0, groutW, evalTile.x));
       const groutRgb = mul(mul(groutCol, groutGrain), groutAo);
 
-      // Modulate by 3D SDF crevice occlusion so wall corners & floor junctions have rich physical depth
       const rawRgb = mix(groutRgb, tileRgb, tileMask);
       return mul(rawRgb, mix(float(0.58), float(1.0), sdfLighting.x));
     })();
 
     mat.roughnessNode = Fn(() => {
       const smudge = mul(sub(fbm2(mul(coordsNode, 0.45)), 0.5), 0.08);
-      const tileR = clamp(add(baseRough + 0.03 * handmade, add(mul(sub(evalTile.z, 0.5), 0.05 * handmade), smudge)), 0.035, 0.92);
+      const tileR = clamp(
+        add(baseRough + 0.03 * handmade, add(mul(sub(evalTile.z, 0.5), 0.05 * handmade), smudge)),
+        0.035,
+        0.92
+      );
       return mix(float(0.92), tileR, tileMask);
     })();
 
     mat.clearcoatNode = mul(float(coatWeight), tileMask);
     mat.clearcoatRoughnessNode = float(surface === "glossy" ? 0.055 : 0.22);
     mat.ior = 1.52;
-    // Scale environment reflection by 3D SDF window-portal mask so indoor tiled walls don't reflect outdoor sky through ceilings!
     mat.envMapIntensity = 1.15;
 
     mat.normalNode = Fn(() => {
       const p = coordsNode;
-      // 1) Per-tile handmade angular seating tilt ("Fatte a mano" shattered window reflection effect!)
       const tiltX = mul(sub(evalTile.y, 0.5), 0.075 * handmade);
       const tiltY = mul(sub(evalTile.z, 0.5), 0.075 * handmade);
-      // 2) Smooth handmade ceramic surface ripple inside each tile
       const eps = 0.04;
       const h0 = valueNoise2(mul(p, 2.3));
       const hx = valueNoise2(mul(add(p, vec2(eps, 0.0)), 2.3));
       const hy = valueNoise2(mul(add(p, vec2(0.0, eps)), 2.3));
       const rippleX = mul(sub(hx, h0), 0.55 * handmade);
       const rippleY = mul(sub(hy, h0), 0.55 * handmade);
-      // 3) Pillowed glaze bevel normal rolling down into grout joint
       const fractCentered = sub(fract(p), 0.5);
       const bevX = mul(mul(fractCentered.x, bevelBand), 0.34);
       const bevY = mul(mul(fractCentered.y, bevelBand), 0.34);
@@ -366,11 +372,10 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
 
   /**
    * 2. Brutalist Poured-Concrete Material with 2D SDF Formwork Panels, Tie-Holes, Runoff & Wet SSR Puddles.
-   * Eliminates stretched 1K textures across 200m+ structures like GoldenEye Dam.
    */
   function createPouredConcreteMaterial(opts?: PouredConcreteMaterialOptions): MeshPhysicalNodeMaterial {
     const mat = new MeshPhysicalNodeMaterial();
-    const baseCol = color(opts?.baseColor ?? "#8e8c84");
+    const baseCol = colorVec3(opts?.baseColor ?? "#8e8c84");
     const panelW = opts?.panelSize?.[0] ?? 2.6;
     const panelH = opts?.panelSize?.[1] ?? 1.3;
     const weathering = THREE.MathUtils.clamp(opts?.weathering ?? 0.5, 0, 1);
@@ -382,7 +387,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     const wUv = autoWorldUv(positionWorld, normalWorld);
     const sdfInfo = sdf.sampleAnalyticInteriorNode(positionWorld, normalWorld);
 
-    // Puddle SDF mask strictly on upward-facing horizontal decks (dam roadway, bunker floor, plazas)
     const puddleMaskNode = Fn(() => {
       if (puddles <= 0.001) return float(0.0);
       const upFlat = smoothstep(0.92, 0.99, normalWorld.y);
@@ -391,7 +395,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       return mul(upFlat, smoothstep(thresh - 0.06, thresh + 0.08, puddleField));
     })();
 
-    // Formwork panel seams & tie-rod cone holes
     const formworkNode = Fn(() => {
       const pu = divConst(wUv.x, panelW);
       const pv = divConst(wUv.y, panelH);
@@ -401,7 +404,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       const seamY = min(f.y, sub(1.0, f.y));
       const seam = sub(1.0, smoothstep(0.004, 0.018, min(mul(seamX, panelW), mul(seamY, panelH))));
 
-      // Two tie-rod holes per concrete shuttering board at (0.22, 0.5) and (0.78, 0.5)
       const holeDx = min(abs(sub(f.x, 0.22)), abs(sub(f.x, 0.78)));
       const holeDy = abs(sub(f.y, 0.5));
       const holeDist = length(vec2(mul(holeDx, panelW), mul(holeDy, panelH)));
@@ -412,26 +414,22 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     })();
 
     mat.colorNode = Fn(() => {
-      let c = mul(baseCol, formworkNode.z);
+      let c: Node<"vec3"> = mul(baseCol, formworkNode.z);
       if (albedoMap) {
         const texRgb = sampleStochasticColorNode(albedoMap, wUv, texScale);
-        // Luminance-normalized multiply so real concrete pores/aggregate merge cleanly into target palette
         c = mul(c, mix(vec3(1.0), mul(texRgb, 1.45), 0.65));
       } else {
         const grain = add(0.86, mul(fbm2(mul(wUv, 2.4)), 0.26));
         c = mul(c, grain);
       }
 
-      // Vertical rainwater runoff streaks & dampness near parapets and SDF crevices
       const streakNoise = fbm2(vec2(mul(wUv.x, 1.35), mul(wUv.y, 0.16)));
       const runoff = mul(smoothstep(0.45, 0.85, streakNoise), weathering * 0.28);
       const dampCrevice = mul(sdfInfo.z, 0.34);
 
       c = mul(c, sub(1.0, add(runoff, dampCrevice)));
-      // Darken formwork joints & tie-rod cone shadows
       c = mul(c, sub(1.0, mul(formworkNode.x, 0.30)));
       c = mul(c, sub(1.0, mul(formworkNode.y, 0.52)));
-      // Wet porous concrete darkens underneath standing rain puddles
       c = mul(c, mix(float(1.0), float(0.56), puddleMaskNode));
       return c;
     })();
@@ -439,7 +437,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     mat.roughnessNode = Fn(() => {
       const macroVar = add(0.76, mul(fbm2(mul(wUv, 0.35)), 0.18));
       const dampRough = mix(macroVar, float(0.42), mul(sdfInfo.z, 0.55));
-      // Standing puddles drop roughness to mirror-smooth 0.035 so SSR reflects guard towers & sky!
       return mix(dampRough, float(0.035), puddleMaskNode);
     })();
 
@@ -448,8 +445,8 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     mat.clearcoatRoughnessNode = float(0.04);
 
     mat.normalNode = Fn(() => {
-      let nx = float(0.0);
-      let ny = float(0.0);
+      let nx: Node<"float"> = float(0.0);
+      let ny: Node<"float"> = float(0.0);
       if (normalMap) {
         const nXY = sampleStochasticNormalXY(normalMap, wUv, texScale);
         nx = mul(nXY.x, 0.55);
@@ -462,7 +459,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         nx = mul(sub(gx, g0), 0.34);
         ny = mul(sub(gy, g0), 0.34);
       }
-      // Flatten micro-normals inside standing water puddles!
       const dryMask = sub(1.0, mul(puddleMaskNode, 0.94));
       return perturbWorldNormal(normalWorld, mul(nx, dryMask), mul(ny, dryMask));
     })();
@@ -472,14 +468,13 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
   }
 
   /**
-   * 3. Dressed Limestone / Travertine / Ashlar Masonry Material with 2D SDF Stone Joints,
-   * Per-Stone Bevel & Seating Tilt, Crevice Moss/Weathering, and Optional Radial Courtyard Ring Layout.
+   * 3. Dressed Limestone / Travertine / Ashlar Masonry Material with 2D SDF Stone Joints.
    */
   function createDressedStoneMaterial(opts?: DressedStoneMaterialOptions): MeshPhysicalNodeMaterial {
     const mat = new MeshPhysicalNodeMaterial();
-    const baseCol = color(opts?.baseColor ?? "#d3c8b6");
-    const mortarCol = color(opts?.mortarColor ?? "#7d7568");
-    const mossCol = color("#556640");
+    const baseCol = colorVec3(opts?.baseColor ?? "#d3c8b6");
+    const mortarCol = colorVec3(opts?.mortarColor ?? "#7d7568");
+    const mossCol = colorVec3("#556640");
     const bw = opts?.blockSize?.[0] ?? 0.82;
     const bh = opts?.blockSize?.[1] ?? 0.42;
     const radial = Boolean(opts?.radialCourtyard);
@@ -494,11 +489,9 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
 
     const blockEval = Fn(() => {
       if (radial) {
-        // Concentric classical Roman/Renaissance courtyard stone rings around (0, 0)!
         const r = length(vec2(positionWorld.x, positionWorld.z));
         const ringIdx = floor(divConst(r, bh * 1.45));
         const rFrac = fract(divConst(r, bh * 1.45));
-        // Circumference stone count scales smoothly per ring so blocks stay proportional
         const stonesInRing = max(float(8.0), floor(mul(add(ringIdx, 1.5), 6.0)));
         const angleNorm = add(mul(atan2Approx(positionWorld.z, positionWorld.x), 0.15915494), 0.5);
         const stagAngle = add(mul(angleNorm, stonesInRing), mul(fract(mul(ringIdx, 0.5)), 0.5));
@@ -525,14 +518,12 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
 
     const stoneMask = smoothstep(0.003, 0.011, blockEval.x);
     const bevelMask = sub(1.0, smoothstep(0.006, 0.032, blockEval.x));
-
-    // Subtle rain/dew polish variation across horizontal stone slabs so SSR reflects columns & sky organically!
     const sheenVariation = fbm2(mul(wUv, 0.22));
 
     mat.colorNode = Fn(() => {
       const stoneVar = add(0.90, mul(blockEval.y, 0.18));
       const warmTint = mix(vec3(0.97, 0.98, 1.02), vec3(1.04, 1.0, 0.95), blockEval.z);
-      let stoneRgb = mul(mul(baseCol, stoneVar), warmTint);
+      let stoneRgb: Node<"vec3"> = mul(mul(baseCol, stoneVar), warmTint);
 
       if (albedoMap) {
         const texRgb = sampleStochasticColorNode(albedoMap, wUv, texScale);
@@ -542,9 +533,12 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         stoneRgb = mul(stoneRgb, add(0.88, mul(travertineVeins, 0.24)));
       }
 
-      // Subtle moss & damp patina in mortar joints and around column bases (from 3D SDF crevice mask!)
       const mossNoise = smoothstep(0.48, 0.82, fbm2(mul(wUv, 1.15)));
-      const mossWeight = clamp(mul(add(mul(sub(1.0, stoneMask), 0.65), mul(sdfInfo.z, 0.85)), mul(mossNoise, weathering)), 0.0, 0.72);
+      const mossWeight = clamp(
+        mul(add(mul(sub(1.0, stoneMask), 0.65), mul(sdfInfo.z, 0.85)), mul(mossNoise, weathering)),
+        0.0,
+        0.72
+      );
 
       const rawRgb = mix(mortarCol, stoneRgb, stoneMask);
       const weatheredRgb = mix(rawRgb, mossCol, mossWeight);
@@ -559,14 +553,17 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       return mix(float(0.92), blockR, stoneMask);
     })();
 
-    mat.clearcoatNode = mul(mix(float(polish * 0.35), float(Math.min(0.88, polish * 1.45)), smoothstep(0.48, 0.82, sheenVariation)), stoneMask);
+    mat.clearcoatNode = mul(
+      mix(float(polish * 0.35), float(Math.min(0.88, polish * 1.45)), smoothstep(0.48, 0.82, sheenVariation)),
+      stoneMask
+    );
     mat.clearcoatRoughnessNode = float(0.14);
 
     mat.normalNode = Fn(() => {
       const tiltU = mul(sub(blockEval.y, 0.5), 0.045);
       const tiltV = mul(sub(blockEval.z, 0.5), 0.045);
-      let microX = float(0.0);
-      let microY = float(0.0);
+      let microX: Node<"float"> = float(0.0);
+      let microY: Node<"float"> = float(0.0);
       if (normalMap) {
         const nXY = sampleStochasticNormalXY(normalMap, wUv, texScale);
         microX = mul(nXY.x, 0.48);
@@ -596,10 +593,10 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
    */
   function createStochasticTerrainMaterial(opts?: StochasticTerrainMaterialOptions): MeshPhysicalNodeMaterial {
     const mat = new MeshPhysicalNodeMaterial();
-    const lowCol = color(opts?.lowColor ?? "#4d6b3c");
-    const highCol = color(opts?.highColor ?? "#6e8649");
-    const cliffCol = color(opts?.cliffColor ?? "#5b5c58");
-    const snowCol = color(opts?.snowColor ?? "#e6edf4");
+    const lowCol = colorVec3(opts?.lowColor ?? "#4d6b3c");
+    const highCol = colorVec3(opts?.highColor ?? "#6e8649");
+    const cliffCol = colorVec3(opts?.cliffColor ?? "#5b5c58");
+    const snowCol = colorVec3(opts?.snowColor ?? "#e6edf4");
     const snowH = opts?.snowHeight ?? 9999;
     const albedoMap = opts?.albedoMap ?? null;
     const normalMap = opts?.normalMap ?? null;
@@ -633,7 +630,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
           )
         : baseTurf;
 
-      // Slope-driven rock outcrop exposure on steeper hillsides & alpine ridges
       const rockMask = smoothstep(0.86, 0.62, sub(slopeFlat, mul(sub(detail, 0.5), 0.16)));
       const rockDetail = mul(
         cliffCol,
@@ -641,7 +637,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       );
       const baseColOut = mix(turf, rockDetail, rockMask);
 
-      // Optional snow line on high alpine peaks
       const snowedCol =
         snowH < 5000
           ? mix(
@@ -654,7 +649,6 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
             )
           : baseColOut;
 
-      // Soft drifting cumulus cloud shadows sweeping gently across the landscape
       const finalTerrCol = useCloudShadows
         ? mul(
             snowedCol,
@@ -696,49 +690,138 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
   }
 
   /**
-   * 5. Physical Animated Water Material (4-Octave TSL Wave Normals + Clearcoat Fresnel + SSR + Shoreline Foam).
+   * 5. True Refractive, Depth-Attenuated, Caustic Physical Water Material (`three@0.188.0` TSL):
+   * - Multi-octave Gerstner + capillary FBM wave normals
+   * - Foreground-guarded screen-space bed refraction (`viewportSharedTexture` + `viewportDepthTexture`)
+   * - Meter-calibrated Beer-Lambert chromatic depth absorption (`exp(-depthMeters * sigmaRGB)`)
+   * - Dual-phase projected underwater sun caustics on submerged rocks/tiles
+   * - Double-sided Snell's total-internal-reflection window when looking up from underwater
+   * - Real depth-buffer + 3D SDF shoreline contact foam & Fresnel clearcoat specular reflections.
    */
   function createPhysicalWaterMaterial(opts?: PhysicalWaterMaterialOptions): MeshPhysicalNodeMaterial {
     const mat = new MeshPhysicalNodeMaterial();
-    const deepCol = color(opts?.deepColor ?? "#0d2633");
-    const shallowCol = color(opts?.shallowColor ?? "#1d5564");
-    const wScale = opts?.waveScale ?? 0.42;
+    const deepCol = colorVec3(opts?.deepColor ?? "#092230");
+    const shallowCol = colorVec3(opts?.shallowColor ?? "#1e616e");
+    const wScale = opts?.waveScale ?? 0.48;
     const wStrength = opts?.waveStrength ?? 0.14;
     const flow = vec2(opts?.flowDirection?.[0] ?? 0.7, opts?.flowDirection?.[1] ?? 0.35);
-    const rough = opts?.roughness ?? 0.04;
+    const rough = opts?.roughness ?? 0.032;
+    const clarityMeters = Math.max(0.45, opts?.absorptionDepth ?? 5.5);
+    const refractAmp = opts?.refractionStrength ?? 0.028;
+    const causticsAmp = opts?.causticsIntensity ?? 0.52;
+    const foamAmp = THREE.MathUtils.clamp(opts?.foamStrength ?? 0.55, 0, 1);
+
+    // Render double-sided after opaque pass so `viewportSharedTexture` + `viewportDepthTexture` hold the entire submerged bed,
+    // and looking upward from below the surface renders Snell's window cleanly!
+    mat.transparent = true;
+    mat.depthWrite = false;
+    mat.side = THREE.DoubleSide;
 
     const wXZ = vec2(positionWorld.x, positionWorld.z);
     const sdfInfo = sdf.sampleAnalyticInteriorNode(positionWorld, vec3(0.0, 1.0, 0.0));
 
-    mat.colorNode = Fn(() => {
-      const swell = fbm2(add(mul(wXZ, wScale * 0.18), mul(flow, mul(time, 0.22))));
-      let waterRgb = mix(deepCol, shallowCol, mul(swell, 0.55));
-      // Subtle animated shoreline / dam-wall contact foam where SDF detects nearby solid masonry!
-      const foamNoise = fbm2(sub(mul(wXZ, 1.4), mul(flow, mul(time, 0.55))));
-      const shoreFoam = mul(smoothstep(0.45, 0.92, sdfInfo.z), smoothstep(0.45, 0.78, foamNoise));
-      waterRgb = mix(waterRgb, vec3(0.84, 0.90, 0.94), mul(shoreFoam, 0.72));
-      return waterRgb;
-    })();
-
-    mat.roughnessNode = float(rough);
-    mat.metalnessNode = float(0.08);
-    mat.clearcoatNode = float(1.0);
-    mat.clearcoatRoughnessNode = float(0.03);
-    mat.ior = 1.333;
-    if (opts?.opacity !== undefined && opts.opacity < 1.0) {
-      mat.transparent = true;
-      mat.opacity = opts.opacity;
-    }
-
-    mat.normalNode = Fn(() => {
+    // Shared multi-octave capillary + swell wave gradient `(gx, gz)`
+    const waveGradNode = Fn(() => {
       const t = time;
       const p = mul(wXZ, wScale);
       const w1 = sin(add(add(mul(p.x, 1.3), mul(p.y, 0.6)), mul(t, -1.9)));
       const w2 = cos(add(sub(mul(p.x, 2.7), mul(p.y, 2.1)), mul(t, -2.8)));
-      const ripple = fbm2(add(mul(p, 2.4), mul(flow, mul(t, 0.85))));
-      const gx = mul(add(mul(w1, 0.45), sub(ripple, 0.5)), wStrength);
-      const gz = mul(add(mul(w2, 0.45), sub(ripple, 0.5)), wStrength);
-      return normalize(vec3(gx, 1.0, gz));
+      const w3 = sin(add(add(mul(p.x, -4.1), mul(p.y, 3.4)), mul(t, 3.4)));
+      const ripple = fbm2(add(mul(p, 2.45), mul(flow, mul(t, 0.85))));
+      const gx = mul(add(add(mul(w1, 0.42), mul(w3, 0.18)), sub(ripple, 0.5)), wStrength);
+      const gz = mul(add(add(mul(w2, 0.42), mul(w3, -0.18)), sub(ripple, 0.5)), wStrength);
+      return vec2(gx, gz);
+    })();
+
+    mat.colorNode = Fn(() => {
+      const viewVec = sub(cameraPosition, positionWorld);
+      const viewDist = max(length(viewVec), float(0.35));
+      const viewDir = normalize(viewVec);
+
+      const grad = waveGradNode;
+      // Attenuate screen-space UV distortion gently with distance so far horizons stay crisp
+      const uvOffset = mul(grad, divConst(float(refractAmp * 8.0), 1.0).div(add(float(1.5), mul(viewDist, 0.14))));
+      const candidateUv = clamp(add(screenUV, uvOffset), 0.002, 0.998);
+
+      // Foreground depth guard: if refracted UV lands on a dry pillar/wall IN FRONT of the water plane, fall back to screenUV!
+      const surfNormDepth = linearDepth();
+      const refractedNormDepth = linearDepth(viewportDepthTexture(candidateUv).r);
+      const isBehindWater = step(surfNormDepth, refractedNormDepth);
+      const safeUv = mix(vec2(screenUV), candidateUv, isBehindWater);
+      const bedNormDepth = mix(float(viewportLinearDepth), refractedNormDepth, isBehindWater);
+
+      // Exact optical path thickness through water in meters
+      const depthSpan = sub(cameraFar, cameraNear);
+      const waterMeters = clamp(mul(max(float(0.0), sub(bedNormDepth, surfNormDepth)), depthSpan), 0.0, 120.0);
+
+      // Sample refracted underwater bed (zellige tiles, submerged stones, intake tower concrete, riverbanks)
+      const refractedBed = viewportSharedTexture(safeUv).rgb;
+
+      // Dual-phase intersecting underwater caustics projected onto the submerged bed
+      const cA = add(mul(wXZ, wScale * 2.15), add(mul(grad, 2.2), mul(flow, mul(time, 0.72))));
+      const cB = sub(mul(vec2(wXZ.y, wXZ.x), wScale * 2.55), mul(flow, mul(time, 0.58)));
+      const causticCell = mul(
+        add(0.5, mul(0.5, sin(add(mul(cA.x, 3.1), cos(mul(cA.y, 2.9)))))),
+        add(0.5, mul(0.5, cos(sub(mul(cB.x, 3.3), sin(mul(cB.y, 2.7))))))
+      );
+      const causticSpark = mul(
+        pow(clamp(causticCell, 0.0, 1.0), 3.6),
+        mul(
+          float(causticsAmp),
+          mul(smoothstep(0.03, 0.35, waterMeters), exp(mul(waterMeters, -0.26)))
+        )
+      );
+      const litBed = mul(refractedBed, add(vec3(1.0), mul(vec3(0.75, 0.96, 1.05), causticSpark)));
+
+      // Beer-Lambert chromatic depth absorption (red absorbs first, then green, leaving rich turquoise -> deep teal)
+      const invClear = 1.0 / clarityMeters;
+      const sigma = vec3(2.35 * invClear, 0.86 * invClear, 0.52 * invClear);
+      const transmittance = exp(mul(sigma, mul(waterMeters, -1.0)));
+
+      const swell = fbm2(add(mul(wXZ, wScale * 0.22), mul(flow, mul(time, 0.22))));
+      const depthMix = clamp(sub(1.0, exp(mul(waterMeters, -0.45 * invClear * 3.2))), 0.0, 1.0);
+      const bodyScatter = mix(shallowCol, deepCol, clamp(add(mul(depthMix, 0.82), mul(swell, 0.18)), 0.0, 1.0));
+
+      let aboveWaterRgb: Node<"vec3"> = add(
+        mul(litBed, transmittance),
+        mul(bodyScatter, sub(vec3(1.0), transmittance))
+      );
+
+      // Shoreline contact foam: combines real depth-buffer shallows (< 0.22m) AND 3D SDF masonry contact!
+      const foamNoise = fbm2(sub(mul(wXZ, 1.85), mul(flow, mul(time, 0.62))));
+      const depthShoreMask = mul(
+        sub(1.0, smoothstep(0.01, 0.20, waterMeters)),
+        step(0.002, waterMeters)
+      );
+      const sdfShoreMask = smoothstep(0.62, 0.95, sdfInfo.z);
+      const shoreFoam = mul(max(mul(depthShoreMask, 0.65), sdfShoreMask), smoothstep(0.46, 0.80, foamNoise));
+      aboveWaterRgb = mix(aboveWaterRgb, vec3(0.88, 0.93, 0.96), mul(shoreFoam, foamAmp));
+
+      // Underneath view (`!frontFacing`): Snell's 48.6-degree critical-angle window looking up into the refracted sky,
+      // surrounded by shimmering deep teal total-internal-reflection outside the critical cone!
+      const cosUp = clamp(abs(viewDir.y), 0.0, 1.0);
+      const snellWindow = smoothstep(0.62, 0.84, cosUp);
+      const underSky = viewportSharedTexture(clamp(add(screenUV, mul(grad, 0.055)), 0.002, 0.998)).rgb;
+      const tirRipple = add(0.55, mul(swell, 0.75));
+      const totalInternalRefl = mul(mix(deepCol, shallowCol, clamp(mul(tirRipple, 0.72), 0.12, 0.88)), 1.15);
+      const snellSkyTint = mul(underSky, vec3(0.46, 0.86, 1.06));
+      const belowWaterRgb = mix(totalInternalRefl, snellSkyTint, snellWindow);
+
+      return select(frontFacing, aboveWaterRgb, belowWaterRgb);
+    })();
+
+    mat.opacityNode = float(1.0);
+    // Disable mirror-like HDRI horizon reflections on the underside (`!frontFacing`) so total internal reflection stays deep marine teal!
+    mat.roughnessNode = select(frontFacing, float(rough), float(0.68));
+    mat.metalnessNode = select(frontFacing, float(0.06), float(0.0));
+    mat.clearcoatNode = select(frontFacing, float(1.0), float(0.0));
+    mat.clearcoatRoughnessNode = float(0.028);
+    mat.ior = 1.333;
+
+    mat.normalNode = Fn(() => {
+      const grad = waveGradNode;
+      const upSign = select(frontFacing, float(1.0), float(-1.0));
+      return normalize(vec3(grad.x, upSign, grad.y));
     })();
 
     return mat;
@@ -753,16 +836,16 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
   };
 }
 
-function divConst(a: ReturnType<typeof float>, c: number) {
+function divConst(a: Node<"float">, c: number): Node<"float"> {
   return mul(a, 1 / c);
 }
 
-function divVec(a: ReturnType<typeof vec2>, b: ReturnType<typeof vec2>) {
+function divVec(a: Node<"vec2">, b: Node<"vec2">): Node<"vec2"> {
   return vec2(a.x.div(b.x), a.y.div(b.y));
 }
 
 // Fast smooth GPU atan2 approximation in [-PI, PI] for radial courtyard stone rings
-const atan2Approx = Fn(([y, x]: [ReturnType<typeof float>, ReturnType<typeof float>]) => {
+const atan2Approx = Fn(([y, x]: [Node<"float">, Node<"float">]) => {
   const ax = abs(x);
   const ay = abs(y);
   const mn = min(ax, ay);

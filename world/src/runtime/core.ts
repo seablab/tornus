@@ -208,7 +208,7 @@ export class TornusCore implements TornusRuntime {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.sdf = new TornusSdfField();
     this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
@@ -1507,6 +1507,36 @@ export class TornusCore implements TornusRuntime {
     const targetY = this.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 1.75;
     this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, targetY, Math.min(1, dt * 12));
     this.syncCamera();
+  }
+
+  /**
+   * Pin or release a free inspection camera pose `(position, lookAt, fov)` for multi-camera visual verification
+   * (including low water-refraction angles, aerial overviews, and underwater dives below `getTerrainHeight`).
+   */
+  setInspectionCameraPose(
+    pose: { position: [number, number, number]; lookAt: [number, number, number]; fov?: number } | null
+  ): void {
+    if (!pose) {
+      if (this.cameraOverrideOwner === "__visual_inspector__") {
+        this.cameraOverrideOwner = null;
+      }
+      this.activeCamera = this.camera;
+      if (this.camera.fov !== 68) {
+        this.camera.fov = 68;
+        this.camera.updateProjectionMatrix();
+      }
+      this.syncCamera();
+      return;
+    }
+    this.cameraOverrideOwner = "__visual_inspector__";
+    this.activeCamera = this.camera;
+    if (typeof pose.fov === "number" && pose.fov !== this.camera.fov) {
+      this.camera.fov = pose.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+    this.camera.lookAt(pose.lookAt[0], pose.lookAt[1], pose.lookAt[2]);
+    this.camera.updateMatrixWorld();
   }
 
   private syncCamera(): void {

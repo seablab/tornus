@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { Node } from "three/webgpu";
 import {
   Fn,
   abs,
@@ -459,24 +460,24 @@ export class TornusSdfField {
   // ============================================================================
 
   /** Sample raw packed `(distNorm, portalSkyVis, bounceWarmth, creviceContact)` at any world position. */
-  sampleRawNode(worldPosNode: ReturnType<typeof vec3> = positionWorld) {
+  sampleRawNode(worldPosNode: Node<"vec3"> = positionWorld) {
     const uvw = clamp(mul(sub(worldPosNode, this.uMin), this.uInvSpan), 0.004, 0.996);
     return texture3D(this.texture, uvw);
   }
 
   /** Sample continuous signed distance in meters at `worldPosNode`. */
-  sampleDistanceNode(worldPosNode: ReturnType<typeof vec3> = positionWorld) {
+  sampleDistanceNode(worldPosNode: Node<"vec3"> = positionWorld) {
     const raw = this.sampleRawNode(worldPosNode);
     return mul(sub(raw.r, 0.5), mul(this.uDistRange, 2.0));
   }
 
   /**
    * Exact analytical interior room corner AO + window/doorway portal daylight mask.
-   * Returns `vec3(analyticRoomAO, portalSkyVisibility, creviceMask)`.
+   * Returns `vec4(analyticRoomAO, portalSkyVisibility, creviceMask, bounceWarmth)`.
    */
   sampleAnalyticInteriorNode(
-    worldPosNode: ReturnType<typeof vec3> = positionWorld,
-    worldNormalNode: ReturnType<typeof vec3> = normalWorld
+    worldPosNode: Node<"vec3"> = positionWorld,
+    worldNormalNode: Node<"vec3"> = normalWorld
   ) {
     return Fn(() => {
       const p = worldPosNode;
@@ -544,10 +545,10 @@ export class TornusSdfField {
    * 4-step 3D SDF sphere-traced soft penumbra shadow factor (`0.18..1.0`) toward a directional/portal light.
    */
   traceSoftShadowNode(
-    lightDirNode: ReturnType<typeof vec3>,
+    lightDirNode: Node<"vec3">,
     softness = 5.5,
-    worldPosNode: ReturnType<typeof vec3> = positionWorld,
-    worldNormalNode: ReturnType<typeof vec3> = normalWorld
+    worldPosNode: Node<"vec3"> = positionWorld,
+    worldNormalNode: Node<"vec3"> = normalWorld
   ) {
     return Fn(() => {
       const origin = add(worldPosNode, mul(normalize(worldNormalNode), 0.22));
@@ -580,6 +581,7 @@ export class TornusSdfField {
   }
 }
 
-function divSafe(a: ReturnType<typeof float>, b: ReturnType<typeof float> | number) {
-  return a.div(max(float(b), float(1e-4)));
+function divSafe(a: Node<"float">, b: Node<"float"> | number): Node<"float"> {
+  const denom = typeof b === "number" ? float(b) : b;
+  return a.div(max(denom, float(1e-4)));
 }

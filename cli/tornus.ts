@@ -99,6 +99,14 @@ async function runWorld(args: string[]): Promise<void> {
   const server = await createServer({
     configFile: false,
     root: path.join(repoRoot, "world"),
+    resolve: {
+      alias: [
+        {
+          find: /^three$/,
+          replacement: path.join(repoRoot, "node_modules/three/build/three.webgpu.js"),
+        },
+      ],
+    },
     server: {
       port,
       strictPort: false,

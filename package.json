@@ -15,17 +15,18 @@
     "inspect": "tsx cli/tornus.ts inspect",
     "bench": "tsx cli/tornus.ts bench",
     "playtest": "tsx cli/playtest.ts",
+    "check:visual": "tsx cli/visualCheck.ts",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "cannon-es": "^0.20.0",
-    "three": "^0.172.0",
+    "three": "^0.188.0",
     "tone": "^15.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/three": "^0.172.0",
+    "@types/three": "^0.187.0",
     "esbuild": "^0.24.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",

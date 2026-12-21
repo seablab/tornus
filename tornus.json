@@ -43,8 +43,9 @@
       },
       {
         "id": "three_audio_types",
-        "label": "Three & Audio Types",
+        "label": "Three.js r188 TSL Docs & Types",
         "paths": [
+          "playbooks/three-r188-llms-full.txt",
           "node_modules/@types/three",
           "node_modules/standardized-audio-context/build",
           "node_modules/vite/dist",

@@ -1,38 +1,61 @@
 import * as THREE from "three";
-import { MeshBasicNodeMaterial, PMREMGenerator, PostProcessing, WebGPURenderer } from "three/webgpu";
+import {
+  MeshBasicNodeMaterial,
+  PMREMGenerator,
+  RenderPipeline,
+  WebGPURenderer,
+  type Node,
+} from "three/webgpu";
 import {
   Fn,
   abs,
   add,
-  blendColor,
+  builtinAOContext,
+  cameraFar,
+  cameraNear,
   clamp,
+  color,
+  cos,
   dot,
   exp,
   float,
   fract,
+  getViewPosition,
+  int,
+  length,
   max,
   metalness,
+  min,
   mix,
   mrt,
   mul,
   normalView,
   normalize,
-  output,
+  packNormalToRGB,
   pass,
+  perspectiveDepthToViewZ,
   positionLocal,
   positionViewDirection,
   pow,
   roughness,
+  sample,
+  screenUV,
+  sin,
   smoothstep,
   sub,
   time,
   uniform,
+  unpackRGBToNormal,
   uv,
+  vec2,
   vec3,
   vec4,
 } from "three/tsl";
 import { ao } from "three/examples/jsm/tsl/display/GTAONode.js";
+import { bilateralBlur } from "three/examples/jsm/tsl/display/BilateralBlurNode.js";
 import { bloom } from "three/examples/jsm/tsl/display/BloomNode.js";
+import { depthAwareBlend } from "three/examples/jsm/tsl/display/depthAwareBlend.js";
+import { godrays } from "three/examples/jsm/tsl/display/GodraysNode.js";
 import { ssr } from "three/examples/jsm/tsl/display/SSRNode.js";
 import { CSMShadowNode } from "three/examples/jsm/csm/CSMShadowNode.js";
 
@@ -56,9 +79,35 @@ export interface CascadedSunHandle {
   dispose(): void;
 }
 
+export interface WaterVolumeSpec {
+  id: string;
+  /** World-space Y elevation of the water surface in meters. */
+  level: number;
+  /** Optional axis-aligned horizontal bounds `{ minX, maxX, minZ, maxZ }` or circular `{ centerX, centerZ, radius }`. */
+  bounds?:
+    | { minX: number; maxX: number; minZ: number; maxZ: number }
+    | { centerX: number; centerZ: number; radius: number };
+  deepColor?: THREE.ColorRepresentation;
+  shallowColor?: THREE.ColorRepresentation;
+  /** Optical clarity in meters before Beer-Lambert extinction dominates (default 14). */
+  clarityMeters?: number;
+}
+
+export interface VolumetricGodraysOptions {
+  density?: number;
+  maxDensity?: number;
+  distanceAttenuation?: number;
+  raymarchSteps?: number;
+  color?: THREE.ColorRepresentation;
+}
+
 /**
- * Layer-1 WebGPU HDR Post-Processing, Screen-Space GI/GTAO, Local Fresnel SSR,
- * AgX Tone Mapping, Mipmap Bloom & Physical Atmosphere Rig (`runtime.graphics`).
+ * Layer-1 Three.js r188 WebGPU HDR RenderPipeline:
+ * - Opaque Pre-Pass + BRDF-integrated Ground-Truth Ambient Occlusion (`builtinAOContext` + `GTAONode`)
+ * - Physical Schlick-Fresnel Screen-Space Reflections (`SSRNode` r188 with dielectric early-out)
+ * - Screen-Space Shadow-Raymarched Volumetric Tyndall Light Shafts (`GodraysNode` + `bilateralBlur` + `depthAwareBlend`)
+ * - Continuous Above/Below-Water Camera Transition (Beer-Lambert underwater absorption, refraction ripple & caustics)
+ * - AgX Tone Mapping, Mipmap Highlight Bloom & Physical Rayleigh/Mie Cumulus Sky Rig (`runtime.graphics`).
  */
 export class TornusGraphicsRig {
   readonly renderer: WebGPURenderer;
@@ -68,18 +117,46 @@ export class TornusGraphicsRig {
   private initialized = false;
   private readyTimestamp = 0;
   private readonly initPromise: Promise<void>;
-  private postProcessing: PostProcessing | null = null;
+  private renderPipeline: RenderPipeline | null = null;
   private postCamera: THREE.Camera | null = null;
   private quality: GraphicsQualityTier = "high";
   private preset: GraphicsAtmospherePreset = "outdoor-daylight";
 
   private readonly uAoStrength = uniform(0.88);
-  private readonly uBounceWarmth = uniform(new THREE.Color("#e8dcc8"));
   private readonly uSsrStrength = uniform(0.76);
   private readonly uVignette = uniform(0.14);
+
+  // Volumetric Tyndall god-rays uniforms & shadow light tracking
+  private readonly uGodraysTint = uniform(new THREE.Color("#fff1d6"));
+  private readonly uGodraysEdgeRadius = uniform(int(2));
+  private readonly uGodraysEdgeStrength = uniform(float(2.0));
+  private godraysSourceLight: THREE.DirectionalLight | THREE.PointLight | null = null;
+  private godraysSourceCsm: CSMShadowNode | null = null;
+  private boundGodraysShadowLight: (THREE.DirectionalLight | THREE.PointLight) | null = null;
+  private godraysOpts: Required<Omit<VolumetricGodraysOptions, "color">> = {
+    density: 0.42,
+    maxDensity: 0.34,
+    distanceAttenuation: 2.2,
+    raymarchSteps: 48,
+  };
+
+  // Underwater camera state & registered water volumes
+  private readonly waterVolumes = new Map<string, WaterVolumeSpec>();
+  private readonly uUnderwaterBlend = uniform(0.0);
+  private readonly uUnderwaterDepth = uniform(0.0);
+  private readonly uWaterSurfaceY = uniform(0.0);
+  private readonly uWaterDeep = uniform(new THREE.Color("#092230"));
+  private readonly uWaterShallow = uniform(new THREE.Color("#1c5c6c"));
+  private readonly uWaterClarity = uniform(14.0);
+  private readonly uSceneProjInv = uniform(new THREE.Matrix4());
+  private readonly uSceneCamWorld = uniform(new THREE.Matrix4());
+  private currentlyUnderwater = false;
+
   private bloomNode: ReturnType<typeof bloom> | null = null;
   private ssrNode: ReturnType<typeof ssr> | null = null;
   private aoNode: ReturnType<typeof ao> | null = null;
+  private godraysNode: ReturnType<typeof godrays> | null = null;
+  private godraysBlurNode: ReturnType<typeof bilateralBlur> | null = null;
   private activeEnvTarget: THREE.RenderTarget | null = null;
   private pmremDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -88,7 +165,7 @@ export class TornusGraphicsRig {
     this.scene = scene;
     this.activeCamera = initialCamera;
 
-    // AgX tone mapping retains rich deep chromaticity (emerald tiles, golden stone, twilight skies)
+    // AgX tone mapping retains rich deep chromaticity (emerald tiles, golden stone, underwater teals, twilight skies)
     // with smooth photographic highlight roll-off instead of ACES Filmic's chalky midtone desaturation.
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -113,6 +190,14 @@ export class TornusGraphicsRig {
     return this.initialized;
   }
 
+  isUnderwater(): boolean {
+    return this.currentlyUnderwater;
+  }
+
+  hasActiveGodrays(): boolean {
+    return this.godraysNode !== null;
+  }
+
   getQuality(): GraphicsQualityTier {
     return this.quality;
   }
@@ -135,7 +220,11 @@ export class TornusGraphicsRig {
       this.renderer.toneMappingExposure = 1.24;
       this.uAoStrength.value = 1.0;
       this.uSsrStrength.value = 0.88;
-      this.uBounceWarmth.value.set("#efe5d6");
+      this.uGodraysTint.value.set("#fff4e2");
+      if (this.godraysNode) {
+        this.godraysNode.density.value = 0.52;
+        this.godraysNode.maxDensity.value = 0.40;
+      }
       if (this.bloomNode) {
         this.bloomNode.strength.value = 0.30;
         this.bloomNode.threshold.value = 0.92;
@@ -144,7 +233,11 @@ export class TornusGraphicsRig {
       this.renderer.toneMappingExposure = 1.14;
       this.uAoStrength.value = 0.94;
       this.uSsrStrength.value = 0.82;
-      this.uBounceWarmth.value.set("#cfd8de");
+      this.uGodraysTint.value.set("#d8e3ee");
+      if (this.godraysNode) {
+        this.godraysNode.density.value = 0.34;
+        this.godraysNode.maxDensity.value = 0.24;
+      }
       if (this.bloomNode) {
         this.bloomNode.strength.value = 0.22;
         this.bloomNode.threshold.value = 1.05;
@@ -153,7 +246,11 @@ export class TornusGraphicsRig {
       this.renderer.toneMappingExposure = 1.12;
       this.uAoStrength.value = 0.90;
       this.uSsrStrength.value = 0.80;
-      this.uBounceWarmth.value.set("#f2d2a9");
+      this.uGodraysTint.value.set("#ffd9a6");
+      if (this.godraysNode) {
+        this.godraysNode.density.value = 0.46;
+        this.godraysNode.maxDensity.value = 0.36;
+      }
       if (this.bloomNode) {
         this.bloomNode.strength.value = 0.28;
         this.bloomNode.threshold.value = 0.96;
@@ -162,7 +259,11 @@ export class TornusGraphicsRig {
       this.renderer.toneMappingExposure = 1.18;
       this.uAoStrength.value = 0.95;
       this.uSsrStrength.value = 0.86;
-      this.uBounceWarmth.value.set("#b9c8e8");
+      this.uGodraysTint.value.set("#b9c8e8");
+      if (this.godraysNode) {
+        this.godraysNode.density.value = 0.48;
+        this.godraysNode.maxDensity.value = 0.35;
+      }
       if (this.bloomNode) {
         this.bloomNode.strength.value = 0.34;
         this.bloomNode.threshold.value = 0.85;
@@ -171,12 +272,82 @@ export class TornusGraphicsRig {
       this.renderer.toneMappingExposure = 1.08;
       this.uAoStrength.value = 0.88;
       this.uSsrStrength.value = 0.76;
-      this.uBounceWarmth.value.set("#e8dcc8");
+      this.uGodraysTint.value.set("#fff2dc");
+      if (this.godraysNode) {
+        this.godraysNode.density.value = this.godraysOpts.density;
+        this.godraysNode.maxDensity.value = this.godraysOpts.maxDensity;
+      }
       if (this.bloomNode) {
         this.bloomNode.strength.value = 0.20;
         this.bloomNode.threshold.value = 1.08;
       }
     }
+  }
+
+  /**
+   * Register a navigable water body so dipping the camera below `spec.level` inside `spec.bounds`
+   * transitions smoothly into underwater refraction, Beer-Lambert depth absorption, and sun caustics.
+   * Returns a cleanup function suitable for `scope.onCleanup(...)`.
+   */
+  registerWaterVolume(spec: WaterVolumeSpec): () => void {
+    this.waterVolumes.set(spec.id, spec);
+    return () => {
+      this.waterVolumes.delete(spec.id);
+    };
+  }
+
+  /**
+   * Attach volumetric Tyndall light shafts (`GodraysNode`) to a shadow-casting `DirectionalLight` or `PointLight`.
+   * Automatically resolves Cascade-0 when `CSMShadowNode` is attached to `light`.
+   */
+  attachVolumetricGodrays(
+    light: THREE.DirectionalLight | THREE.PointLight | null,
+    opts?: VolumetricGodraysOptions,
+    csm?: CSMShadowNode | null
+  ): () => void {
+    this.godraysSourceLight = light;
+    this.godraysSourceCsm = csm ?? null;
+    if (opts?.density !== undefined) this.godraysOpts.density = opts.density;
+    if (opts?.maxDensity !== undefined) this.godraysOpts.maxDensity = opts.maxDensity;
+    if (opts?.distanceAttenuation !== undefined) this.godraysOpts.distanceAttenuation = opts.distanceAttenuation;
+    if (opts?.raymarchSteps !== undefined) this.godraysOpts.raymarchSteps = opts.raymarchSteps;
+    if (opts?.color !== undefined) this.uGodraysTint.value.set(opts.color);
+
+    if (light === null && this.boundGodraysShadowLight !== null) {
+      this.boundGodraysShadowLight = null;
+      if (this.initialized) this.rebuildPostPipeline(this.activeCamera);
+    }
+
+    return () => {
+      if (this.godraysSourceLight === light) {
+        this.godraysSourceLight = null;
+        this.godraysSourceCsm = null;
+        if (this.boundGodraysShadowLight !== null) {
+          this.boundGodraysShadowLight = null;
+          if (this.initialized) this.rebuildPostPipeline(this.activeCamera);
+        }
+      }
+    };
+  }
+
+  private resolveReadyShadowLight(): (THREE.DirectionalLight | THREE.PointLight) | null {
+    const src = this.godraysSourceLight;
+    if (!src || !src.visible || !src.castShadow) return null;
+
+    if (this.godraysSourceCsm) {
+      const csmLights = (this.godraysSourceCsm as unknown as { lights?: Array<THREE.DirectionalLight> }).lights;
+      const cascade0 = csmLights?.[0];
+      if (cascade0 && cascade0.shadow?.map?.depthTexture) {
+        (cascade0 as THREE.DirectionalLight & { isDirectionalLight: boolean }).isDirectionalLight = true;
+        return cascade0;
+      }
+      return null;
+    }
+
+    if (src.shadow?.map?.depthTexture) {
+      return src;
+    }
+    return null;
   }
 
   private disposePostNodes(): void {
@@ -191,14 +362,26 @@ export class TornusGraphicsRig {
       // Ignore
     }
     try {
+      this.godraysBlurNode?.dispose?.();
+    } catch {
+      // Ignore
+    }
+    try {
+      this.godraysNode?.dispose?.();
+    } catch {
+      // Ignore
+    }
+    try {
       this.bloomNode?.dispose?.();
     } catch {
       // Ignore
     }
     this.ssrNode = null;
     this.aoNode = null;
+    this.godraysBlurNode = null;
+    this.godraysNode = null;
     this.bloomNode = null;
-    this.postProcessing = null;
+    this.renderPipeline = null;
   }
 
   private rebuildPostPipeline(camera: THREE.Camera): void {
@@ -211,14 +394,12 @@ export class TornusGraphicsRig {
     }
 
     try {
-      const post = new PostProcessing(this.renderer);
-      const scenePass = pass(this.scene, camera);
+      const pipeline = new RenderPipeline(this.renderer);
 
-      // Physical Specular Reflectivity MRT channel:
-      // Unlike raw `metalness` (which skips dielectric water, puddles, glass, and glazed ceramic tiles!),
-      // this computes real Schlick-Fresnel + smoothness reflectivity so glossy tiles, puddles, water, and metals
-      // all receive local Screen-Space Reflections while rough matte surfaces (> 0.55) write 0.0 and early-discard!
-      const specularReflectivity = Fn(() => {
+      // Physical Specular Reflectivity & Roughness packed into 8-bit pre-pass attachment:
+      // Computes real Schlick-Fresnel + dielectric smoothness reflectivity so glossy tiles, puddles, water, and metals
+      // all receive local Screen-Space Reflections while rough matte surfaces (> 0.55) write 0.0 and early-discard in 1 cycle!
+      const packedMaterialProps = Fn(() => {
         const rough = clamp(roughness, 0.0, 1.0);
         const met = clamp(metalness, 0.0, 1.0);
         const nView = normalize(normalView);
@@ -226,86 +407,198 @@ export class TornusGraphicsRig {
         const ndotv = clamp(dot(nView, vDir), 0.0, 1.0);
         const schlick = pow(sub(1.0, ndotv), 5.0);
 
-        const dielectricGloss = mul(
-          add(0.04, mul(0.96, schlick)),
-          smoothstep(0.46, 0.04, rough)
-        );
+        const dielectricGloss = mul(add(0.04, mul(0.96, schlick)), smoothstep(0.46, 0.04, rough));
         const metallicGloss = mul(met, smoothstep(0.72, 0.04, rough));
         const combined = clamp(max(metallicGloss, mul(dielectricGloss, sub(1.0, met))), 0.0, 0.95);
-        // Zero out negligible matte reflections so SSRNode discards matte grass/dry walls in 1 cycle
-        return smoothstep(0.045, 0.09, combined).mul(combined);
+        const reflectWeight = smoothstep(0.045, 0.09, combined).mul(combined);
+        return vec4(reflectWeight, rough, 0.0, 1.0);
       })();
 
-      scenePass.setMRT(
+      // 0. Compact 8-bit Opaque Pre-Pass (normals + depth + Fresnel reflectivity; skips transparent water/glass!)
+      const prePass = pass(this.scene, camera, { type: THREE.UnsignedByteType });
+      prePass.transparent = false;
+      prePass.setMRT(
         mrt({
-          output,
-          normal: normalView,
-          metalness: specularReflectivity,
+          output: packNormalToRGB(normalView),
+          metalness: packedMaterialProps,
         })
       );
 
-      const beautyColor = scenePass.getTextureNode("output");
-      const beautyDepth = scenePass.getTextureNode("depth");
-      const beautyNormal = scenePass.getTextureNode("normal");
-      const beautyReflect = scenePass.getTextureNode("metalness");
+      const prePassNormalTex = prePass.getTextureNode("output");
+      const prePassMatTex = prePass.getTextureNode("metalness");
+      const prePassDepth = prePass.getTextureNode("depth");
+      const prePassNormal = sample((uvCoord) => unpackRGBToNormal(prePassNormalTex.sample(uvCoord)));
 
-      // 1. Ground-Truth Ambient Occlusion (GTAO) with warm multi-bounce color bleeding
-      const gtao = ao(beautyDepth, beautyNormal, camera);
+      // 1. Ground-Truth Ambient Occlusion (GTAO) injected directly into the Three.js r188 material BRDF (`builtinAOContext`)
+      // Attenuates ambient/environment indirect diffuse light physically without darkening direct sunlight or speculars!
+      const gtao = ao(prePassDepth, prePassNormal, camera);
       gtao.resolutionScale = this.quality === "ultra" ? 1.0 : 0.5;
-      gtao.radius.value = 0.55;
+      gtao.radius.value = 0.58;
       gtao.distanceExponent.value = 1.35;
       gtao.thickness.value = 1.0;
       gtao.samples.value = this.quality === "ultra" ? 16 : 12;
       this.aoNode = gtao;
 
-      const rawAo = gtao.getTextureNode().r;
-      // Multi-bounce indirect illumination curve (Jimenez et al. GTAO color-bleed approximation):
-      // prevents dark dirty-grey crevices by tinting partially occluded regions with warm bounced light!
-      const bounceColor = vec3(this.uBounceWarmth);
-      const aoFactor = clamp(mix(float(1.0), rawAo, this.uAoStrength), 0.16, 1.0);
-      const multiBounceAo = add(
-        mul(vec3(aoFactor), beautyColor.rgb),
-        mul(mul(mul(aoFactor, sub(1.0, aoFactor)), bounceColor), mul(beautyColor.rgb, 0.55))
-      );
+      const rawAoSample = gtao.getTextureNode().sample(screenUV).r;
+      const brdfAoFactor = clamp(mix(float(1.0), rawAoSample, this.uAoStrength), 0.14, 1.0);
 
-      let litNode: ReturnType<typeof vec4> = vec4(multiBounceAo, beautyColor.a);
+      // 2. Clean Single-Target HDR Beauty Pass (allows transparent refractive water to use `viewportSharedTexture` cleanly!)
+      const scenePass = pass(this.scene, camera);
+      scenePass.contextNode = builtinAOContext(brdfAoFactor);
 
-      // 2. Local Screen-Space Reflections (SSR) on glossy tiles, puddles, water, glass & metals
+      const beautyColor = scenePass.getTextureNode("output");
+      const beautyDepth = scenePass.getTextureNode("depth");
+
+      let litNode: Node<"vec4"> = beautyColor;
+
+      // 3. Volumetric Tyndall Light Shafts (`GodraysNode` + `bilateralBlur` + `depthAwareBlend`)
+      // IMPORTANT: `depthAwareBlend` calls `textureSize(baseNode)` and `baseNode.sample(uv)`, so `baseNode` MUST be `beautyColor` (`PassTextureNode`)!
+      const readyShadowLight = this.boundGodraysShadowLight;
+      if (readyShadowLight && (this.quality === "ultra" || this.quality === "high")) {
+        try {
+          const grNode = godrays(beautyDepth, camera, readyShadowLight);
+          grNode.resolutionScale = 0.5;
+          grNode.raymarchSteps.value = this.quality === "ultra" ? 60 : this.godraysOpts.raymarchSteps;
+          grNode.density.value = this.godraysOpts.density;
+          grNode.maxDensity.value = this.godraysOpts.maxDensity;
+          grNode.distanceAttenuation.value = this.godraysOpts.distanceAttenuation;
+          this.godraysNode = grNode;
+
+          const grBlur = bilateralBlur(grNode.getTextureNode());
+          this.godraysBlurNode = grBlur;
+
+          const withGodrays = depthAwareBlend(beautyColor, grBlur.getTextureNode(), beautyDepth, camera, {
+            blendColor: this.uGodraysTint,
+            edgeRadius: this.uGodraysEdgeRadius,
+            edgeStrength: this.uGodraysEdgeStrength,
+          });
+          // Smoothly suppress above-water atmospheric godrays when camera dives underwater
+          litNode = mix(withGodrays, beautyColor, this.uUnderwaterBlend);
+        } catch (grErr) {
+          console.warn("[Tornus WebGPU] GodraysNode skipped:", grErr);
+          this.godraysBlurNode = null;
+          this.godraysNode = null;
+        }
+      }
+
+      // 4. Three.js r188 Physical Screen-Space Reflections (SSR) weighted by Schlick-Fresnel reflectivity
       if (this.quality === "ultra" || this.quality === "high") {
-        const ssrPass = ssr(beautyColor, beautyDepth, beautyNormal, beautyReflect, camera);
+        const ssrPass = ssr(beautyColor, prePassDepth, prePassNormal, {
+          metalnessNode: prePassMatTex.r,
+          roughnessNode: prePassMatTex.g,
+          reflectNonMetals: false,
+          binaryRefine: true,
+          camera,
+        });
         ssrPass.resolutionScale = 0.5;
         ssrPass.maxDistance.value = 48.0;
         ssrPass.thickness.value = 0.22;
-        ssrPass.opacity.value = 0.85;
+        ssrPass.quality.value = this.quality === "ultra" ? 0.65 : 0.45;
         this.ssrNode = ssrPass;
 
-        const ssrTex = vec4(ssrPass.rgb, mul(ssrPass.a, this.uSsrStrength));
-        litNode = blendColor(litNode, ssrTex);
+        const baseBeforeSsr = litNode;
+        litNode = Fn(() => {
+          const base = baseBeforeSsr;
+          const ssrSample = ssrPass;
+          const fresnelWeight = clamp(mul(prePassMatTex.r, this.uSsrStrength), 0.0, 0.92);
+          const cov = clamp(mul(ssrSample.a, fresnelWeight), 0.0, 0.92);
+          const reflRgb = mul(ssrSample.rgb, fresnelWeight);
+          // Fade out screen-space surface reflection when submerged underwater
+          const dryWeight = sub(1.0, this.uUnderwaterBlend);
+          const rgb = mix(base.rgb, add(mul(base.rgb, sub(1.0, cov)), reflRgb), dryWeight);
+          return vec4(rgb, base.a);
+        })();
       }
 
-      // 3. Soft Photographic Highlight Bloom (window daylight halation, sun glints, glowing orb & cage lamps)
-      const bloomPass = bloom(litNode, 0.20, 0.42, 1.08);
-      this.bloomNode = bloomPass;
-      const withBloom = add(litNode, bloomPass);
+      // 5. Continuous Underwater Camera Medium (refraction distortion, Beer-Lambert depth absorption & 3D world-space caustics!)
+      const baseBeforeUnderwater = litNode;
+      const underwaterAdjusted = Fn(() => {
+        const subBlend = this.uUnderwaterBlend;
+        const base = baseBeforeUnderwater;
 
-      // 4. Subtle rectilinear lens vignette
+        // Subtle underwater optical wave shear when camera is submerged
+        const uvs = uv();
+        const waveU = mul(sin(add(mul(uvs.y, 18.0), mul(time, 2.3))), 0.0034);
+        const waveV = mul(cos(add(mul(uvs.x, 15.0), mul(time, 1.9))), 0.0028);
+        const warpedUv = clamp(add(uvs, mul(vec2(waveU, waveV), subBlend)), 0.002, 0.998);
+        const refractedScene = beautyColor.sample(warpedUv).rgb;
+        const sceneRgb = mix(base.rgb, refractedScene, mul(subBlend, 0.88));
+
+        // Reconstruct exact 3D view-space & world-space position using the perspective SCENE camera matrices
+        // (never `cameraProjectionMatrixInverse`, which inside RenderPipeline refers to QuadMesh's [-1,1] ortho camera!)
+        const rawD = beautyDepth.sample(warpedUv).r;
+        const viewPos = getViewPosition(warpedUv, rawD, this.uSceneProjInv);
+        const worldPos = this.uSceneCamWorld.mul(vec4(viewPos, 1.0)).xyz;
+        // Clamp optical path across any above-water terrain/sky seen through the underside of the water surface (`worldPos.y > uWaterSurfaceY`)
+        const aboveSurfaceMask = smoothstep(sub(this.uWaterSurfaceY, 0.05), add(this.uWaterSurfaceY, 0.35), worldPos.y);
+        const solidDistMeters = clamp(length(viewPos), 0.0, 180.0);
+        const distMeters = mix(solidDistMeters, min(solidDistMeters, add(this.uUnderwaterDepth, float(8.5))), aboveSurfaceMask);
+
+        // Beer-Lambert underwater wavelength extinction (red absorbs fastest, then green, leaving rich marine blue-teal)
+        const invClarity = float(1.0).div(max(this.uWaterClarity, float(1.5)));
+        const sigma = mul(vec3(3.45, 1.12, 0.48), invClarity);
+        const transmittance = exp(mul(sigma, mul(distMeters, -1.0)));
+
+        // Depth-graded scatter radiance (brighter turquoise looking upward -> deep abyssal teal looking down)
+        const depthDarken = exp(mul(this.uUnderwaterDepth, -0.048));
+        const scatterCol = mul(
+          mix(
+            vec3(this.uWaterDeep.r, this.uWaterDeep.g, this.uWaterDeep.b),
+            vec3(this.uWaterShallow.r, this.uWaterShallow.g, this.uWaterShallow.b),
+            clamp(mul(depthDarken, 0.82), 0.16, 0.94)
+          ),
+          add(0.46, mul(smoothstep(0.08, 0.92, uvs.y), 0.68))
+        );
+
+        // Crisp 3D world-space underwater sun caustics projected strictly onto submerged solid surfaces (`worldPos.y < uWaterSurfaceY`)!
+        const subDepthBelowSurface = max(float(0.0), sub(this.uWaterSurfaceY, worldPos.y));
+        const wCausticPos = add(vec2(worldPos.x, worldPos.z), mul(vec2(worldPos.y, worldPos.y), 0.35));
+        const cUvA = add(mul(wCausticPos, 0.58), mul(vec2(0.55, 0.34), time));
+        const cUvB = sub(mul(vec2(wCausticPos.y, wCausticPos.x), 0.72), mul(vec2(0.41, -0.48), time));
+        const cWave = mul(
+          add(0.5, mul(0.5, sin(add(mul(cUvA.x, 2.7), cos(mul(cUvA.y, 2.5)))))),
+          add(0.5, mul(0.5, cos(sub(mul(cUvB.y, 2.9), sin(mul(cUvB.x, 2.3))))))
+        );
+        const submergedSurfaceMask = mul(sub(1.0, aboveSurfaceMask), sub(1.0, smoothstep(0.9992, 0.99995, rawD)));
+        const causticGlow = mul(
+          mul(pow(clamp(cWave, 0.0, 1.0), 3.6), submergedSurfaceMask),
+          mul(
+            exp(mul(solidDistMeters, -0.045)),
+            mul(exp(mul(subDepthBelowSurface, -0.06)), 0.48)
+          )
+        );
+
+        const submergedRgb = add(
+          add(mul(sceneRgb, transmittance), mul(scatterCol, sub(vec3(1.0), transmittance))),
+          mul(vec3(0.32, 0.84, 0.98), causticGlow)
+        );
+
+        return vec4(mix(base.rgb, submergedRgb, subBlend), 1.0);
+      })();
+
+      // 6. Soft Photographic Highlight Bloom (window daylight halation, sun glints, glowing orb & cage lamps)
+      const bloomPass = bloom(underwaterAdjusted, 0.20, 0.42, 1.08);
+      this.bloomNode = bloomPass;
+      const withBloom = add(underwaterAdjusted, bloomPass);
+
+      // 7. Subtle rectilinear lens vignette (deepens slightly underwater for diving mask periphery)
       const vigUv = sub(uv(), 0.5);
       const vigDist = dot(vigUv, vigUv);
-      const vigFactor = sub(1.0, mul(smoothstep(0.14, 0.62, vigDist), this.uVignette));
+      const effVig = add(this.uVignette, mul(this.uUnderwaterBlend, 0.14));
+      const vigFactor = sub(1.0, mul(smoothstep(0.14, 0.62, vigDist), effVig));
 
-      post.outputNode = vec4(mul(withBloom.rgb, vigFactor), 1.0);
-      this.postProcessing = post;
+      pipeline.outputNode = vec4(mul(withBloom.rgb, vigFactor), 1.0);
+      this.renderPipeline = pipeline;
       this.setPreset(this.preset);
     } catch (err) {
-      console.warn("[Tornus WebGPU] PostProcessing graph fallback to direct render:", err);
+      console.warn("[Tornus WebGPU] RenderPipeline fallback to direct render:", err);
       this.disposePostNodes();
     }
   }
 
   /**
    * Build an MRT-safe physical Rayleigh/Mie atmospheric scattering + volumetric TSL cumulus sky dome
-   * (`MeshBasicNodeMaterial` via `colorNode` so all MRT attachments emit valid WGSL outputs!)
-   * and bake a live HDR `PMREMGenerator` environment probe.
+   * (`MeshBasicNodeMaterial` via `colorNode`) and bake a live HDR `PMREMGenerator` environment probe.
    */
   createPhysicalSky(opts?: {
     elevationDeg?: number;
@@ -338,12 +631,16 @@ export class TornusGraphicsRig {
         const zenithGolden = vec3(0.07, 0.15, 0.42);
         const zenithCol = mix(zenithDay, zenithGolden, lowSun);
 
-        const horizDay = mix(vec3(0.38, 0.58, 0.82), vec3(0.54, 0.68, 0.84), clamp(mul(sub(turbidityU, 2.0), 0.3), 0.0, 1.0));
+        const horizDay = mix(
+          vec3(0.38, 0.58, 0.82),
+          vec3(0.54, 0.68, 0.84),
+          clamp(mul(sub(turbidityU, 2.0), 0.3), 0.0, 1.0)
+        );
         const horizGolden = vec3(0.96, 0.62, 0.34);
         const horizCol = mix(horizDay, horizGolden, lowSun);
 
         const opticalDepth = exp(mul(zenithT, -3.6));
-        let skyRgb: ReturnType<typeof vec3> = mix(zenithCol, horizCol, opticalDepth);
+        let skyRgb: Node<"vec3"> = mix(zenithCol, horizCol, opticalDepth);
 
         // Warm azimuthal sunset/sunrise scatter band + solar Mie forward scattering + crisp sun disc
         const cosTheta = clamp(dot(d, sDir), 0.0, 1.0);
@@ -359,7 +656,7 @@ export class TornusGraphicsRig {
 
         // Layered multi-octave volumetric cumulus clouds with crisp 3D sunlit tops & shadowed bases
         const horizonMask = smoothstep(0.03, 0.22, d.y);
-        const drift = animated ? mul(vec2(0.0042, 0.0026), time) : vec2(0.0, 0.0);
+        const drift: Node<"vec2"> = animated ? mul(vec2(0.0042, 0.0026), time) : vec2(0.0, 0.0);
         const proj = add(
           vec2(d.x.div(add(max(d.y, 0.06), 0.19)), d.z.div(add(max(d.y, 0.06), 0.19))),
           drift
@@ -375,10 +672,7 @@ export class TornusGraphicsRig {
         const cloudTop = mix(vec3(1.18, 1.15, 1.10), vec3(1.22, 0.78, 0.46), lowSun);
         const cloudBase = mix(vec3(0.36, 0.44, 0.58), vec3(0.30, 0.26, 0.38), lowSun);
         const selfShade = smoothstep(sub(thresh, 0.04), add(thresh, 0.24), add(density, mul(d.y, 0.08)));
-        const cloudLit = add(
-          mix(cloudBase, cloudTop, selfShade),
-          mul(sunTint, silverLining)
-        );
+        const cloudLit = add(mix(cloudBase, cloudTop, selfShade), mul(sunTint, silverLining));
 
         return mix(skyRgb, cloudLit, cloudAlpha);
       })();
@@ -441,7 +735,7 @@ export class TornusGraphicsRig {
       probeScene.add(probeDome);
 
       const pmrem = new PMREMGenerator(this.renderer);
-      const target = await pmrem.fromSceneAsync(probeScene, 0.015, 0.1, 120);
+      const target = pmrem.fromScene(probeScene, 0.015, 0.1, 120);
       const prev = this.activeEnvTarget;
       this.activeEnvTarget = target;
       if (!this.scene.userData.__tornusCustomHdriBg) {
@@ -458,12 +752,19 @@ export class TornusGraphicsRig {
 
   /**
    * Attach 3-cascade WebGPU `CSMShadowNode` onto a directional sun light so outdoor shadows stay
-   * crisp at 0.5 m around the player AND reach 260+ m down large scenes (like GoldenEye Dam!).
+   * crisp at 0.5 m around the player AND reach 260+ m down large scenes (like GoldenEye Dam!),
+   * and optionally wire Cascade-0 into `GodraysNode` volumetric Tyndall light shafts (`volumetricGodrays: true`, default).
    * IMPORTANT: `sunLight` must already have a `parent` (`THREE.Group` added to `scope`) before calling!
    */
   attachCascadedShadows(
     sunLight: THREE.DirectionalLight,
-    opts?: { cascades?: number; maxFar?: number; lightMargin?: number }
+    opts?: {
+      cascades?: number;
+      maxFar?: number;
+      lightMargin?: number;
+      volumetricGodrays?: boolean;
+      godrays?: VolumetricGodraysOptions;
+    }
   ): CascadedSunHandle {
     const csm = new CSMShadowNode(sunLight, {
       cascades: opts?.cascades ?? 3,
@@ -476,9 +777,15 @@ export class TornusGraphicsRig {
     sunLight.shadow.normalBias = 0.018;
     (sunLight.shadow as THREE.DirectionalLightShadow & { shadowNode?: unknown }).shadowNode = csm;
 
+    const cleanupGodrays =
+      opts?.volumetricGodrays !== false
+        ? this.attachVolumetricGodrays(sunLight, opts?.godrays, csm)
+        : () => {};
+
     return {
       csm,
       dispose: () => {
+        cleanupGodrays();
         try {
           sunLight.shadow.shadowNode = undefined;
           csm.dispose();
@@ -509,11 +816,65 @@ export class TornusGraphicsRig {
     }
   }
 
+  private updateUnderwaterUniforms(camera: THREE.Camera): void {
+    if (this.waterVolumes.size === 0) {
+      this.uUnderwaterBlend.value = 0;
+      this.uUnderwaterDepth.value = 0;
+      this.currentlyUnderwater = false;
+      return;
+    }
+
+    const cx = camera.position.x;
+    const cy = camera.position.y;
+    const cz = camera.position.z;
+    let deepestHit: { spec: WaterVolumeSpec; depth: number } | null = null;
+
+    for (const spec of this.waterVolumes.values()) {
+      const b = spec.bounds;
+      if (b) {
+        if ("radius" in b) {
+          const dx = cx - b.centerX;
+          const dz = cz - b.centerZ;
+          if (dx * dx + dz * dz > b.radius * b.radius) continue;
+        } else {
+          if (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ) continue;
+        }
+      }
+      // Smooth 14cm meniscus band around `spec.level`
+      const depth = spec.level - cy;
+      if (depth > -0.14 && (!deepestHit || depth > deepestHit.depth)) {
+        deepestHit = { spec, depth };
+      }
+    }
+
+    if (!deepestHit) {
+      this.uUnderwaterBlend.value = 0;
+      this.uUnderwaterDepth.value = 0;
+      this.currentlyUnderwater = false;
+      return;
+    }
+
+    const blend = THREE.MathUtils.smoothstep(deepestHit.depth, -0.10, 0.14);
+    this.uUnderwaterBlend.value = blend;
+    this.uUnderwaterDepth.value = Math.max(0, deepestHit.depth);
+    this.uWaterSurfaceY.value = deepestHit.spec.level;
+    this.uWaterClarity.value = deepestHit.spec.clarityMeters ?? 14.0;
+    if (deepestHit.spec.deepColor !== undefined) {
+      this.uWaterDeep.value.set(deepestHit.spec.deepColor);
+    }
+    if (deepestHit.spec.shallowColor !== undefined) {
+      this.uWaterShallow.value.set(deepestHit.spec.shallowColor);
+    }
+    this.currentlyUnderwater = blend > 0.5;
+  }
+
   render(camera: THREE.Camera): void {
     this.activeCamera = camera;
     if (!this.initialized) return;
 
-    // Optimize perspective depth precision on surface (0.15..4500m) so GTAO & SSR have 4500x finer float32 Z precision,
+    this.updateUnderwaterUniforms(camera);
+
+    // Optimize perspective depth precision on surface (0.15..4500m) so GTAO, SSR & water depth refraction have 4500x finer float32 Z precision,
     // expanding automatically only if the camera climbs above 700m toward orbital space!
     const persp = camera as THREE.PerspectiveCamera;
     if (persp.isPerspectiveCamera) {
@@ -529,12 +890,19 @@ export class TornusGraphicsRig {
       }
     }
 
-    if (this.postCamera !== camera) {
+    camera.updateMatrixWorld();
+    this.uSceneProjInv.value.copy(camera.projectionMatrixInverse);
+    this.uSceneCamWorld.value.copy(camera.matrixWorld);
+
+    // Check whether the active volumetric shadow map was allocated during the first frame (or detached/hidden)
+    const readyShadow = this.resolveReadyShadowLight();
+    if (this.postCamera !== camera || readyShadow !== this.boundGodraysShadowLight) {
+      this.boundGodraysShadowLight = readyShadow;
       this.rebuildPostPipeline(camera);
     }
 
-    if (this.postProcessing) {
-      this.postProcessing.render();
+    if (this.renderPipeline) {
+      this.renderPipeline.render();
     } else {
       this.renderer.render(this.scene, camera);
     }
@@ -545,22 +913,19 @@ export class TornusGraphicsRig {
       clearTimeout(this.pmremDebounceTimer);
       this.pmremDebounceTimer = null;
     }
+    this.waterVolumes.clear();
     this.disposePostNodes();
     this.activeEnvTarget?.dispose();
     this.activeEnvTarget = null;
   }
 }
 
-function vec2(x: ReturnType<typeof float> | number, y: ReturnType<typeof float> | number) {
-  return vec4(x, y, 0, 0).xy;
-}
-
-const simpleCloudHash = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
+const simpleCloudHash = Fn(([pIn]: [Node<"vec2">]) => {
   const d = add(mul(pIn.x, 127.1), mul(pIn.y, 311.7));
   return fract(mul(abs(sub(mul(fract(mul(d, 0.1591549)), 2.0), 1.0)), 43758.5453));
 });
 
-const simpleCloudNoise = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
+const simpleCloudNoise = Fn(([pIn]: [Node<"vec2">]) => {
   const i = vec2(pIn.x.floor(), pIn.y.floor());
   const f = vec2(fract(pIn.x), fract(pIn.y));
   const u = mul(mul(f, f), sub(3.0, mul(f, 2.0)));
@@ -571,7 +936,7 @@ const simpleCloudNoise = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 });
 
-const simpleCloudFbm = Fn(([p0]: [ReturnType<typeof vec2>]) => {
+const simpleCloudFbm = Fn(([p0]: [Node<"vec2">]) => {
   const n0 = simpleCloudNoise(p0);
   const p1 = add(mul(p0, 2.13), vec2(7.3, 11.9));
   const n1 = simpleCloudNoise(p1);
