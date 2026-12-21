@@ -58,6 +58,14 @@ import { depthAwareBlend } from "three/examples/jsm/tsl/display/depthAwareBlend.
 import { godrays } from "three/examples/jsm/tsl/display/GodraysNode.js";
 import { ssr } from "three/examples/jsm/tsl/display/SSRNode.js";
 import { CSMShadowNode } from "three/examples/jsm/csm/CSMShadowNode.js";
+import {
+  TornusReferenceRenderer,
+  type ReferenceRenderOptions,
+  type ReferenceRenderStatus,
+  type ReferenceSkyState,
+} from "./referenceRenderer";
+
+export type { ReferenceRenderOptions, ReferenceRenderStatus };
 
 export type GraphicsQualityTier = "ultra" | "high" | "balanced" | "direct";
 export type GraphicsAtmospherePreset =
@@ -160,26 +168,51 @@ export class TornusGraphicsRig {
   private activeEnvTarget: THREE.RenderTarget | null = null;
   private pmremDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Sky state & progressive WebGPU reference path tracer (`three-gpu-pathtracer/webgpu`)
+  private readonly currentSkyState: ReferenceSkyState = {
+    sunDirection: new THREE.Vector3(0.45, 0.52, 0.42),
+    turbidity: 2.8,
+    cloudCoverage: 0.43,
+  };
+  private readonly referenceRenderer: TornusReferenceRenderer;
+  private lastRealtimeRenderMs = 0;
+  private avgRealtimeRenderMs = 0;
+
   constructor(renderer: WebGPURenderer, scene: THREE.Scene, initialCamera: THREE.Camera) {
     this.renderer = renderer;
     this.scene = scene;
     this.activeCamera = initialCamera;
+    this.referenceRenderer = new TornusReferenceRenderer(renderer, scene);
 
     // AgX tone mapping retains rich deep chromaticity (emerald tiles, golden stone, underwater teals, twilight skies)
     // with smooth photographic highlight roll-off instead of ACES Filmic's chalky midtone desaturation.
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.08;
 
-    this.initPromise = this.renderer
-      .init()
-      .then(() => {
-        this.initialized = true;
-        this.readyTimestamp = performance.now();
-        this.rebuildPostPipeline(this.activeCamera);
-      })
-      .catch((err) => {
-        console.warn("[Tornus WebGPU] Renderer init fallback:", err);
-      });
+    this.initPromise = this.initializeRenderer();
+  }
+
+  private async initializeRenderer(): Promise<void> {
+    try {
+      const gpu = (typeof navigator !== "undefined" ? (navigator as unknown as { gpu?: { requestAdapter?: (opts?: { powerPreference?: string }) => Promise<{ limits?: Record<string, number> } | null> } }).gpu : undefined);
+      if (gpu?.requestAdapter) {
+        const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
+        const backendParams = (this.renderer as unknown as { backend?: { parameters?: { requiredLimits?: Record<string, number> } } })?.backend?.parameters;
+        if (adapter?.limits && backendParams) {
+          backendParams.requiredLimits = {
+            ...backendParams.requiredLimits,
+            maxSampledTexturesPerShaderStage: Math.min(48, adapter.limits.maxSampledTexturesPerShaderStage ?? 16),
+            maxTextureArrayLayers: Math.min(1024, adapter.limits.maxTextureArrayLayers ?? 256),
+          };
+        }
+      }
+      await this.renderer.init();
+      this.initialized = true;
+      this.readyTimestamp = performance.now();
+      this.rebuildPostPipeline(this.activeCamera);
+    } catch (err) {
+      console.warn("[Tornus WebGPU] Renderer init fallback:", err);
+    }
   }
 
   whenReady(): Promise<void> {
@@ -196,6 +229,50 @@ export class TornusGraphicsRig {
 
   hasActiveGodrays(): boolean {
     return this.godraysNode !== null;
+  }
+
+  /** Rolling real-time WebGPU render pass duration in milliseconds (for `(ms, delta)` optimization benchmarks). */
+  getFrameStats(): { lastRenderMs: number; avgRenderMs: number; quality: GraphicsQualityTier } {
+    return {
+      lastRenderMs: Number(this.lastRealtimeRenderMs.toFixed(3)),
+      avgRenderMs: Number(this.avgRealtimeRenderMs.toFixed(3)),
+      quality: this.quality,
+    };
+  }
+
+  isReferenceMode(): boolean {
+    return this.referenceRenderer.isActive();
+  }
+
+  getReferenceStatus(): ReferenceRenderStatus {
+    return this.referenceRenderer.getStatus();
+  }
+
+  onReferenceStatusChange(listener: (status: ReferenceRenderStatus) => void): () => void {
+    return this.referenceRenderer.onStatusChange(listener);
+  }
+
+  async setReferenceMode(enabled: boolean, opts?: ReferenceRenderOptions): Promise<void> {
+    await this.initPromise;
+    if (!enabled) {
+      this.referenceRenderer.disable();
+      return;
+    }
+    await this.referenceRenderer.enable(this.activeCamera, this.currentSkyState, opts);
+  }
+
+  async toggleReferenceMode(opts?: ReferenceRenderOptions): Promise<boolean> {
+    const next = !this.referenceRenderer.isActive();
+    await this.setReferenceMode(next, opts);
+    return next;
+  }
+
+  /** Render an unbiased multi-bounce WebGPU path-traced reference snapshot to `opts.maxSamples` (`128` default). */
+  async renderReferenceSnapshot(
+    opts?: ReferenceRenderOptions & { timeoutMs?: number }
+  ): Promise<ReferenceRenderStatus> {
+    await this.initPromise;
+    return this.referenceRenderer.renderToConvergence(this.activeCamera, this.currentSkyState, opts);
   }
 
   getQuality(): GraphicsQualityTier {
@@ -235,12 +312,12 @@ export class TornusGraphicsRig {
       this.uSsrStrength.value = 0.82;
       this.uGodraysTint.value.set("#d8e3ee");
       if (this.godraysNode) {
-        this.godraysNode.density.value = 0.34;
-        this.godraysNode.maxDensity.value = 0.24;
+        this.godraysNode.density.value = 0.10;
+        this.godraysNode.maxDensity.value = 0.07;
       }
       if (this.bloomNode) {
-        this.bloomNode.strength.value = 0.22;
-        this.bloomNode.threshold.value = 1.05;
+        this.bloomNode.strength.value = 0.14;
+        this.bloomNode.threshold.value = 1.14;
       }
     } else if (preset === "outdoor-golden") {
       this.renderer.toneMappingExposure = 1.12;
@@ -692,8 +769,11 @@ export class TornusGraphicsRig {
       const theta = THREE.MathUtils.degToRad(azimuthDeg);
       sunDirection.setFromSphericalCoords(1, phi, theta).normalize();
       sunDirU.value.copy(sunDirection);
+      this.currentSkyState.sunDirection.copy(sunDirection);
+      this.currentSkyState.cloudCoverage = coverageU.value;
       if (turbidity !== undefined) {
         turbidityU.value = turbidity;
+        this.currentSkyState.turbidity = turbidity;
       }
       // Defer & debounce PMREMGenerator off the synchronous boot / slider-drag path (zero 160-580ms stall!)
       if (!this.scene.userData.__tornusCustomHdriBg) {
@@ -891,6 +971,12 @@ export class TornusGraphicsRig {
     }
 
     camera.updateMatrixWorld();
+
+    if (this.referenceRenderer.isActive()) {
+      this.referenceRenderer.renderFrame(camera);
+      return;
+    }
+
     this.uSceneProjInv.value.copy(camera.projectionMatrixInverse);
     this.uSceneCamWorld.value.copy(camera.matrixWorld);
 
@@ -901,11 +987,16 @@ export class TornusGraphicsRig {
       this.rebuildPostPipeline(camera);
     }
 
+    const t0 = performance.now();
     if (this.renderPipeline) {
       this.renderPipeline.render();
     } else {
       this.renderer.render(this.scene, camera);
     }
+    const elapsed = performance.now() - t0;
+    this.lastRealtimeRenderMs = elapsed;
+    this.avgRealtimeRenderMs =
+      this.avgRealtimeRenderMs === 0 ? elapsed : this.avgRealtimeRenderMs * 0.88 + elapsed * 0.12;
   }
 
   dispose(): void {
@@ -913,6 +1004,7 @@ export class TornusGraphicsRig {
       clearTimeout(this.pmremDebounceTimer);
       this.pmremDebounceTimer = null;
     }
+    this.referenceRenderer.dispose();
     this.waterVolumes.clear();
     this.disposePostNodes();
     this.activeEnvTarget?.dispose();

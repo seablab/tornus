@@ -35,15 +35,16 @@ declare global {
   }
 }
 
+const globbedModules = import.meta.glob<ModuleExport>("./modules/*.ts", { eager: true });
 const initialModules: Record<string, ModuleExport> =
-  window.__TORNUS_PREBUNDLED_MODULES__ ??
-  (typeof import.meta.glob === "function"
-    ? import.meta.glob<ModuleExport>("./modules/*.ts", { eager: true })
-    : {});
+  window.__TORNUS_PREBUNDLED_MODULES__ ?? globbedModules;
 
 const prevRefs = (window.__TORNUS_MODULE_REFS__ ??= new Map<string, WorldModule>());
 
 async function loadBuiltInScenario(name: "courtyard" | "dam"): Promise<void> {
+  if (core.graphics.isReferenceMode()) {
+    await core.graphics.setReferenceMode(false);
+  }
   if (name === "dam") {
     if (activeScenarioId === "goldeneyeDam" && core.getMountedModules().includes("goldeneyeDam")) return;
     activeScenarioId = "goldeneyeDam";
@@ -70,7 +71,47 @@ function updateScenarioButton(): void {
 
 function ensureScenarioSwitchControl(): void {
   const tray = document.getElementById("world-controls-tray");
-  if (!tray || document.getElementById("tornus-scenario-switch-wrap")) return;
+  if (!tray) return;
+
+  if (!document.getElementById("tornus-reference-render-wrap")) {
+    const refWrap = document.createElement("div");
+    refWrap.id = "tornus-reference-render-wrap";
+    refWrap.className = "tornus-world-control";
+    const refBtn = document.createElement("button");
+    refBtn.id = "tornus-reference-render-btn";
+    refBtn.title = "Switch on the fly between Real-Time WebGPU and 256 spp WebGPU Path-Traced Reference (Alt+R)";
+    refBtn.textContent = "Renderer: Real-Time WebGPU";
+    refBtn.addEventListener("click", () => {
+      void core.graphics.toggleReferenceMode({ maxSamples: 256 });
+    });
+    core.graphics.onReferenceStatusChange((st) => {
+      if (!st.active) {
+        refBtn.textContent = "Renderer: Real-Time WebGPU";
+        refBtn.style.background = "";
+        refBtn.style.borderColor = "";
+        return;
+      }
+      refBtn.style.background = "rgba(245, 158, 11, 0.28)";
+      refBtn.style.borderColor = "rgba(245, 158, 11, 0.65)";
+      if (st.stage === "preparing" || st.stage === "compiling") {
+        refBtn.textContent = `Reference: ${st.stage === "compiling" ? "Compiling WGSL…" : "Building BVH…"}`;
+      } else if (st.stage === "complete") {
+        refBtn.textContent = `Reference: ${st.samples} spp ✓ (Real-Time)`;
+      } else {
+        refBtn.textContent = `Reference: ${st.samples}/${st.maxSamples} spp`;
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.altKey && e.code === "KeyR") {
+        e.preventDefault();
+        void core.graphics.toggleReferenceMode({ maxSamples: 256 });
+      }
+    });
+    refWrap.appendChild(refBtn);
+    tray.prepend(refWrap);
+  }
+
+  if (document.getElementById("tornus-scenario-switch-wrap")) return;
   const wrap = document.createElement("div");
   wrap.id = "tornus-scenario-switch-wrap";
   wrap.className = "tornus-world-control";

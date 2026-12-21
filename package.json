@@ -16,6 +16,7 @@
     "bench": "tsx cli/tornus.ts bench",
     "playtest": "tsx cli/playtest.ts",
     "check:visual": "tsx cli/visualCheck.ts",
+    "check:reference": "tsx cli/referenceCheck.ts",
     "export-html": "tsx cli/tornus.ts export-html",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
@@ -23,6 +24,8 @@
   "dependencies": {
     "cannon-es": "^0.20.0",
     "three": "^0.188.0",
+    "three-gpu-pathtracer": "0.0.31",
+    "three-mesh-bvh": "0.10.1",
     "tone": "^15.0.4"
   },
   "devDependencies": {

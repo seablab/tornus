@@ -1549,7 +1549,10 @@ export class TornusCore implements TornusRuntime {
       this.rafId = requestAnimationFrame(tick);
       const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
       this.lastFrameTime = now;
-      this.elapsed += dt;
+      const inReference = this.graphics.isReferenceMode();
+      if (!inReference) {
+        this.elapsed += dt;
+      }
 
       this.fpsFrames++;
       if (now - this.fpsWindowStart >= 500) {
@@ -1559,61 +1562,66 @@ export class TornusCore implements TornusRuntime {
       }
 
       this.updatePlayer(dt);
-      this.physics.step(1 / 60, dt, 3);
 
-      for (const rec of this.modules.values()) {
-        for (const pair of rec.bodies) {
-          if (pair.mesh && pair.body.type !== CANNON.Body.STATIC) {
-            pair.mesh.position.set(pair.body.position.x, pair.body.position.y, pair.body.position.z);
-            pair.mesh.quaternion.set(
-              pair.body.quaternion.x,
-              pair.body.quaternion.y,
-              pair.body.quaternion.z,
-              pair.body.quaternion.w
-            );
+      // Freeze physics & animated world modules while progressive path-traced Reference Mode accumulates samples
+      // so toggling Real-Time <-> Reference compares the exact same frozen frame!
+      if (!inReference) {
+        this.physics.step(1 / 60, dt, 3);
+
+        for (const rec of this.modules.values()) {
+          for (const pair of rec.bodies) {
+            if (pair.mesh && pair.body.type !== CANNON.Body.STATIC) {
+              pair.mesh.position.set(pair.body.position.x, pair.body.position.y, pair.body.position.z);
+              pair.mesh.quaternion.set(
+                pair.body.quaternion.x,
+                pair.body.quaternion.y,
+                pair.body.quaternion.z,
+                pair.body.quaternion.w
+              );
+            }
           }
-        }
-        if ((rec.mod.update || rec.updaters.length > 0) && !rec.suspended) {
-          const tMod = performance.now();
-          try {
-            if (rec.mod.update) {
-              rec.mod.update(dt, this.elapsed, this);
-            }
-            for (const fn of rec.updaters) {
-              fn(dt, this.elapsed);
-            }
-            const modMs = performance.now() - tMod;
-            if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
-              rec.slowFrameStrikes++;
-              if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
+          if ((rec.mod.update || rec.updaters.length > 0) && !rec.suspended) {
+            const tMod = performance.now();
+            try {
+              if (rec.mod.update) {
+                rec.mod.update(dt, this.elapsed, this);
+              }
+              for (const fn of rec.updaters) {
+                fn(dt, this.elapsed);
+              }
+              const modMs = performance.now() - tMod;
+              if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
+                rec.slowFrameStrikes++;
+                if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
+                  rec.suspended = true;
+                  this.recordError(
+                    rec.id,
+                    new Error(
+                      `Layer-1 Watchdog suspended "${rec.id}" after ${rec.slowFrameStrikes} frames exceeding ${LAYER1_QUOTAS.watchdogFrameMs}ms (last: ${modMs.toFixed(1)}ms).`
+                    )
+                  );
+                }
+              } else {
+                rec.slowFrameStrikes = Math.max(0, rec.slowFrameStrikes - 1);
+              }
+            } catch (err) {
+              rec.errorStrikes++;
+              this.recordError(rec.id, err);
+              if (rec.errorStrikes >= LAYER1_QUOTAS.maxUpdateErrors) {
                 rec.suspended = true;
                 this.recordError(
                   rec.id,
                   new Error(
-                    `Layer-1 Watchdog suspended "${rec.id}" after ${rec.slowFrameStrikes} frames exceeding ${LAYER1_QUOTAS.watchdogFrameMs}ms (last: ${modMs.toFixed(1)}ms).`
+                    `Layer-1 Watchdog suspended "${rec.id}" after ${rec.errorStrikes} consecutive update errors.`
                   )
                 );
               }
-            } else {
-              rec.slowFrameStrikes = Math.max(0, rec.slowFrameStrikes - 1);
-            }
-          } catch (err) {
-            rec.errorStrikes++;
-            this.recordError(rec.id, err);
-            if (rec.errorStrikes >= LAYER1_QUOTAS.maxUpdateErrors) {
-              rec.suspended = true;
-              this.recordError(
-                rec.id,
-                new Error(
-                  `Layer-1 Watchdog suspended "${rec.id}" after ${rec.errorStrikes} consecutive update errors.`
-                )
-              );
             }
           }
         }
-      }
 
-      this.graphics.adaptToFps(this.fps, this.guardrailsMode === "auto");
+        this.graphics.adaptToFps(this.fps, this.guardrailsMode === "auto");
+      }
 
       if (!this.webglCanvasHidden) {
         this.graphics.render(this.activeCamera);

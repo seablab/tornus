@@ -15,6 +15,7 @@ import {
   sin,
   smoothstep,
   time,
+  transformNormalToView,
   uv,
   vec3,
 } from "three/tsl";
@@ -333,7 +334,14 @@ export const environmentModule: WorldModule = {
       return mix(cLower, tipCol, smoothstep(0.48, 1.0, bladeT));
     })();
     grassMat.roughnessNode = mix(float(0.86), float(0.52), bladeT);
-    grassMat.normalNode = normalLocal;
+    grassMat.normalNode = transformNormalToView(normalLocal);
+    // Companion reference material for `WebGPUPathTracer` (avoids custom per-instance vertex attributes not packed into BVH)
+    grassMat.userData.__tornusReferenceMaterial = new MeshPhysicalNodeMaterial({
+      color: new THREE.Color("#637e3d"),
+      roughness: 0.72,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
 
     const grassMesh = new THREE.InstancedMesh(bladeGeo, grassMat, bladeCount);
     grassMesh.name = "meadow_grass_scatter";

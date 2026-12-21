@@ -626,6 +626,12 @@ export async function exportStandaloneWorldHtml(
     minify: true,
     legalComments: "none",
     logLevel: "silent",
+    banner: {
+      js: "const __tornusNoopGlob=()=>({});",
+    },
+    define: {
+      "import.meta.glob": "__tornusNoopGlob",
+    },
     plugins: [
       {
         name: "tornus-exact-three-webgpu",

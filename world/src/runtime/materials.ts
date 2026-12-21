@@ -7,6 +7,7 @@ import {
   cameraFar,
   cameraNear,
   cameraPosition,
+  cameraViewMatrix,
   clamp,
   color,
   cos,
@@ -24,6 +25,7 @@ import {
   mix,
   mul,
   normalWorld,
+  normalWorldGeometry,
   normalize,
   positionWorld,
   pow,
@@ -35,6 +37,7 @@ import {
   sub,
   texture,
   time,
+  transformNormalByViewMatrix,
   uv,
   vec2,
   vec3,
@@ -169,13 +172,14 @@ const fbm2 = Fn(([p_in]: [Node<"vec2">]) => {
   return add(add(mul(n0, 0.55), mul(n1, 0.30)), mul(n2, 0.15));
 });
 
-/** Perturb world normal cleanly along a tangent basis derived from `normalWorld`. */
-const perturbWorldNormal = Fn(([nWorld, tiltU, tiltV]: [Node<"vec3">, Node<"float">, Node<"float">]) => {
+/** Perturb geometric world normal along a tangent basis and transform cleanly into view space for `material.normalNode`. */
+const perturbWorldNormalToView = Fn(([nWorld, tiltU, tiltV]: [Node<"vec3">, Node<"float">, Node<"float">]) => {
   const n = normalize(nWorld);
   const upRef = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), step(0.92, abs(n.y)));
   const tangent = normalize(cross(upRef, n));
   const bitangent = normalize(cross(n, tangent));
-  return normalize(add(n, add(mul(tangent, tiltU), mul(bitangent, tiltV))));
+  const worldPerturbed = normalize(add(n, add(mul(tangent, tiltU), mul(bitangent, tiltV))));
+  return transformNormalByViewMatrix(worldPerturbed, cameraViewMatrix);
 });
 
 /** World-space planar 2D coordinates `(u, v)` automatically aligned to floor (`xz`) or vertical walls. */
@@ -328,8 +332,7 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       const groutAo = mix(float(0.68), float(0.92), smoothstep(0.0, groutW, evalTile.x));
       const groutRgb = mul(mul(groutCol, groutGrain), groutAo);
 
-      const rawRgb = mix(groutRgb, tileRgb, tileMask);
-      return mul(rawRgb, mix(float(0.58), float(1.0), sdfLighting.x));
+      return mix(groutRgb, tileRgb, tileMask);
     })();
 
     mat.roughnessNode = Fn(() => {
@@ -363,10 +366,10 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
 
       const uSlope = mul(add(add(tiltX, rippleX), bevX), tileMask);
       const vSlope = mul(add(add(tiltY, rippleY), bevY), tileMask);
-      return perturbWorldNormal(normalWorld, uSlope, vSlope);
+      return perturbWorldNormalToView(normalWorldGeometry, uSlope, vSlope);
     })();
 
-    mat.aoNode = sdfLighting.x;
+    mat.aoNode = min(sdfLighting.x, sdfLighting.y);
     return mat;
   }
 
@@ -460,10 +463,10 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         ny = mul(sub(gy, g0), 0.34);
       }
       const dryMask = sub(1.0, mul(puddleMaskNode, 0.94));
-      return perturbWorldNormal(normalWorld, mul(nx, dryMask), mul(ny, dryMask));
+      return perturbWorldNormalToView(normalWorldGeometry, mul(nx, dryMask), mul(ny, dryMask));
     })();
 
-    mat.aoNode = sdfInfo.x;
+    mat.aoNode = min(sdfInfo.x, sdfInfo.y);
     return mat;
   }
 
@@ -541,8 +544,7 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
       );
 
       const rawRgb = mix(mortarCol, stoneRgb, stoneMask);
-      const weatheredRgb = mix(rawRgb, mossCol, mossWeight);
-      return mul(weatheredRgb, mix(float(0.62), float(1.0), sdfInfo.x));
+      return mix(rawRgb, mossCol, mossWeight);
     })();
 
     mat.roughnessNode = Fn(() => {
@@ -577,14 +579,14 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         microY = mul(sub(ny, n0), 1.15);
       }
       const bevelSlope = mul(bevelMask, 0.22);
-      return perturbWorldNormal(
-        normalWorld,
+      return perturbWorldNormalToView(
+        normalWorldGeometry,
         mul(add(add(tiltU, microX), bevelSlope), stoneMask),
         mul(add(add(tiltV, microY), bevelSlope), stoneMask)
       );
     })();
 
-    mat.aoNode = sdfInfo.x;
+    mat.aoNode = min(sdfInfo.x, sdfInfo.y);
     return mat;
   }
 
@@ -660,7 +662,7 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
           )
         : snowedCol;
 
-      return mul(finalTerrCol, mix(float(0.68), float(1.0), sdfInfo.x));
+      return finalTerrCol;
     })();
 
     mat.roughnessNode = Fn(() => {
@@ -676,16 +678,16 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
         const nHoriz = sampleStochasticNormalXY(normalMap, wXZ, texScale);
         const nVert = sampleStochasticNormalXY(normalMap, cliffUv, texScale * 0.85);
         const nXY = mix(nVert, nHoriz, smoothstep(0.45, 0.82, slopeFlat));
-        return perturbWorldNormal(normalWorld, mul(nXY.x, 0.55), mul(nXY.y, 0.55));
+        return perturbWorldNormalToView(normalWorldGeometry, mul(nXY.x, 0.55), mul(nXY.y, 0.55));
       }
       const eps = 0.08;
       const h0 = fbm2(mul(wXZ, 1.8));
       const hx = fbm2(mul(add(wXZ, vec2(eps, 0.0)), 1.8));
       const hz = fbm2(mul(add(wXZ, vec2(0.0, eps)), 1.8));
-      return perturbWorldNormal(normalWorld, mul(sub(hx, h0), 0.9), mul(sub(hz, h0), 0.9));
+      return perturbWorldNormalToView(normalWorldGeometry, mul(sub(hx, h0), 0.9), mul(sub(hz, h0), 0.9));
     })();
 
-    mat.aoNode = sdfInfo.x;
+    mat.aoNode = min(sdfInfo.x, sdfInfo.y);
     return mat;
   }
 
@@ -818,11 +820,30 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     mat.clearcoatRoughnessNode = float(0.028);
     mat.ior = 1.333;
 
-    mat.normalNode = Fn(() => {
+    const waterViewNormalNode = Fn(() => {
       const grad = waveGradNode;
       const upSign = select(frontFacing, float(1.0), float(-1.0));
-      return normalize(vec3(grad.x, upSign, grad.y));
+      return transformNormalByViewMatrix(normalize(vec3(grad.x, upSign, grad.y)), cameraViewMatrix);
     })();
+    mat.normalNode = waterViewNormalNode;
+
+    // Companion unbiased dielectric path-tracing material for `WebGPUPathTracer` reference mode
+    // (traces real Snell refraction, Fresnel reflections, and Beer-Lambert volume attenuation without `viewportSharedTexture`).
+    const refWaterMat = new MeshPhysicalNodeMaterial({
+      color: new THREE.Color("#ffffff"),
+      roughness: rough,
+      metalness: 0.0,
+      transmission: 1.0,
+      ior: 1.333,
+      thickness: clarityMeters * 2.0,
+      attenuationColor: new THREE.Color(opts?.shallowColor ?? "#1e616e"),
+      attenuationDistance: clarityMeters,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.028,
+      side: THREE.DoubleSide,
+    });
+    refWaterMat.normalNode = waterViewNormalNode;
+    mat.userData.__tornusReferenceMaterial = refWaterMat;
 
     return mat;
   }
