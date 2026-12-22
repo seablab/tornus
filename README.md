@@ -89,9 +89,9 @@ Launch your app with Tornus attached and click **`Prime`** once to load the whol
 > *"Spawn Abraham Lincoln and a witty stand-up comedian in the courtyard. Have them wander around naturally on a relaxed walk-and-talk, talking out loud with comfortable pauses between lines, reacting to each other live using Lincoln's real history, and give me a small chat box so I can jump into their conversation. Use SubQ Snap for their live decision-making (where to move, what to react to, how to respond) and SubQ Savant to generate their dialogue in character, aware of each other and their surroundings."*
 
 <p align="center">
-  <img src="docs/assets/mode1-lincoln-max-snap.jpg" alt="Step 2: Mode 1 3D Courtyard Abraham Lincoln and Max Quip debating live via Snap and Savant" width="100%">
+  <img src="docs/assets/mode1-lincoln-max-snap.jpg" alt="Step 2: Mode 1 3D Courtyard Abraham Lincoln and Mara Quip conversing live with Snap behavioral states and Savant dialogue while Stage 2 streams" width="100%">
   <br>
-  <em><b>2. Live 3D Courtyard (<code>SNAP</code> + Savant Banter):</b> Abraham Lincoln and Max Quip spawn into the same courtyard and debate live—driven by real-time <code>SNAP</code> behavioral badges (<code>72%</code> / <code>87%</code>) and grounded Savant dialogue.</em>
+  <em><b>2. Live 3D Courtyard (<code>SNAP</code> + Savant Banter):</b> Parametric MakeHuman Abraham Lincoln and Mara Quip spawn into the courtyard and debate live—driven by real-time overhead <code>SNAP</code> behavioral states (<code>pause and chat</code> / <code>gesture while telling a story</code>) and scene-aware Savant dialogue while Stage 2 (<code>Jump-In Chat Box</code>) streams in live over the running world.</em>
 </p>
 
 > **↓ Prompt 2 spoken into the running 3D world** (`99.7%–99.99%` cached · `$0.061` across 3 stages):
