@@ -791,6 +791,24 @@ export interface ModuleScope {
    * with automatic frustum sleep when off-screen, throttled refresh rate (`fps`), and zero-leak HMR/Undo disposal.
    */
   createRenderSurface(opts: RenderSurfaceOptions): RenderSurfaceHandle;
+  /**
+   * Lazy-load a 3D Gaussian Splatting model (`.spz`, `.ply`, `.sog`, or `.rad`) on `Three.js r188` WebGPU with
+   * automatic HMR/Undo disposal. Zero runtime or bundle overhead when unused.
+   */
+  loadSplat(opts: SplatLoadOptions): Promise<SplatModelHandle>;
+  /**
+   * Build a live 3D Gaussian Splatting model directly from typed `Float32Array` attributes (`centers`, `scales`, `colors`, `quaternions`, `opacities`)
+   * with automatic HMR/Undo disposal.
+   */
+  createProceduralSplats(
+    arrays: ProceduralSplatArrays,
+    opts?: ProceduralSplatOptions
+  ): Promise<SplatModelHandle>;
+  /**
+   * Start camera-driven multi-LOD 3D Gaussian Splatting streaming (`"sog"`, `"rad"`, or `"lcc2"`)
+   * ticked automatically every frame and disposed cleanly on HMR/Undo.
+   */
+  streamSplats(opts: SplatStreamOptions): Promise<SplatStreamHandle>;
 }
 
 export interface WorldLabelOptions {
@@ -1092,12 +1110,289 @@ export interface TornusAiBridge {
   createSnapMind(opts: SnapMindOptions): SnapMindHandle;
 }
 
+export type SplatUniformType =
+  | "float"
+  | "int"
+  | "uint"
+  | "bool"
+  | "vec2"
+  | "vec3"
+  | "vec4"
+  | "mat3"
+  | "mat4"
+  | "worldPosition";
+
+export interface SplatModifierUniformSpec {
+  type: SplatUniformType;
+  value: unknown;
+}
+
+export interface SplatModifierSpec {
+  /** Three.js Shading Language (`three/tsl`) callback receiving `{ center, scale, rotation, color, shapeAmount, seed, storageIndex, renderOrigin }` and declared `uniforms`. */
+  tsl?: (splat: Record<string, any>, uniforms: Record<string, any>) => void;
+  /** Raw WGSL function body mutating `center`, `scale`, `rotation`, `color`, `shapeAmount`. */
+  wgsl?: string;
+  /** Optional GLSL function body for WebGL2 fallback. */
+  glsl?: string;
+  /** Uniform declarations (`type` + default `value`; use `"worldPosition"` for camera-rebased GIS/ECEF anchors). */
+  uniforms?: Record<string, SplatModifierUniformSpec>;
+}
+
+export type SplatSdfShapeType =
+  | "all"
+  | "plane"
+  | "sphere"
+  | "box"
+  | "ellipsoid"
+  | "cylinder"
+  | "capsule"
+  | "infinite_cone";
+
+export type SplatRgbaBlendMode = "multiply_rgba" | "set_rgba" | "add_rgba";
+
+export interface SplatSdfShapeSpec {
+  type?: SplatSdfShapeType;
+  position?: Vec3Input;
+  rotation?: Vec3Input;
+  /** Dimensions (`box` half-sizes, `ellipsoid` semi-axes, `capsule` Y length, or uniform/non-uniform scale). */
+  scale?: number | Vec3Input;
+  /** Sphere/cylinder/capsule radius, `box` corner rounding, or `infinite_cone` half-angle (`radius * 45°`). */
+  radius?: number;
+  color?: THREE.ColorRepresentation | { r?: number; g?: number; b?: number };
+  opacity?: number;
+  invert?: boolean;
+}
+
+export interface SplatSdfEditSpec {
+  name?: string;
+  rgbaBlendMode?: SplatRgbaBlendMode;
+  softEdge?: number;
+  sdfSmooth?: number;
+  invert?: boolean;
+  shapes: readonly SplatSdfShapeSpec[];
+}
+
+export interface SplatSdfEditHandle {
+  readonly edit: THREE.Object3D;
+  readonly shapes: readonly THREE.Object3D[];
+  remove(): void;
+}
+
+export interface SplatBlindFieldSpec {
+  field: string;
+  /** Exact category/object ID match (mutually exclusive with `min`/`max`). */
+  value?: number;
+  /** Inclusive lower bound for continuous Blind attributes. */
+  min?: number;
+  /** Inclusive upper bound for continuous Blind attributes. */
+  max?: number;
+  color?: THREE.ColorRepresentation | { r?: number; g?: number; b?: number };
+  opacity?: number;
+  invert?: boolean;
+}
+
+export interface SplatBlindEditSpec {
+  name?: string;
+  rgbaBlendMode?: SplatRgbaBlendMode;
+  softEdge?: number;
+  invert?: boolean;
+  fields: readonly SplatBlindFieldSpec[];
+}
+
+export interface SplatBlindEditHandle {
+  readonly edit: THREE.Object3D;
+  readonly fields: readonly THREE.Object3D[];
+  remove(): void;
+}
+
+export interface ProceduralSplatArrays {
+  /** Required XYZ positions (`3 * N` finite floats). */
+  centers: Float32Array;
+  /** Optional XYZ scales (`3 * N` non-negative floats; default `1, 1, 1`). */
+  scales?: Float32Array;
+  /** Optional linear/sRGB RGB colors (`3 * N` floats in `0..1`; default white). */
+  colors?: Float32Array;
+  /** Optional XYZW rotations (`4 * N` floats; default identity `[0, 0, 0, 1]`). */
+  quaternions?: Float32Array;
+  /** Optional per-splat opacity (`N` non-negative floats; default `1`). */
+  opacities?: Float32Array;
+}
+
+export interface SplatCommonPlacementOptions {
+  name?: string;
+  parent?: THREE.Object3D;
+  position?: Vec3Input;
+  rotation?: Vec3Input;
+  quaternion?: [number, number, number, number] | THREE.Quaternion;
+  scale?: number | Vec3Input;
+  recolor?: THREE.ColorRepresentation;
+  opacity?: number;
+  editable?: boolean;
+  raycastable?: boolean;
+  modifiers?: ReadonlyArray<SplatModifierSpec | any>;
+  onFrame?: (ctx: { mesh: any; time: number; deltaTime: number }) => void;
+  /** Wait for `mesh.initialized` before resolving (default `true`). */
+  awaitInitialized?: boolean;
+  /** Synchronously flush GPU projection/sort once loaded so frame 1 & `pick()` are immediately ready (default `true`). */
+  autoFlush?: boolean;
+}
+
+export interface SplatLoadOptions extends SplatCommonPlacementOptions {
+  url?: string;
+  file?: Blob;
+  fileBytes?: Uint8Array | ArrayBuffer;
+  fileType?: string;
+  fileName?: string;
+  maxSh?: number;
+  blindData?: boolean;
+  onProgress?: (event: unknown) => void;
+}
+
+export interface ProceduralSplatOptions extends SplatCommonPlacementOptions {
+  /** Transfer/detach caller `Float32Array` buffers directly to the worker without `.slice()` copying (default `false`). */
+  transferOwnership?: boolean;
+}
+
+export interface SplatModelHandle {
+  readonly mesh: THREE.Object3D & Record<string, any>;
+  readonly initialized: Promise<any>;
+  readonly numSplats: number;
+  readonly isInitialized: boolean;
+  getLocalBounds(centersOnly?: boolean): THREE.Box3;
+  getWorldBounds(centersOnly?: boolean): THREE.Box3;
+  setModifiers(modifiers: ReadonlyArray<SplatModifierSpec | any>): Promise<any[]>;
+  setParameter(name: string, value: unknown): void;
+  getParameter(name: string): unknown;
+  deleteParameter(name: string): void;
+  addSdfEdit(spec: SplatSdfEditSpec): SplatSdfEditHandle;
+  addBlindEdit(spec: SplatBlindEditSpec): SplatBlindEditHandle;
+  dispose(): void;
+}
+
+export type SplatStreamFormat = "sog" | "rad" | "lcc2";
+
+export interface SplatStreamOptions {
+  format: SplatStreamFormat;
+  /** Primary stream manifest URL (`lod-meta.json` for SOG, `.rad` for RAD, `.lcc2` for LCC2). */
+  url?: string;
+  /** Optional multiple positioned streaming inputs sharing one `splatBudget`. */
+  sources?: ReadonlyArray<{
+    url: string;
+    transform?: THREE.Matrix4;
+    modifiers?: ReadonlyArray<SplatModifierSpec | any>;
+  }>;
+  name?: string;
+  parent?: THREE.Object3D;
+  position?: Vec3Input;
+  rotation?: Vec3Input;
+  quaternion?: [number, number, number, number] | THREE.Quaternion;
+  scale?: number | Vec3Input;
+  modifiers?: ReadonlyArray<SplatModifierSpec | any>;
+  /** Active splat budget across streamed LODs (defaults to 2.5M desktop / 1.5M mobile). */
+  splatBudget?: number;
+  maxConcurrentLoads?: number;
+  maxSh?: number;
+  blindData?: boolean;
+}
+
+export interface SplatStreamHandle {
+  readonly format: SplatStreamFormat;
+  readonly group: THREE.Group;
+  readonly scheduler: any;
+  readonly sourceIds: readonly number[];
+  readonly firstRenderable: Promise<void>;
+  addSource(spec: {
+    url: string;
+    transform?: THREE.Matrix4;
+    modifiers?: ReadonlyArray<SplatModifierSpec | any>;
+  }): number;
+  removeSource(id: number): boolean;
+  getSource(id: number): any;
+  dispose(): void;
+}
+
+export interface SplatPickOptions {
+  ray: THREE.Ray;
+  near?: number;
+  far?: number;
+  /** Accumulated ray opacity threshold in `(0, 1]` (default `0.3`). */
+  pickOpacity?: number;
+  includeSplat?: boolean;
+  filter?: (mesh: any) => boolean;
+}
+
+export interface SplatPickHit {
+  object: THREE.Object3D;
+  point: THREE.Vector3;
+  distance: number;
+  splat?: Record<string, any>;
+}
+
+export interface SplatEnvCaptureOptions {
+  worldCenter?: Vec3Input;
+  size?: number;
+  near?: number;
+  far?: number;
+  hideObjects?: readonly THREE.Object3D[];
+  /** Optional mesh/group (or array) whose `MeshStandardMaterial.envMap` should receive the filtered PMREM capture. */
+  applyTo?: THREE.Object3D | readonly THREE.Object3D[];
+}
+
+export interface SplatDiagnostics {
+  loaded: boolean;
+  activeSplats: number;
+  maxSplats: number;
+  modelCount: number;
+  streamCount: number;
+  synchronousSort: boolean;
+}
+
+export interface TornusSplatsBridge {
+  /** True once `gaussian-splat-lite` has been lazily imported and `GaussianSplatRenderer` is mounted. */
+  isLoaded(): boolean;
+  /** Lazily initialize and return the shared `GaussianSplatRenderer`. */
+  ensureRenderer(): Promise<any>;
+  /** Synchronously flush GPU splat projection & radix sort for the current or given camera. */
+  flush(camera?: THREE.Camera): Promise<void>;
+  /** Load a `.spz`, `.ply`, `.sog`, or `.rad` 3D Gaussian Splatting model (prefer `scope.loadSplat` inside modules for auto-cleanup). */
+  load(opts: SplatLoadOptions): Promise<SplatModelHandle>;
+  /** Create a 3D Gaussian Splatting model from typed `Float32Array` attributes (prefer `scope.createProceduralSplats` inside modules). */
+  createProcedural(
+    arrays: ProceduralSplatArrays,
+    opts?: ProceduralSplatOptions
+  ): Promise<SplatModelHandle>;
+  /** Compile a reusable `TSL`, `WGSL`, or `GLSL` `SplatModifier` for live GPU deformation/recoloring. */
+  createModifier(spec: SplatModifierSpec): Promise<any>;
+  /** Apply a scene-wide spatial `SplatEdit` (`sphere`, `box`, `plane`, `capsule`, `cylinder`, `ellipsoid`, `infinite_cone`) across all editable splat models. */
+  addSceneSdfEdit(spec: SplatSdfEditSpec): Promise<SplatSdfEditHandle>;
+  /** Apply a scene-wide SOG v3 semantic `SplatEditBlind` across all editable splat models carrying matching Blind attributes. */
+  addSceneBlindEdit(spec: SplatBlindEditSpec): Promise<SplatBlindEditHandle>;
+  /** Start camera-driven multi-LOD streaming (`"sog"`, `"rad"`, or `"lcc2"`; prefer `scope.streamSplats` inside modules). */
+  stream(opts: SplatStreamOptions): Promise<SplatStreamHandle>;
+  /** Post-modifier, post-SDF-edit GPU opacity ray picking along a world-space `THREE.Ray`. */
+  pick(rayOrOpts: THREE.Ray | SplatPickOptions): Promise<SplatPickHit | null>;
+  /** Post-modifier, post-SDF-edit GPU opacity picking at screen `(clientX, clientY)` coordinates. */
+  pickScreen(
+    clientX: number,
+    clientY: number,
+    opts?: Omit<SplatPickOptions, "ray">
+  ): Promise<SplatPickHit | null>;
+  /** Render a 6-face cubemap including splats + meshes into a WebGPU PMREM environment map for PBR reflections. */
+  captureEnvMap(opts?: SplatEnvCaptureOptions): Promise<THREE.Texture>;
+  /** Serialize `ProceduralSplatArrays` into a standard Inria 3DGS binary little-endian `.ply` byte array. */
+  buildBinaryPly(arrays: ProceduralSplatArrays): Uint8Array;
+  /** Read current 3DGS runtime telemetry (`loaded`, `activeSplats`, `modelCount`, `streamCount`). */
+  getDiagnostics(): SplatDiagnostics;
+}
+
 export interface TornusRuntime {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: WebGPURenderer;
   readonly graphics: TornusGraphicsRig;
   readonly gpu: TornusGpuBridge;
+  /** Lazy-loaded 3D Gaussian Splatting (`3DGS`) bridge (`Gaussian-Splat-Lite` v2.0 on Three.js r188 WebGPU + TSL). */
+  readonly splats: TornusSplatsBridge;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;

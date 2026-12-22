@@ -13,6 +13,8 @@ import {
   type ModuleScope,
   type PerformanceWhyReport,
   type PlayerSnapshot,
+  type ProceduralSplatArrays,
+  type ProceduralSplatOptions,
   type RenderSurfaceHandle,
   type RenderSurfaceOptions,
   type ReplaceStarterSceneOptions,
@@ -22,11 +24,17 @@ import {
   type SnapMindOptions,
   type SpatialInspectOptions,
   type SpatialSceneReport,
+  type SplatDiagnostics,
+  type SplatLoadOptions,
+  type SplatModelHandle,
+  type SplatStreamHandle,
+  type SplatStreamOptions,
   type StepSimulationOptions,
   type TornusAssetBridge,
   type TornusFoliageKit,
   type TornusKinematicsKit,
   type TornusRuntime,
+  type TornusSplatsBridge,
   type TouchActionBinding,
   type TouchControlsMode,
   type TouchControlsSurfacePlan,
@@ -36,7 +44,12 @@ import {
   type WorldLabelOptions,
   type WorldModule,
 } from "./types";
-import { createEmptySpatialReport, inspectSpatialScene, type SpatialSceneEntryInput } from "./spatialDiagnostics";
+import {
+  computeVisibleSolidBounds,
+  createEmptySpatialReport,
+  inspectSpatialScene,
+  type SpatialSceneEntryInput,
+} from "./spatialDiagnostics";
 import { createEmptyKinematicsReport, createTornusKinematics, KinematicsRegistry } from "./kinematics";
 import {
   CharacterFeelRegistry,
@@ -46,6 +59,7 @@ import {
 } from "./feelDiagnostics";
 import { createTornusFoliage } from "./foliage";
 import { createTornusGpuBridge, type TornusGpuBridge } from "./gpuBridge";
+import { createTornusSplats, type InternalTornusSplatsBridge } from "./splats";
 import { createSharedStateHandle, PersistentModuleStateRegistry } from "./stateStore";
 import { resolveTouchControls, TouchControlsOverlay } from "./touchControls";
 import { createTornusAudio } from "./audio";
@@ -154,6 +168,7 @@ export interface RuntimeDiagnostics {
   feel: FeelSceneReport;
   audioFeel: AudioFeelTelemetry;
   performanceWhy: PerformanceWhyReport;
+  splats: SplatDiagnostics;
   touchControls: TouchControlsSurfacePlan;
   warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
@@ -186,6 +201,7 @@ export class TornusCore implements TornusRuntime {
   readonly renderer: WebGPURenderer;
   readonly graphics: TornusGraphicsRig;
   readonly gpu: TornusGpuBridge;
+  readonly splats: TornusSplatsBridge;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;
@@ -209,6 +225,7 @@ export class TornusCore implements TornusRuntime {
   private readonly feelRegistry = new CharacterFeelRegistry();
   private readonly stateRegistry = new PersistentModuleStateRegistry();
   private readonly worldLabels = new Set<ActiveWorldLabelRecord>();
+  private readonly internalSplats: InternalTornusSplatsBridge;
   private touchOverlay: TouchControlsOverlay | null = null;
 
   // Persistent player camera rig (survives every HMR hot-swap!)
@@ -282,6 +299,14 @@ export class TornusCore implements TornusRuntime {
     this.kinematics = createTornusKinematics(this.kinematicsRegistry);
     this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
     this.gpu = createTornusGpuBridge(this.renderer);
+    this.internalSplats = createTornusSplats({
+      renderer: this.renderer,
+      scene: this.scene,
+      graphics: this.graphics,
+      getActiveCamera: () => this.activeCamera,
+      screenToWorldRay: (cx, cy) => this.screenToWorldRay(cx, cy),
+    });
+    this.splats = this.internalSplats;
     this.assets = createAssetBridge(this.renderer, this.scene);
 
     if (typeof document !== "undefined" && (this.overlayRoot || document.body)) {
@@ -577,7 +602,10 @@ export class TornusCore implements TornusRuntime {
     max: THREE.Vector3;
   } {
     obj.updateWorldMatrix(true, true);
-    const box = new THREE.Box3().setFromObject(obj);
+    const box = computeVisibleSolidBounds(obj);
+    if (box.isEmpty()) {
+      box.setFromObject(obj);
+    }
     const center = new THREE.Vector3();
     const size = new THREE.Vector3();
     if (box.isEmpty()) {
@@ -949,6 +977,7 @@ export class TornusCore implements TornusRuntime {
         this.advanceSimulationTick(dt);
       }
       if (opts?.render && !this.webglCanvasHidden) {
+        this.internalSplats.tick(this.activeCamera);
         this.graphics.render(this.activeCamera);
       }
     } finally {
@@ -1146,6 +1175,7 @@ export class TornusCore implements TornusRuntime {
       feel,
       audioFeel,
       performanceWhy,
+      splats: this.internalSplats.getDiagnostics(),
       touchControls,
       warnings: warnings.slice(0, 16),
       quotas: LAYER1_QUOTAS,
@@ -1510,6 +1540,48 @@ export class TornusCore implements TornusRuntime {
         }));
         record.cleanups.push(() => surf.dispose());
         return surf;
+      },
+      loadSplat: async (opts: SplatLoadOptions): Promise<SplatModelHandle> => {
+        let aborted = false;
+        record.cleanups.push(() => {
+          aborted = true;
+        });
+        const handle = await this.internalSplats.load(opts);
+        if (aborted || !this.modules.has(id)) {
+          handle.dispose();
+          return handle;
+        }
+        record.cleanups.push(() => handle.dispose());
+        return handle;
+      },
+      createProceduralSplats: async (
+        arrays: ProceduralSplatArrays,
+        opts?: ProceduralSplatOptions
+      ): Promise<SplatModelHandle> => {
+        let aborted = false;
+        record.cleanups.push(() => {
+          aborted = true;
+        });
+        const handle = await this.internalSplats.createProcedural(arrays, opts);
+        if (aborted || !this.modules.has(id)) {
+          handle.dispose();
+          return handle;
+        }
+        record.cleanups.push(() => handle.dispose());
+        return handle;
+      },
+      streamSplats: async (opts: SplatStreamOptions): Promise<SplatStreamHandle> => {
+        let aborted = false;
+        record.cleanups.push(() => {
+          aborted = true;
+        });
+        const handle = await this.internalSplats.stream(opts);
+        if (aborted || !this.modules.has(id)) {
+          handle.dispose();
+          return handle;
+        }
+        record.cleanups.push(() => handle.dispose());
+        return handle;
       },
     };
 
@@ -2154,6 +2226,7 @@ export class TornusCore implements TornusRuntime {
       // so toggling Real-Time <-> Reference compares the exact same frozen frame!
       if (!inReference) {
         this.advanceSimulationTick(dt);
+        this.internalSplats.tick(this.activeCamera);
         this.graphics.adaptToFps(this.fps, this.guardrailsMode === "auto");
       } else {
         this.updatePlayer(dt);
@@ -2174,6 +2247,7 @@ export class TornusCore implements TornusRuntime {
     }
     this.touchOverlay?.dispose();
     this.stateRegistry.clearAll();
+    void this.internalSplats.dispose();
     this.graphics.dispose();
     this.sdf.dispose();
     this.renderer.dispose();

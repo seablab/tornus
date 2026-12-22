@@ -68,6 +68,22 @@ export function computeVisibleSolidBounds(root: THREE.Object3D, outBox = new THR
 
   const visit = (node: THREE.Object3D): void => {
     if (!node.visible || node.userData?.ignoreSpatialBounds === true) return;
+    const maybeSplat = node as THREE.Object3D & {
+      isInitialized?: boolean;
+      getBoundingBox?: (centersOnly?: boolean) => THREE.Box3;
+    };
+    if (
+      node.userData?.isSplatMesh === true &&
+      maybeSplat.isInitialized === true &&
+      typeof maybeSplat.getBoundingBox === "function"
+    ) {
+      const splatBox = maybeSplat.getBoundingBox(false);
+      if (splatBox && !splatBox.isEmpty()) {
+        scratch.copy(splatBox).applyMatrix4(node.matrixWorld);
+        outBox.union(scratch);
+      }
+      return;
+    }
     const mesh = node as THREE.Mesh & {
       isInstancedMesh?: boolean;
       boundingBox?: THREE.Box3 | null;

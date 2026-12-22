@@ -26,6 +26,7 @@ export interface ExportStandaloneHtmlResult {
   embeddedAssets: string[];
   skippedAssets: string[];
   defaultScenario: "courtyard" | "dam";
+  includesGaussianSplatsRuntime?: boolean;
 }
 
 interface AssetRefCandidate {
@@ -87,6 +88,11 @@ const MIME_BY_EXT: Record<string, string> = {
   ".gltf": "model/gltf+json",
   ".glb": "model/gltf-binary",
   ".bin": "application/octet-stream",
+  ".spz": "application/octet-stream",
+  ".ply": "application/octet-stream",
+  ".sog": "application/octet-stream",
+  ".rad": "application/octet-stream",
+  ".lcc2": "application/octet-stream",
   ".json": "application/json",
 };
 
@@ -342,21 +348,54 @@ function prepareBundle(
   };
 }
 
+function detectGaussianSplatUsage(source: string): boolean {
+  // Strip single-line and block comments so commented-out hints don't trigger bundling
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  return /\b(?:splats\.(?:load|createProcedural|stream|ensureRenderer|captureEnvMap|addSceneSdfEdit|addSceneBlindEdit)|scope\.(?:loadSplat|createProceduralSplats|streamSplats)|from\s+["']gaussian-splat-lite["']|import\s*\(\s*["']gaussian-splat-lite["']\s*\))/.test(
+    stripped
+  );
+}
+
+function extractDatasetUrlsFromSource(source: string): string[] {
+  const out: string[] = [];
+  const re = /["'`](\/api\/tornus\/datasets\/[^"'`\s]+)["'`]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(source)) !== null) {
+    const u = m[1]?.trim();
+    if (u && !out.includes(u)) out.push(u);
+  }
+  return out;
+}
+
 function serializeAssetArchive(
   selected: PreparedCandidateBundle[],
-  gzipLevel = 6
+  gzipLevel = 6,
+  datasetFiles: Array<{ url: string; file: PackedBinaryFile }> = []
 ): {
   rawBuffer: Buffer;
   gzipBuffer: Buffer;
 } {
-  if (selected.length === 0) {
+  if (selected.length === 0 && datasetFiles.length === 0) {
     return { rawBuffer: Buffer.alloc(0), gzipBuffer: Buffer.alloc(0) };
   }
 
   const fileOffsets = new Map<string, { mime: string; offset: number; length: number }>();
   const gltfDescriptors: PackedGltfDescriptor[] = [];
+  const datasetMap: Record<string, string> = {};
   const chunks: Buffer[] = [];
   let cursor = 0;
+
+  for (const ds of datasetFiles) {
+    datasetMap[ds.url] = ds.file.key;
+    if (fileOffsets.has(ds.file.key)) continue;
+    fileOffsets.set(ds.file.key, {
+      mime: ds.file.mime,
+      offset: cursor,
+      length: ds.file.data.length,
+    });
+    chunks.push(ds.file.data);
+    cursor += ds.file.data.length;
+  }
 
   for (const item of selected) {
     for (const bf of item.binaryFiles) {
@@ -380,6 +419,7 @@ function serializeAssetArchive(
   const headerObj = {
     version: 1,
     bundles: selected.map((s) => s.entry),
+    datasets: datasetMap,
     files: Array.from(fileOffsets.entries()).map(([key, meta]) => ({
       key,
       mime: meta.mime,
@@ -454,6 +494,7 @@ async function unpackEmbeddedAssets(): Promise<void> {
   const b64 = packEl?.textContent?.trim() ?? "";
   if (!b64) {
     __w.__TORNUS_STANDALONE_RESOLVE__ = () => null;
+    __w.__TORNUS_STANDALONE_DATASET_URL__ = () => null;
     return;
   }
 
@@ -496,6 +537,7 @@ async function unpackEmbeddedAssets(): Promise<void> {
     }>;
     files: Array<{ key: string; mime: string; offset: number; length: number }>;
     gltfs: Array<{ gltfKey: string; offset: number; length: number; uriMap: Record<string, string> }>;
+    datasets?: Record<string, string>;
   };
 
   const blobUrls: Record<string, string> = Object.create(null);
@@ -569,6 +611,11 @@ async function unpackEmbeddedAssets(): Promise<void> {
     }
     return null;
   };
+  const dsMap = manifest.datasets ?? {};
+  __w.__TORNUS_STANDALONE_DATASET_URL__ = (url: string) => {
+    const fileKey = dsMap[url];
+    return fileKey && blobUrls[fileKey] ? blobUrls[fileKey] : null;
+  };
 }
 
 void (async () => {
@@ -606,6 +653,25 @@ export async function exportStandaloneWorldHtml(
         .sort()
     : [];
 
+  // Scan live modules & scenario source before bundling so zero-splat exports omit the 2.0 MB gaussian-splat-lite runtime!
+  const moduleSources: Array<{ file: string; src: string }> = moduleFiles.map((mf) => ({
+    file: mf,
+    src: fs.readFileSync(path.join(modulesDir, mf), "utf-8"),
+  }));
+  const damScenarioPath = path.join(worldSrcDir, "runtime/scenarios/goldeneyeDam.ts");
+  const damSrc = fs.existsSync(damScenarioPath) ? fs.readFileSync(damScenarioPath, "utf-8") : "";
+
+  const usesGaussianSplats =
+    moduleSources.some((m) => detectGaussianSplatUsage(m.src)) ||
+    (defaultScenario === "dam" && detectGaussianSplatUsage(damSrc));
+
+  const referencedDatasetUrls: string[] = [];
+  for (const m of moduleSources) {
+    for (const u of extractDatasetUrlsFromSource(m.src)) {
+      if (!referencedDatasetUrls.includes(u)) referencedDatasetUrls.push(u);
+    }
+  }
+
   const entrySource = buildStandaloneEntrySource(moduleFiles, defaultScenario);
 
   const threeWebgpuPath = path.join(repoRoot, "node_modules/three/build/three.webgpu.js");
@@ -637,6 +703,16 @@ export async function exportStandaloneWorldHtml(
         name: "tornus-exact-three-webgpu",
         setup(build) {
           build.onResolve({ filter: /^three$/ }, () => ({ path: threeWebgpuPath }));
+          if (!usesGaussianSplats) {
+            build.onResolve({ filter: /^gaussian-splat-lite$/ }, () => ({
+              path: "gaussian-splat-lite-omitted",
+              namespace: "tornus-virtual",
+            }));
+            build.onLoad({ filter: /^gaussian-splat-lite-omitted$/, namespace: "tornus-virtual" }, () => ({
+              contents: "export const __omitted = true;",
+              loader: "js",
+            }));
+          }
         },
       },
     ],
@@ -648,13 +724,10 @@ export async function exportStandaloneWorldHtml(
 
   // 2. Discover referenced assets across modules and built-in scenarios
   const candidateRefs: AssetRefCandidate[] = [];
-  for (const mf of moduleFiles) {
-    const src = fs.readFileSync(path.join(modulesDir, mf), "utf-8");
-    candidateRefs.push(...extractAssetRefsFromSource(src, defaultScenario === "courtyard"));
+  for (const m of moduleSources) {
+    candidateRefs.push(...extractAssetRefsFromSource(m.src, defaultScenario === "courtyard"));
   }
-  const damScenarioPath = path.join(worldSrcDir, "runtime/scenarios/goldeneyeDam.ts");
-  if (fs.existsSync(damScenarioPath)) {
-    const damSrc = fs.readFileSync(damScenarioPath, "utf-8");
+  if (damSrc) {
     candidateRefs.push(...extractAssetRefsFromSource(damSrc, defaultScenario === "dam"));
   }
 
@@ -802,9 +875,39 @@ ${safeJs}
   const maxGzipBytes = Math.max(0, Math.floor((availAssetBase64Bytes * 3) / 4) - 4096);
 
   const selected: PreparedCandidateBundle[] = [];
+  const selectedDatasets: Array<{ url: string; file: PackedBinaryFile }> = [];
   const embeddedAssets: string[] = [];
   const skippedAssets: string[] = [...unresolvedRefs];
   let runningGzipEst = 1024; // Reserve 1 KB for JSON header
+
+  // Embed referenced /api/tornus/datasets/<bankId>/<...file> assets (such as .spz/.ply/.geojson) before optional PBR textures
+  const datasetsRoot = path.resolve(repoRoot, ".tornus-datasets");
+  for (const dsUrl of referencedDatasetUrls) {
+    const prefix = "/api/tornus/datasets/";
+    if (!dsUrl.startsWith(prefix)) continue;
+    const relParts = dsUrl
+      .slice(prefix.length)
+      .split("/")
+      .filter(Boolean)
+      .map((s) => decodeURIComponent(s));
+    if (relParts.length < 2) continue;
+    const absPath = path.resolve(datasetsRoot, ...relParts);
+    if (!absPath.startsWith(datasetsRoot + path.sep) || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+      skippedAssets.push(dsUrl);
+      continue;
+    }
+    const buf = fs.readFileSync(absPath);
+    const key = `__dataset__/${relParts.join("/")}`;
+    const packedFile: PackedBinaryFile = { key, mime: mimeForPath(absPath), data: buf };
+    const dsEst = estimateSingleBundleGzipBytes([packedFile], []);
+    if (runningGzipEst + dsEst <= maxGzipBytes) {
+      selectedDatasets.push({ url: dsUrl, file: packedFile });
+      embeddedAssets.push(dsUrl);
+      runningGzipEst += dsEst;
+    } else {
+      skippedAssets.push(dsUrl);
+    }
+  }
 
   for (const cand of preparedCandidates) {
     const fullEst = estimateSingleBundleGzipBytes(cand.binaryFiles, cand.gltfFiles);
@@ -842,17 +945,24 @@ ${safeJs}
 
   let finalRawBytes = 0;
   let finalGzipBuf: Buffer = Buffer.alloc(0);
-  while (selected.length > 0) {
-    const packed = serializeAssetArchive(selected, 6);
+  while (selected.length > 0 || selectedDatasets.length > 0) {
+    const packed = serializeAssetArchive(selected, 6, selectedDatasets);
     if (packed.gzipBuffer.length <= maxGzipBytes) {
       finalRawBytes = packed.rawBuffer.length;
       finalGzipBuf = packed.gzipBuffer;
       break;
     }
-    const popped = selected.pop()!;
-    const idx = embeddedAssets.lastIndexOf(popped.entry.id);
-    if (idx >= 0) embeddedAssets.splice(idx, 1);
-    skippedAssets.push(popped.entry.id);
+    if (selected.length > 0) {
+      const popped = selected.pop()!;
+      const idx = embeddedAssets.lastIndexOf(popped.entry.id);
+      if (idx >= 0) embeddedAssets.splice(idx, 1);
+      skippedAssets.push(popped.entry.id);
+    } else {
+      const poppedDs = selectedDatasets.pop()!;
+      const idx = embeddedAssets.lastIndexOf(poppedDs.url);
+      if (idx >= 0) embeddedAssets.splice(idx, 1);
+      skippedAssets.push(poppedDs.url);
+    }
   }
 
   const assetBase64 = finalGzipBuf.length > 0 ? finalGzipBuf.toString("base64") : "";
@@ -874,5 +984,6 @@ ${safeJs}
     embeddedAssets,
     skippedAssets,
     defaultScenario,
+    includesGaussianSplatsRuntime: usesGaussianSplats,
   };
 }

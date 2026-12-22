@@ -493,6 +493,7 @@ export class TornusReferenceRenderer {
         !(obj as THREE.Light).color;
       if (
         isCsmShadowStub ||
+        obj.userData?.__tornusIgnoreReference === true ||
         obj.name === "starter_sky_dome" ||
         obj.name === "tornus_cumulus_layer" ||
         (obj as THREE.Points).isPoints ||

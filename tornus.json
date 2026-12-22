@@ -7,6 +7,7 @@
     "layer0_exclude": [
       "node_modules/three/build/**",
       "node_modules/three/examples/jsm/libs/**",
+      "node_modules/gaussian-splat-lite/dist/**",
       "dist/**",
       "docs/**",
       ".github/**",
@@ -17,6 +18,7 @@
     "layer1_frozen": [
       "world/src/runtime/**",
       "node_modules/three/**",
+      "node_modules/gaussian-splat-lite/**",
       "node_modules/cannon-es/**",
       "node_modules/tone/**",
       "tornus.json",
@@ -61,17 +63,18 @@
       },
       {
         "id": "tornus_3d_playbooks",
-        "label": "WebGPU SDF, Raw-WGSL Compute Bridge, GIS, Foliage, Live Systems, Procedural Animation & Interactive Foley Playbooks",
+        "label": "WebGPU SDF, 3D Gaussian Splatting, Raw-WGSL Compute Bridge, GIS, Foliage, Live Systems, Procedural Animation & Foley Playbooks",
         "paths": [
           "tornus://playbooks/interactive-spaces-and-foley",
           "tornus://playbooks/procedural-animation-and-staging",
           "tornus://playbooks/procedural-foliage-and-live-systems",
+          "tornus://playbooks/webgpu-gaussian-splatting",
           "tornus://playbooks/webgpu-wgsl-compute-bridge",
           "tornus://playbooks/webgpu-sdf-archviz",
           "tornus://playbooks/real-world-gis-terrain",
           "tornus://playbooks/webgpu-aaa-pbr-gltf"
         ],
-        "maxTokens": 150000
+        "maxTokens": 165000
       }
     ]
   },

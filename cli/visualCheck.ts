@@ -92,6 +92,54 @@ export function evaluateUnderwaterShift(
   return { ok: reasons.length === 0, reasons };
 }
 
+export interface GaussianSplatProbeReport {
+  mode: "vite-webgpu" | "standalone-omitted";
+  activeSplats?: number;
+  synchronousSort?: boolean;
+  wallPickHit?: boolean;
+  apertureCarvedClear?: boolean;
+  envMapCaptured?: boolean;
+  splatSpatialBoundsValid?: boolean;
+  unmountedModelCount?: number;
+  omittedGuardVerified?: boolean;
+  error?: string;
+}
+
+export function evaluateGaussianSplatProbe(report: GaussianSplatProbeReport): VisualAssertionResult {
+  const reasons: string[] = [];
+  if (report.error) {
+    reasons.push(`splat probe error: ${report.error}`);
+  }
+  if (report.mode === "standalone-omitted") {
+    if (!report.omittedGuardVerified) {
+      reasons.push("zero-splat standalone export did not enforce gaussian-splat-lite omission guard");
+    }
+    return { ok: reasons.length === 0, reasons };
+  }
+  if ((report.activeSplats ?? 0) < 1000) {
+    reasons.push(`expected >= 1000 active GPU splats, got ${report.activeSplats ?? 0}`);
+  }
+  if (!report.synchronousSort) {
+    reasons.push("expected native WebGPU synchronous GPU radix sort (synchronousSort === true)");
+  }
+  if (!report.wallPickHit) {
+    reasons.push("GPU opacity pick missed solid uncarved 3DGS wall");
+  }
+  if (!report.apertureCarvedClear) {
+    reasons.push("GPU opacity pick struck splats inside carved SplatEditSdf box aperture (SDF cutout failed)");
+  }
+  if (!report.envMapCaptured) {
+    reasons.push("SplatCapture.renderEnvMap failed to produce a WebGPU PMREM reflection texture");
+  }
+  if (!report.splatSpatialBoundsValid) {
+    reasons.push("spatialDiagnostics failed to report valid 3D world bounds for initialized SplatMesh");
+  }
+  if (report.unmountedModelCount !== 0) {
+    reasons.push(`expected 0 remaining splat models after unmount, got ${report.unmountedModelCount}`);
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
 function verifyFailingControls(): void {
   const blackFrame: FramePixelStats = {
     width: 64,
@@ -175,6 +223,20 @@ function verifyFailingControls(): void {
   };
   if (evaluateGpuLoadHealth(tdrRiskReport).ok) {
     throw new Error("FAILING CONTROL VIOLATION: 2.35s TDR-stall GPU submit passed evaluateGpuLoadHealth()");
+  }
+
+  const brokenSdfSplatProbe: GaussianSplatProbeReport = {
+    mode: "vite-webgpu",
+    activeSplats: 1850,
+    synchronousSort: true,
+    wallPickHit: true,
+    apertureCarvedClear: false, // Failing control: ray through carved SDF cutout still hit splats!
+    envMapCaptured: true,
+    splatSpatialBoundsValid: true,
+    unmountedModelCount: 0,
+  };
+  if (evaluateGaussianSplatProbe(brokenSdfSplatProbe).ok) {
+    throw new Error("FAILING CONTROL VIOLATION: uncarved SplatEditSdf aperture passed evaluateGaussianSplatProbe()");
   }
 }
 
@@ -1234,6 +1296,280 @@ async function main(): Promise<void> {
       );
     }
 
+    // Real-GPU 3D Gaussian Splatting (Gaussian-Splat-Lite v2.0 on Three.js r188 WebGPU):
+    // ProceduralSplats + Binary PLY WASM decode + TSL SplatModifier + SplatEditSdf carving + GPU ray picking + SplatCapture PMREM
+    let gaussianSplatsProbe: GaussianSplatProbeReport & { screenshot?: string };
+    if (standaloneMode) {
+      gaussianSplatsProbe = await evaluate<GaussianSplatProbeReport>(`(async () => {
+        const core = window.__TORNUS_CORE__;
+        if (!core) return { mode: "standalone-omitted", error: "missing __TORNUS_CORE__" };
+        const preLoaded = core.splats.isLoaded();
+        let omittedGuardVerified = false;
+        try {
+          await core.splats.ensureRenderer();
+        } catch (err) {
+          const msg = String(err && err.message ? err.message : err);
+          omittedGuardVerified = !preLoaded && msg.includes("omitted from this zero-splat standalone export");
+        }
+        return { mode: "standalone-omitted", omittedGuardVerified };
+      })()`);
+    } else {
+      const splatSetup = await evaluate<GaussianSplatProbeReport>(`(async () => {
+        const core = window.__TORNUS_CORE__;
+        const THREE = window.__TORNUS_THREE__;
+        if (!core || !THREE) return { mode: "vite-webgpu", error: "missing __TORNUS_CORE__ or __TORNUS_THREE__" };
+        try {
+          let activeSplats = 0;
+          let synchronousSort = false;
+          let wallPickHit = false;
+          let apertureCarvedClear = false;
+          let envMapCaptured = false;
+          let splatSpatialBoundsValid = false;
+
+          await core.mountOrSwap("__gaussian_splats_probe__", {
+            name: "__gaussian_splats_probe__",
+            async mount(rt, scope) {
+              // 1. Dense 1,600-splat procedural masonry/crystal portal wall at z = 3.6
+              const cols = 40;
+              const rows = 40;
+              const N = cols * rows;
+              const centers = new Float32Array(N * 3);
+              const scales = new Float32Array(N * 3);
+              const colors = new Float32Array(N * 3);
+              const opacities = new Float32Array(N);
+              let idx = 0;
+              for (let r = 0; r < rows; r++) {
+                const v = r / (rows - 1);
+                const y = (v - 0.5) * 2.2;
+                for (let c = 0; c < cols; c++) {
+                  const u = c / (cols - 1);
+                  const x = (u - 0.5) * 2.4;
+                  centers[idx * 3] = x;
+                  centers[idx * 3 + 1] = y;
+                  centers[idx * 3 + 2] = Math.sin(u * Math.PI * 2.0) * 0.08;
+                  scales[idx * 3] = 0.055;
+                  scales[idx * 3 + 1] = 0.055;
+                  scales[idx * 3 + 2] = 0.045;
+                  colors[idx * 3] = 0.16 + 0.72 * u;
+                  colors[idx * 3 + 1] = 0.45 + 0.40 * (1.0 - v);
+                  colors[idx * 3 + 2] = 0.88 - 0.45 * u;
+                  opacities[idx] = 0.94;
+                  idx++;
+                }
+              }
+
+              const wall = await scope.createProceduralSplats(
+                { centers, scales, colors, opacities },
+                { name: "probe_splat_wall", position: [0, 1.75, 3.6] }
+              );
+
+              // 2. Real Rust/WASM binary .ply decode (256-splat golden core hovering above the portal)
+              const M = 256;
+              const orbCenters = new Float32Array(M * 3);
+              const orbScales = new Float32Array(M * 3);
+              const orbColors = new Float32Array(M * 3);
+              const orbOpacities = new Float32Array(M);
+              for (let i = 0; i < M; i++) {
+                const phi = Math.acos(1 - (2 * (i + 0.5)) / M);
+                const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+                const rad = 0.34;
+                orbCenters[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
+                orbCenters[i * 3 + 1] = rad * Math.cos(phi);
+                orbCenters[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
+                orbScales[i * 3] = 0.042;
+                orbScales[i * 3 + 1] = 0.042;
+                orbScales[i * 3 + 2] = 0.042;
+                orbColors[i * 3] = 0.98;
+                orbColors[i * 3 + 1] = 0.74;
+                orbColors[i * 3 + 2] = 0.22;
+                orbOpacities[i] = 0.92;
+              }
+              const plyBytes = rt.splats.buildBinaryPly({
+                centers: orbCenters,
+                scales: orbScales,
+                colors: orbColors,
+                opacities: orbOpacities,
+              });
+              await scope.loadSplat({
+                fileBytes: plyBytes,
+                fileName: "probe_golden_orb.ply",
+                name: "probe_ply_orb",
+                position: [0, 3.25, 3.6],
+              });
+
+              // 3. Live TSL SplatModifier (GPU projection-time vertical offset & tint boost)
+              await wall.setModifiers([
+                {
+                  uniforms: {
+                    uLift: { type: "float", value: 0.0 },
+                    uTint: { type: "float", value: 1.08 },
+                  },
+                  tsl: ({ center, color }, { uLift, uTint }) => {
+                    center.y.addAssign(uLift);
+                    color.rgb.mulAssign(uTint);
+                  },
+                },
+              ]);
+              wall.setParameter("uLift", 0.04);
+
+              // 4. Non-destructive SplatEditSdf box cutout carving a clean 0.84 x 0.84 m window at wall local (0, 0, 0)
+              wall.addSdfEdit({
+                rgbaBlendMode: "multiply_rgba",
+                softEdge: 0.02,
+                shapes: [
+                  {
+                    type: "box",
+                    position: [0, 0, 0],
+                    scale: [0.42, 0.42, 0.8],
+                    opacity: 0,
+                  },
+                ],
+              });
+
+              // 5. Chrome PBR reflection orb receiving a live 6-face WebGPU PMREM capture of the splats + courtyard
+              const chromeMat = new THREE.MeshStandardMaterial({
+                color: "#f8fafc",
+                metalness: 1.0,
+                roughness: 0.06,
+              });
+              const chromeSphere = new THREE.Mesh(new THREE.SphereGeometry(0.32, 32, 24), chromeMat);
+              chromeSphere.name = "splat_env_chrome_orb";
+              chromeSphere.position.set(-1.55, 1.45, 4.35);
+              scope.addObject(chromeSphere);
+              scope.onCleanup(() => {
+                chromeSphere.geometry.dispose();
+                chromeMat.dispose();
+              });
+
+              await rt.splats.flush();
+              const envTex = await rt.splats.captureEnvMap({
+                worldCenter: [-1.55, 1.45, 4.35],
+                size: 128,
+                hideObjects: [chromeSphere],
+                applyTo: chromeSphere,
+              });
+              envMapCaptured = Boolean(envTex && chromeMat.envMap === envTex);
+
+              // 6. Post-modifier, post-SDF GPU opacity picking:
+              // - Center ray through carved box window (x=0, y=1.79) MUST pass cleanly through (null)
+              // - Side ray through uncarved splat wall (x=0.85, y=1.79) MUST hit wall.mesh
+              const centerRay = new THREE.Ray(
+                new THREE.Vector3(0, 1.79, 7.5),
+                new THREE.Vector3(0, 0, -1)
+              );
+              const wallRay = new THREE.Ray(
+                new THREE.Vector3(0.85, 1.79, 7.5),
+                new THREE.Vector3(0, 0, -1)
+              );
+              const centerHit = await rt.splats.pick({
+                ray: centerRay,
+                pickOpacity: 0.3,
+                filter: (m) => m === wall.mesh,
+              });
+              const sideHit = await rt.splats.pick({
+                ray: wallRay,
+                pickOpacity: 0.3,
+                includeSplat: true,
+                filter: (m) => m === wall.mesh,
+              });
+              apertureCarvedClear = centerHit === null;
+              wallPickHit = Boolean(sideHit && sideHit.object === wall.mesh && sideHit.distance > 2.5 && sideHit.distance < 5.0);
+
+              const wb = rt.getEntityBounds(wall.mesh);
+              splatSpatialBoundsValid = wb.size.x > 2.0 && wb.size.y > 1.8;
+
+              const diag = rt.splats.getDiagnostics();
+              activeSplats = diag.activeSplats;
+              synchronousSort = diag.synchronousSort;
+            },
+          });
+
+          core.setInspectionCameraPose({ position: [0.0, 1.88, 7.65], lookAt: [0.0, 1.95, 3.6], fov: 56 });
+          await new Promise((r) => setTimeout(r, 420));
+
+          return {
+            mode: "vite-webgpu",
+            activeSplats,
+            synchronousSort,
+            wallPickHit,
+            apertureCarvedClear,
+            envMapCaptured,
+            splatSpatialBoundsValid,
+            unmountedModelCount: -1,
+          };
+        } catch (err) {
+          return { mode: "vite-webgpu", error: String(err && err.stack ? err.stack : err) };
+        }
+      })()`);
+
+      const splatPng = (await cdp.send("Page.captureScreenshot", { format: "png" })) as { data: string };
+      const splatShotPath = path.join(outDir, "08-courtyard-gaussian-splats-tsl-sdf.png");
+      fs.writeFileSync(splatShotPath, Buffer.from(splatPng.data, "base64"));
+
+      const splatCleanup = await evaluate<{ stats: FramePixelStats; remainingModels: number }>(`(async () => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + ${JSON.stringify(splatPng.data)};
+        await img.decode();
+        const sw = 360;
+        const sh = Math.max(1, Math.round((img.height / img.width) * sw));
+        const c = document.createElement('canvas');
+        c.width = sw;
+        c.height = sh;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, sw, sh);
+        const { data } = ctx.getImageData(0, 0, sw, sh);
+        const n = sw * sh;
+        let sumR = 0, sumG = 0, sumB = 0, sumL = 0, sumL2 = 0, nonBlack = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          sumR += r; sumG += g; sumB += b; sumL += l; sumL2 += l * l;
+          if (l > 3.0) nonBlack++;
+        }
+        const meanLuminance = sumL / n;
+        const variance = Math.max(0, sumL2 / n - meanLuminance * meanLuminance);
+        const core = window.__TORNUS_CORE__;
+        if (core) {
+          core.unmount("__gaussian_splats_probe__");
+        }
+        const remainingModels = core ? core.splats.getDiagnostics().modelCount : -1;
+        return {
+          stats: {
+            width: img.width,
+            height: img.height,
+            meanR: sumR / n,
+            meanG: sumG / n,
+            meanB: sumB / n,
+            meanLuminance,
+            luminanceStdDev: Math.sqrt(variance),
+            blueToRedRatio: (sumB / n) / Math.max(sumR / n, 1.0),
+            nonBlackPct: (nonBlack / n) * 100,
+          },
+          remainingModels,
+        };
+      })()`);
+
+      const splatFrameSanity = evaluateFrameSanity(splatCleanup.stats);
+      gaussianSplatsProbe = {
+        ...splatSetup,
+        unmountedModelCount: splatCleanup.remainingModels,
+        screenshot: splatShotPath,
+        ...(splatFrameSanity.ok ? {} : { error: splatFrameSanity.reasons.join("; ") }),
+      };
+    }
+
+    const splatEval = evaluateGaussianSplatProbe(gaussianSplatsProbe);
+    if (!splatEval.ok) {
+      probeOk = false;
+      console.error(`✖ 3D Gaussian Splatting WebGPU probe failed: ${splatEval.reasons.join("; ")}`);
+    } else if (gaussianSplatsProbe.mode === "standalone-omitted") {
+      console.log("✔ Zero-splat standalone HTML omission guard verified (0 KB gaussian-splat-lite overhead)");
+    } else {
+      console.log(
+        `✔ Real-GPU 3D Gaussian Splatting (Procedural + Binary PLY + TSL Modifier + SplatEditSdf cutout + GPU pick + PMREM envMap) passed (activeSplats=${gaussianSplatsProbe.activeSplats}) -> ${gaussianSplatsProbe.screenshot}`
+      );
+    }
+
     const gpuLoadReport = await evaluate<GpuLoadTelemetryReport>(
       `window.__TORNUS_GPU_LOAD__ ? window.__TORNUS_GPU_LOAD__.report() : null`
     );
@@ -1270,6 +1606,7 @@ async function main(): Promise<void> {
         groveScreenshot: groveShotPath,
         consoleScreenshot: consoleShotPath,
       },
+      gaussianSplatsProbe,
       shots: shotResults,
       allPassed:
         probeOk &&

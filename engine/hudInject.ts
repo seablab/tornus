@@ -1080,13 +1080,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         </div>
       </div>
       <div id="spxf-donuts" class="spxf-donuts"></div>
-      <div id="spxf-dropzone" class="spxf-dropzone" title="Drop GeoJSON, GPX, KML, CSV, JSON or Markdown files to mount a live frozen SPxF bank + /api/tornus/datasets/ stream">
+      <div id="spxf-dropzone" class="spxf-dropzone" title="Drop 3DGS (.spz, .ply, .sog, .rad, .lcc2), GeoJSON, GPX, KML, CSV, JSON or Markdown files to mount a live frozen SPxF bank + /api/tornus/datasets/ stream">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong style="color:#7dd3fc;">+ Drop GIS / Historical Dataset</strong>
-          <span id="spxf-drop-status" style="color:rgba(203,213,225,0.78);">.geojson · .gpx · .kml · .csv · .md</span>
+          <strong style="color:#7dd3fc;">+ Drop 3DGS / GIS / Historical Dataset</strong>
+          <span id="spxf-drop-status" style="color:rgba(203,213,225,0.78);">.spz · .ply · .sog · .rad · .geojson · .csv · .md</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <input id="spxf-file-input" type="file" multiple accept=".geojson,.json,.gpx,.kml,.csv,.md,.txt,.wkt,.prj,.xml" style="display:none;" />
+          <input id="spxf-file-input" type="file" multiple accept=".spz,.ply,.sog,.rad,.lcc2,.webp,.geojson,.json,.gpx,.kml,.csv,.md,.txt,.wkt,.prj,.xml" style="display:none;" />
           <button id="spxf-browse-btn" class="btn-sm" type="button">Attach Files</button>
         </div>
         <div id="spxf-dataset-links" class="spxf-dataset-links" style="display:none;"></div>
@@ -3791,6 +3791,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     } catch {}
   }
 
+  function arrayBufferToBase64(ab) {
+    const bytes = new Uint8Array(ab);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function isBinaryDatasetFilename(name) {
+    return /\.(spz|ply|sog|rad|radc|lcc2|webp|glb|bin|zip)$/i.test(String(name || ""));
+  }
+
   async function uploadDroppedDatasetFiles(fileList) {
     const arr = Array.from(fileList || []);
     if (!arr.length) return;
@@ -3799,8 +3813,14 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     try {
       const files = [];
       for (const f of arr) {
-        const content = await f.text();
-        files.push({ name: f.name, content });
+        const relName = (f.webkitRelativePath && f.webkitRelativePath.trim()) || f.name;
+        if (isBinaryDatasetFilename(relName)) {
+          const ab = await f.arrayBuffer();
+          files.push({ name: f.name, relativePath: relName, content: arrayBufferToBase64(ab), encoding: "base64" });
+        } else {
+          const content = await f.text();
+          files.push({ name: f.name, relativePath: relName, content, encoding: "utf8" });
+        }
       }
       const firstStem = (arr[0].name || "dataset").replace(/\\.[^.]+$/, "").replace(/[_-]+/g, " ");
       const label = arr.length === 1 ? firstStem : firstStem + " (+" + (arr.length - 1) + ")";

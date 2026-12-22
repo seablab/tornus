@@ -146,7 +146,43 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
     if (lower.endsWith(".xml")) return "application/xml; charset=utf-8";
     if (lower.endsWith(".csv")) return "text/csv; charset=utf-8";
     if (lower.endsWith(".md")) return "text/markdown; charset=utf-8";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (
+      lower.endsWith(".spz") ||
+      lower.endsWith(".ply") ||
+      lower.endsWith(".sog") ||
+      lower.endsWith(".rad") ||
+      lower.endsWith(".radc") ||
+      lower.endsWith(".lcc2") ||
+      lower.endsWith(".glb") ||
+      lower.endsWith(".bin")
+    ) {
+      return "application/octet-stream";
+    }
     return "text/plain; charset=utf-8";
+  };
+  const is3dgsSplatFilename = (fileName: string): boolean => {
+    const lower = fileName.toLowerCase();
+    return (
+      lower.endsWith(".spz") ||
+      lower.endsWith(".ply") ||
+      lower.endsWith(".sog") ||
+      lower.endsWith(".rad") ||
+      lower.endsWith(".lcc2")
+    );
+  };
+  const sanitizeRelativeDatasetPath = (raw: string): string | null => {
+    const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+    if (!cleaned) return null;
+    const parts = cleaned.split("/").filter(Boolean);
+    if (parts.length === 0 || parts.length > 6) return null;
+    const safeParts: string[] = [];
+    for (const part of parts) {
+      const seg = safeSegment(part);
+      if (!seg) return null;
+      safeParts.push(seg);
+    }
+    return safeParts.join("/");
   };
   const safeSegment = (raw: string): string | null => {
     const trimmed = raw.trim();
@@ -503,23 +539,104 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             fs.mkdirSync(bankDir, { recursive: true });
             const datasetUrls: string[] = [];
             const writtenFiles: Array<{ name: string; bytes: number; url: string }> = [];
+            const splatManifestEntries: Array<{ name: string; ext: string; bytes: number; url: string }> = [];
 
             for (const item of rawFiles) {
-              const safeName = safeSegment(path.basename(String(item?.name ?? "")));
-              if (!safeName) {
+              const relPath = sanitizeRelativeDatasetPath(
+                String(item?.relativePath ?? item?.name ?? "")
+              );
+              if (!relPath) {
                 sendJson(res, 400, { error: `Invalid dataset filename: ${String(item?.name ?? "")}` });
                 return;
               }
-              const content = typeof item?.content === "string" ? item.content : JSON.stringify(item?.content ?? "");
-              const bytes = Buffer.byteLength(content, "utf-8");
-              if (bytes > 8_000_000) {
-                sendJson(res, 400, { error: `Dataset file "${safeName}" exceeds 8 MB limit (${bytes} bytes).` });
+              const isBase64 = item?.encoding === "base64";
+              let fileBuf: Buffer;
+              if (isBase64) {
+                if (typeof item?.content !== "string") {
+                  sendJson(res, 400, { error: `Dataset file "${relPath}" marked base64 requires string content.` });
+                  return;
+                }
+                fileBuf = Buffer.from(item.content, "base64");
+                if (fileBuf.length > 64_000_000) {
+                  sendJson(res, 400, {
+                    error: `Binary dataset file "${relPath}" exceeds 64 MB limit (${fileBuf.length} bytes).`,
+                  });
+                  return;
+                }
+              } else {
+                const content =
+                  typeof item?.content === "string" ? item.content : JSON.stringify(item?.content ?? "");
+                fileBuf = Buffer.from(content, "utf-8");
+                if (fileBuf.length > 8_000_000) {
+                  sendJson(res, 400, {
+                    error: `Dataset file "${relPath}" exceeds 8 MB text limit (${fileBuf.length} bytes).`,
+                  });
+                  return;
+                }
+              }
+
+              const destPath = path.resolve(bankDir, ...relPath.split("/"));
+              const resolvedBankRoot = path.resolve(bankDir);
+              if (!destPath.startsWith(resolvedBankRoot + path.sep)) {
+                sendJson(res, 400, { error: `Invalid dataset destination path: ${relPath}` });
                 return;
               }
-              fs.writeFileSync(path.join(bankDir, safeName), content, "utf-8");
-              const url = `/api/tornus/datasets/${encodeURIComponent(bankId)}/${encodeURIComponent(safeName)}`;
+              fs.mkdirSync(path.dirname(destPath), { recursive: true });
+              fs.writeFileSync(destPath, fileBuf);
+
+              const encodedSubpath = relPath
+                .split("/")
+                .map((seg) => encodeURIComponent(seg))
+                .join("/");
+              const url = `/api/tornus/datasets/${encodeURIComponent(bankId)}/${encodedSubpath}`;
               datasetUrls.push(url);
-              writtenFiles.push({ name: safeName, bytes, url });
+              writtenFiles.push({ name: relPath, bytes: fileBuf.length, url });
+
+              if (is3dgsSplatFilename(relPath) || relPath.toLowerCase().endsWith("lod-meta.json")) {
+                splatManifestEntries.push({
+                  name: relPath,
+                  ext: path.extname(relPath).toLowerCase(),
+                  bytes: fileBuf.length,
+                  url,
+                });
+              }
+            }
+
+            // When binary 3DGS assets (.spz/.ply/.sog/.rad/.lcc2) are uploaded, emit a clean Markdown asset card
+            // so SpecialistBrain (SPxF) indexes exact URLs & load/stream usage without scanning raw binary bytes.
+            if (splatManifestEntries.length > 0 && !fs.existsSync(path.join(bankDir, "_3dgs_manifest.md"))) {
+              const lines: string[] = [
+                `# Tornus Dropped 3D Gaussian Splatting (\`3DGS\`) Dataset: ${label}`,
+                "",
+                `Bank ID: \`${bankId}\``,
+                "",
+                "## Runtime Streamable 3DGS Assets",
+                "",
+              ];
+              for (const entry of splatManifestEntries) {
+                const isStream =
+                  entry.ext === ".lcc2" ||
+                  entry.name.toLowerCase().endsWith("lod-meta.json") ||
+                  (entry.ext === ".rad" && entry.bytes > 8_000_000);
+                const fmt =
+                  entry.ext === ".lcc2"
+                    ? "lcc2"
+                    : entry.ext === ".rad"
+                      ? "rad"
+                      : "sog";
+                lines.push(`- **\`${entry.name}\`** (${(entry.bytes / 1024).toFixed(1)} KB)`);
+                lines.push(`  - Runtime URL: \`${entry.url}\``);
+                if (isStream) {
+                  lines.push(
+                    `  - Stream LOD in module: \`await scope.streamSplats({ format: "${fmt}", url: "${entry.url}" })\``
+                  );
+                } else {
+                  lines.push(
+                    `  - Load in module: \`const model = await scope.loadSplat({ url: "${entry.url}", position: [0, 0, 0] });\``
+                  );
+                }
+              }
+              fs.writeFileSync(path.join(bankDir, "_3dgs_manifest.md"), lines.join("\n") + "\n", "utf-8");
             }
 
             const maxTokens = typeof body?.maxTokens === "number" && body.maxTokens > 1000 ? body.maxTokens : 1_200_000;
@@ -574,21 +691,36 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const dirs = fs.readdirSync(datasetsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
             for (const dir of dirs) {
               const dirPath = path.join(datasetsRoot, dir.name);
-              const files = fs
-                .readdirSync(dirPath, { withFileTypes: true })
-                .filter((f) => f.isFile())
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((f) => {
-                  const st = fs.statSync(path.join(dirPath, f.name));
-                  return {
-                    name: f.name,
-                    bytes: st.size,
-                    url: `/api/tornus/datasets/${encodeURIComponent(dir.name)}/${encodeURIComponent(f.name)}`,
-                  };
-                });
-              if (files.length > 0) {
+              const collected: Array<{ name: string; bytes: number; url: string }> = [];
+              const walkBankFiles = (curDir: string, relPrefix: string, depth: number) => {
+                if (depth > 4) return;
+                const ents = fs
+                  .readdirSync(curDir, { withFileTypes: true })
+                  .sort((a, b) => a.name.localeCompare(b.name));
+                for (const ent of ents) {
+                  if (ent.name === "_3dgs_manifest.md") continue;
+                  const full = path.join(curDir, ent.name);
+                  const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+                  if (ent.isDirectory()) {
+                    walkBankFiles(full, rel, depth + 1);
+                  } else if (ent.isFile()) {
+                    const st = fs.statSync(full);
+                    const encodedRel = rel
+                      .split("/")
+                      .map((seg) => encodeURIComponent(seg))
+                      .join("/");
+                    collected.push({
+                      name: rel,
+                      bytes: st.size,
+                      url: `/api/tornus/datasets/${encodeURIComponent(dir.name)}/${encodedRel}`,
+                    });
+                  }
+                }
+              };
+              walkBankFiles(dirPath, "", 0);
+              if (collected.length > 0) {
                 const mounted = cacheFabric.getBank(dir.name)?.getStatus();
-                datasets.push({ bankId: dir.name, label: mounted?.label ?? dir.name, files });
+                datasets.push({ bankId: dir.name, label: mounted?.label ?? dir.name, files: collected });
               }
             }
           }
@@ -600,29 +732,71 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             sendJson(res, 400, { error: "Path traversal rejected by Tornus dataset streamer." });
             return;
           }
-          const relParts = pathname.slice("/api/tornus/datasets/".length).split("/").filter(Boolean).map((p) => decodeURIComponent(p));
-          if (relParts.length !== 2) {
+          const relParts = pathname
+            .slice("/api/tornus/datasets/".length)
+            .split("/")
+            .filter(Boolean)
+            .map((p) => decodeURIComponent(p));
+          if (relParts.length < 2 || relParts.length > 7) {
             sendJson(res, 400, { error: "Expected /api/tornus/datasets/<bankId>/<filename>." });
             return;
           }
-          const safeBank = safeSegment(relParts[0]);
-          const safeFile = safeSegment(relParts[1]);
-          if (!safeBank || !safeFile) {
-            sendJson(res, 400, { error: "Invalid dataset path segment." });
-            return;
+          const safeParts: string[] = [];
+          for (const rawSeg of relParts) {
+            const clean = safeSegment(rawSeg);
+            if (!clean) {
+              sendJson(res, 400, { error: "Invalid dataset path segment." });
+              return;
+            }
+            safeParts.push(clean);
           }
-          const fullPath = path.resolve(datasetsRoot, safeBank, safeFile);
+          const fullPath = path.resolve(datasetsRoot, ...safeParts);
           const rootResolved = path.resolve(datasetsRoot);
-          if (!fullPath.startsWith(rootResolved + path.sep) || !fs.existsSync(fullPath)) {
+          if (!fullPath.startsWith(rootResolved + path.sep) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
             sendJson(res, 404, { error: "Dataset file not found." });
             return;
           }
           const stat = fs.statSync(fullPath);
-          res.statusCode = 200;
-          res.setHeader("Content-Type", datasetMimeFor(safeFile));
-          res.setHeader("Content-Length", String(stat.size));
+          const leafName = safeParts[safeParts.length - 1]!;
+          res.setHeader("Content-Type", datasetMimeFor(leafName));
+          res.setHeader("Accept-Ranges", "bytes");
           res.setHeader("Cache-Control", "no-store");
           res.setHeader("Access-Control-Allow-Origin", "*");
+
+          const rangeHeader = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+          if (rangeHeader.startsWith("bytes=")) {
+            const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+            if (!m || (m[1] === "" && m[2] === "")) {
+              res.statusCode = 416;
+              res.setHeader("Content-Range", `bytes */${stat.size}`);
+              res.end();
+              return;
+            }
+            let start = m[1] === "" ? Math.max(0, stat.size - Number(m[2])) : Number(m[1]);
+            let end = m[1] === "" ? stat.size - 1 : m[2] === "" ? stat.size - 1 : Number(m[2]);
+            if (m[2] !== "" && m[1] !== "" && end >= stat.size) {
+              end = stat.size - 1;
+            }
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= stat.size || end < start) {
+              res.statusCode = 416;
+              res.setHeader("Content-Range", `bytes */${stat.size}`);
+              res.end();
+              return;
+            }
+            const chunkLen = end - start + 1;
+            res.statusCode = 206;
+            res.setHeader("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+            res.setHeader("Content-Length", String(chunkLen));
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(fullPath, { start, end }).pipe(res);
+            return;
+          }
+
+          res.statusCode = 200;
+          res.setHeader("Content-Length", String(stat.size));
           if (req.method === "HEAD") {
             res.end();
             return;

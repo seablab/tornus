@@ -1098,6 +1098,17 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     refWaterMat.normalNode = waterViewNormalNode;
     mat.userData.__tornusReferenceMaterial = refWaterMat;
 
+    // Lightweight cubemap capture proxy without `viewportDepthTexture` / `viewportSharedTexture` framebuffer copies
+    // (prevents `depth32float` vs `depth24plus` `copyFramebufferToTexture` format mismatch inside `CubeRenderTarget`).
+    mat.userData.__tornusCubemapProxyMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(opts?.shallowColor ?? "#1e616e"),
+      roughness: rough,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+    });
+
     return mat;
   }
 
