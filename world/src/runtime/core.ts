@@ -45,6 +45,7 @@ import {
   detectInstancingCandidates,
 } from "./feelDiagnostics";
 import { createTornusFoliage } from "./foliage";
+import { createTornusGpuBridge, type TornusGpuBridge } from "./gpuBridge";
 import { createSharedStateHandle, PersistentModuleStateRegistry } from "./stateStore";
 import { resolveTouchControls, TouchControlsOverlay } from "./touchControls";
 import { createTornusAudio } from "./audio";
@@ -184,6 +185,7 @@ export class TornusCore implements TornusRuntime {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: WebGPURenderer;
   readonly graphics: TornusGraphicsRig;
+  readonly gpu: TornusGpuBridge;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;
@@ -279,6 +281,7 @@ export class TornusCore implements TornusRuntime {
     this.foliage = createTornusFoliage();
     this.kinematics = createTornusKinematics(this.kinematicsRegistry);
     this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
+    this.gpu = createTornusGpuBridge(this.renderer);
     this.assets = createAssetBridge(this.renderer, this.scene);
 
     if (typeof document !== "undefined" && (this.overlayRoot || document.body)) {
@@ -2158,6 +2161,7 @@ export class TornusCore implements TornusRuntime {
 
       if (!this.webglCanvasHidden) {
         this.graphics.render(this.activeCamera);
+        this.audio.setUnderwater(this.graphics.isUnderwater());
       }
     };
     this.rafId = requestAnimationFrame(tick);

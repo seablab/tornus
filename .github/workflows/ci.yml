@@ -31,5 +31,5 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run unit tests (56 tests)
+      - name: Run unit tests (60 tests)
         run: npm test

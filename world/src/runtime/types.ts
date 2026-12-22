@@ -29,6 +29,20 @@ import type {
   ProceduralTreeOptions,
   TornusFoliageKit,
 } from "./foliage";
+import type {
+  DamBreakSample1D,
+  GpuComputeKernelHandle,
+  GpuComputeKernelOptions,
+  GpuFieldFormat,
+  GpuKernelBindingResource,
+  GpuPingPongFieldHandle,
+  GpuPingPongFieldOptions,
+  RawGpuBufferLike,
+  RawGpuDeviceLike,
+  RawGpuTextureLike,
+  TornusGpuBridge,
+  WrapRawTextureOptions,
+} from "./gpuBridge";
 export type {
   CharacterFeelDiagnostic,
   CharacterFeelFrameSample,
@@ -45,6 +59,18 @@ export type {
   ProceduralTreeHandle,
   ProceduralTreeOptions,
   TornusFoliageKit,
+  DamBreakSample1D,
+  GpuComputeKernelHandle,
+  GpuComputeKernelOptions,
+  GpuFieldFormat,
+  GpuKernelBindingResource,
+  GpuPingPongFieldHandle,
+  GpuPingPongFieldOptions,
+  RawGpuBufferLike,
+  RawGpuDeviceLike,
+  RawGpuTextureLike,
+  TornusGpuBridge,
+  WrapRawTextureOptions,
 };
 export type {
   FirstPersonWeaponHandle,
@@ -940,12 +966,53 @@ export interface AudioLoopOptions {
 
 export interface AudioFeelTelemetry {
   muted: boolean;
+  underwater: boolean;
   speaking: boolean;
   voicesStarted: number;
   activeLoopCount: number;
+  activeBedCount: number;
   stackedNonSpatialLoops: Array<{ loopKey: string; count: number }>;
   recentCues: string[];
   warnings: string[];
+}
+
+export type EnvironmentalBedKind = "surf" | "underwater" | "wind";
+
+export interface AcousticPropagationOptions {
+  /** Euclidean distance from sound source to listener in meters (`>= 0`). */
+  distanceMeters: number;
+  /** Normalized impulse strength `0..1` (default 0.85). */
+  strength?: number;
+  /** True when listener is submerged underwater (`1482 m/s` propagation + `< 700 Hz` low-pass muffling). */
+  underwater?: boolean;
+  /** True when terrain or architecture blocks direct line of sight to the source. */
+  occluded?: boolean;
+}
+
+export interface AcousticPropagationProfile {
+  distanceMeters: number;
+  speedOfSoundMps: number;
+  /** Physical travel delay `distanceMeters / speedOfSoundMps` in seconds (`343.2 m/s` air, `1482.0 m/s` water). */
+  arrivalDelaySec: number;
+  distanceAttenDb: number;
+  gainDb: number;
+  lowpassCutoffHz: number;
+  /** Target L/R Pearson stereo coherence (`~0.42` wide air field vs. `~0.96` submerged near-mono). */
+  targetStereoCoherence: number;
+  underwater: boolean;
+}
+
+export interface StereoAudioSpectrumMetrics {
+  sampleRate: number;
+  durationSec: number;
+  rmsDbFs: number;
+  peakDbFs: number;
+  crestDb: number;
+  dcOffset: number;
+  /** Pearson L/R inter-channel correlation `[-1..1]` (`~0.3..0.5` wide surf, `~0.95` submerged mono). */
+  lrCorrelation: number;
+  /** Octave-band RMS power in dBFS keyed by center frequency (`63`, `125`, `250`, `500`, `1000`, `2000`, `4000`, `8000`). */
+  octaveBandsDbFs: Record<number, number>;
 }
 
 export interface SpeakOptions {
@@ -964,6 +1031,11 @@ export interface TornusAudio {
   playMaterialize(): void;
   playBeep(freq?: number, duration?: number): void;
   playImpact(strength?: number): void;
+  /**
+   * Schedule a distant explosion, thunderclap, rockfall, or shockwave using physical speed-of-sound
+   * arrival delay (`distance / 343.2 m/s` in air, `distance / 1482 m/s` underwater) and atmospheric HF rolloff.
+   */
+  playDistantImpact(opts: AcousticPropagationOptions): AcousticPropagationProfile;
   /** Synthesize physical contact foley (`strike`, `loaded_damping`, `slip`, `release`) coupled to surface speed, load, distance & occlusion. */
   playContactFoley(opts: ContactFoleyOptions): void;
   playChime(notes?: string[]): void;
@@ -975,7 +1047,15 @@ export interface TornusAudio {
   cancelSpeech(): void;
   /** Start a managed repeating ambient/musical cue; returns an idempotent stop function (call inside `scope.onCleanup`). */
   startLoop(id: string, opts?: AudioLoopOptions): () => void;
-  /** Read non-visual audio mix telemetry (voices started, active loops, and stacked non-spatial loop warnings). */
+  /**
+   * Start an off-main-thread `AudioWorklet` zero-sample environmental bed (`"surf"`, `"underwater"`, or `"wind"`);
+   * returns an idempotent stop callback (register inside `scope.onCleanup`).
+   */
+  startEnvironmentalBed(kind: EnvironmentalBedKind, opts?: { intensity?: number }): () => void;
+  /** Synchronize underwater acoustic muffling (`< 700 Hz` low-pass + `-10.5 dB` submerged shift; synced automatically from `runtime.graphics.isUnderwater()`). */
+  setUnderwater(underwater: boolean): void;
+  isUnderwater(): boolean;
+  /** Read non-visual audio mix telemetry (voices started, active loops, underwater state, and stacked non-spatial loop warnings). */
   getTelemetry(): AudioFeelTelemetry;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
@@ -1017,6 +1097,7 @@ export interface TornusRuntime {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: WebGPURenderer;
   readonly graphics: TornusGraphicsRig;
+  readonly gpu: TornusGpuBridge;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;

@@ -748,6 +748,45 @@ ${css}
       window.__TORNUS_STANDALONE__ = true;
       window.__TORNUS_DEFER_BOOT__ = true;
       window.__TORNUS_DEFAULT_SCENARIO__ = ${JSON.stringify(defaultScenario)};
+      (function () {
+        var shown = false;
+        function showBootFallback(reason) {
+          if (shown || (window.__TORNUS_CORE__ && window.__TORNUS_CORE__.graphics && window.__TORNUS_CORE__.graphics.isReady())) return;
+          shown = true;
+          var card = document.createElement('div');
+          card.setAttribute('role', 'alert');
+          card.style.cssText = 'position:fixed;inset:0;z-index:99999;display:grid;place-items:center;background:rgba(6,10,16,0.92);color:#e2e8f0;font:14px/1.55 system-ui,sans-serif;padding:24px;text-align:center';
+          var box = document.createElement('div');
+          box.style.cssText = 'max-width:520px;padding:24px 28px;border:1px solid rgba(148,163,184,0.3);border-radius:14px;background:#0f172a';
+          var h = document.createElement('h2');
+          h.style.cssText = 'margin:0 0 10px;font-size:18px;color:#f8fafc';
+          h.textContent = 'WebGPU World Did Not Finish Starting';
+          var p1 = document.createElement('p');
+          p1.style.cssText = 'margin:0 0 8px;color:#cbd5e1';
+          p1.textContent = !('gpu' in navigator)
+            ? 'This browser does not expose WebGPU. Open this file in a current desktop Chrome, Edge, or Safari 26+ browser.'
+            : 'The graphics adapter took too long or encountered a startup error. Reloading will automatically boot in Safe Balanced Mode.';
+          var p2 = document.createElement('p');
+          p2.style.cssText = 'margin:0 0 16px;font-size:12px;color:#94a3b8';
+          p2.textContent = String(reason || '');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.style.cssText = 'padding:8px 18px;border:1px solid #38bdf8;border-radius:999px;background:#0369a1;color:#f0f9ff;font:inherit;cursor:pointer';
+          btn.textContent = 'Reload in Safe Balanced Mode';
+          btn.onclick = function () {
+            try { localStorage.setItem('tornus.webgpu.loading.v1', JSON.stringify({ since: Date.now() })); } catch (e) {}
+            location.reload();
+          };
+          box.append(h, p1, p2, btn);
+          card.appendChild(box);
+          document.body.appendChild(card);
+        }
+        if (!('gpu' in navigator)) {
+          addEventListener('DOMContentLoaded', function () { showBootFallback('navigator.gpu is unavailable'); });
+        } else {
+          setTimeout(function () { showBootFallback('WebGPU renderer did not become ready within 45s'); }, 45000);
+        }
+      })();
     </script>
     <script id="tornus-standalone-assets" type="text/plain">${assetBase64}</script>
     <script type="module">

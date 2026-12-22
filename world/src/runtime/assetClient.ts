@@ -231,6 +231,7 @@ export function createAssetBridge(
     await renderer.init();
     const pmrem = new PMREMGenerator(renderer);
     const envTarget = pmrem.fromEquirectangular(hdrTexture);
+    pmrem.dispose();
     const envMap = envTarget.texture;
 
     const prevEnv = scene.environment;

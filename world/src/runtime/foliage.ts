@@ -98,6 +98,110 @@ function clampByte(n: number): number {
 }
 
 /**
+ * Clean-room coarse 3D grid sky-visibility vertex ambient occlusion (`O(T + V)`, zero raytracing):
+ * accumulates canopy leaf-card triangle area into an `8x8x8` crown grid and integrates upper-hemisphere
+ * optical depth above each vertex (`skyVis = exp(-0.28 * tau)`), darkening inner/lower boughs while
+ * preserving slightly higher green chlorophyll transmittance (`G/R` shifts higher in deep canopy shade).
+ */
+export function bakeCoarseSkyVisibilityAo(
+  positions: readonly number[],
+  colors: number[],
+  indices: readonly number[],
+  gridRes = 8
+): { minSkyVis: number; maxSkyVis: number } {
+  const vertCount = Math.floor(positions.length / 3);
+  if (vertCount === 0 || indices.length < 3) {
+    return { minSkyVis: 1, maxSkyVis: 1 };
+  }
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < vertCount; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const g = Math.max(4, Math.min(16, Math.floor(gridRes)));
+  const spanX = Math.max(0.25, maxX - minX + 1e-3);
+  const spanY = Math.max(0.25, maxY - minY + 1e-3);
+  const spanZ = Math.max(0.25, maxZ - minZ + 1e-3);
+  const cellAreaXZ = Math.max(0.02, (spanX / g) * (spanZ / g));
+  const areaGrid = new Float32Array(g * g * g);
+
+  const cellIdx = (ix: number, iy: number, iz: number) => (iy * g + iz) * g + ix;
+  const toGrid = (val: number, lo: number, span: number) =>
+    Math.max(0, Math.min(g - 1, Math.floor(((val - lo) / span) * g)));
+
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t] * 3;
+    const i1 = indices[t + 1] * 3;
+    const i2 = indices[t + 2] * 3;
+    const ax = positions[i1] - positions[i0];
+    const ay = positions[i1 + 1] - positions[i0 + 1];
+    const az = positions[i1 + 2] - positions[i0 + 2];
+    const bx = positions[i2] - positions[i0];
+    const by = positions[i2 + 1] - positions[i0 + 1];
+    const bz = positions[i2 + 2] - positions[i0 + 2];
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const triArea = 0.5 * Math.hypot(cx, cy, cz);
+    const mx = (positions[i0] + positions[i1] + positions[i2]) / 3;
+    const my = (positions[i0 + 1] + positions[i1 + 1] + positions[i2 + 1]) / 3;
+    const mz = (positions[i0 + 2] + positions[i1 + 2] + positions[i2 + 2]) / 3;
+    // Distribute leaf area across triangle centroid + 3 corners so wide cards cover their full footprint cells
+    const quarter = triArea * 0.25;
+    areaGrid[cellIdx(toGrid(mx, minX, spanX), toGrid(my, minY, spanY), toGrid(mz, minZ, spanZ))] += quarter;
+    areaGrid[cellIdx(toGrid(positions[i0], minX, spanX), toGrid(positions[i0 + 1], minY, spanY), toGrid(positions[i0 + 2], minZ, spanZ))] += quarter;
+    areaGrid[cellIdx(toGrid(positions[i1], minX, spanX), toGrid(positions[i1 + 1], minY, spanY), toGrid(positions[i1 + 2], minZ, spanZ))] += quarter;
+    areaGrid[cellIdx(toGrid(positions[i2], minX, spanX), toGrid(positions[i2 + 1], minY, spanY), toGrid(positions[i2 + 2], minZ, spanZ))] += quarter;
+  }
+
+  let minSkyVis = 1;
+  let maxSkyVis = 0;
+  for (let v = 0; v < vertCount; v++) {
+    const vx = positions[v * 3];
+    const vy = positions[v * 3 + 1];
+    const vz = positions[v * 3 + 2];
+    const gx = toGrid(vx, minX, spanX);
+    const gy = toGrid(vy, minY, spanY);
+    const gz = toGrid(vz, minZ, spanZ);
+
+    // Self-cell partial overhead leaf mass + vertical sky column + 4 upper-diagonal dome neighbors
+    let overheadArea = areaGrid[cellIdx(gx, gy, gz)] * 0.35;
+    for (let y = gy + 1; y < g; y++) {
+      overheadArea += areaGrid[cellIdx(gx, y, gz)];
+      if (gx > 0) overheadArea += areaGrid[cellIdx(gx - 1, y, gz)] * 0.22;
+      if (gx + 1 < g) overheadArea += areaGrid[cellIdx(gx + 1, y, gz)] * 0.22;
+      if (gz > 0) overheadArea += areaGrid[cellIdx(gx, y, gz - 1)] * 0.22;
+      if (gz + 1 < g) overheadArea += areaGrid[cellIdx(gx, y, gz + 1)] * 0.22;
+    }
+
+    const tau = overheadArea / (cellAreaXZ * 3.4);
+    const skyVis = Math.max(0.32, Math.min(1.0, Math.exp(-0.26 * tau)));
+    if (skyVis < minSkyVis) minSkyVis = skyVis;
+    if (skyVis > maxSkyVis) maxSkyVis = skyVis;
+
+    // Preserves slightly richer green chlorophyll transmittance inside shaded lower boughs
+    colors[v * 3] *= 0.52 + 0.48 * skyVis;
+    colors[v * 3 + 1] *= 0.60 + 0.40 * skyVis;
+    colors[v * 3 + 2] *= 0.48 + 0.52 * skyVis;
+  }
+
+  return {
+    minSkyVis: Number(minSkyVis.toFixed(4)),
+    maxSkyVis: Number(maxSkyVis.toFixed(4)),
+  };
+}
+
+/**
  * Software SDF botanical leaf/needle twig-spray rasterizer:
  * runs identically in Node unit tests and browser WebGPU without DOM font/canvas differences,
  * guarantees a clean `alpha = 0` outer margin (`borderMarginPx`) so cards never show hard quad edges,
@@ -631,6 +735,18 @@ export function createTornusFoliage(): TornusFoliageKit {
           }
         }
       }
+      // Conifer leader apex tuft wrapping `0.84*H .. 1.02*H` so the top trunk spire never pokes out bare
+      const leaderSprays = lod <= 2 ? 6 : 4;
+      const leaderSize = Math.max(0.75, cardSize * 0.72);
+      for (let m = 0; m < leaderSprays; m++) {
+        const az = (m / leaderSprays) * Math.PI * 2 + rand() * 0.35;
+        const frac = m / Math.max(1, leaderSprays - 1);
+        const foot = new THREE.Vector3(0, H * (0.83 + 0.11 * frac), 0);
+        const upAxis = new THREE.Vector3(Math.cos(az) * 0.42, 0.91, Math.sin(az) * 0.42).normalize();
+        const faceAxis = new THREE.Vector3(-Math.sin(az), 0.35, Math.cos(az)).normalize();
+        const s = leaderSize * (1.0 - 0.22 * frac);
+        appendVolumetricCard(cPos, cNorm, cUv, cCol, cIdx, foot, upAxis, faceAxis, s, s * 1.15, crownCenter, crownRadii, 0.94, leafTint);
+      }
     } else {
       // Broadleaf / Mediterranean architecture: gently curved trunk, forked primary limbs, and Fibonacci crown lobes
       const leanX = (rand() - 0.5) * r0 * 5.0;
@@ -677,16 +793,37 @@ export function createTornusFoliage(): TornusFoliageKit {
         if (lod <= 3) {
           const mid = new THREE.Vector3().lerpVectors(branchStart, lc, 0.48);
           mid.y -= 0.18;
+          const branchEnd = new THREE.Vector3().lerpVectors(branchStart, lc, 0.86);
           appendTube(
             tPos,
             tNorm,
             tUv,
             tCol,
             tIdx,
-            [branchStart, mid, new THREE.Vector3().lerpVectors(branchStart, lc, 0.86)],
+            [branchStart, mid, branchEnd],
             [r0 * 0.52, r0 * 0.31, r0 * 0.12],
             5,
             barkTint
+          );
+          // Branch-following tip card extending past `branchEnd` so woody limb tips never poke out bare
+          const tipAxis = new THREE.Vector3().subVectors(branchEnd, mid).normalize();
+          const tipFoot = new THREE.Vector3().copy(branchEnd).addScaledVector(tipAxis, -cardSize * 0.36);
+          const tipFace = new THREE.Vector3(tipAxis.x * 0.25, 1.0, tipAxis.z * 0.25).normalize();
+          appendVolumetricCard(
+            cPos,
+            cNorm,
+            cUv,
+            cCol,
+            cIdx,
+            tipFoot,
+            tipAxis,
+            tipFace,
+            cardSize * 0.94,
+            cardSize * 1.04,
+            crownCenter,
+            crownRadii,
+            0.88 + rand() * 0.08,
+            leafTint
           );
         }
         lobes.push({ center: lc, scale: 0.85 + rand() * 0.32 });
@@ -723,6 +860,8 @@ export function createTornusFoliage(): TornusFoliageKit {
     trunkGeo.setAttribute("color", new THREE.Float32BufferAttribute(tCol, 3));
     trunkGeo.setIndex(tIdx);
     trunkGeo.computeBoundingBox();
+
+    bakeCoarseSkyVisibilityAo(cPos, cCol, cIdx, 8);
 
     const canopyGeo = new THREE.BufferGeometry();
     canopyGeo.setAttribute("position", new THREE.Float32BufferAttribute(cPos, 3));
@@ -805,6 +944,8 @@ export function createTornusFoliage(): TornusFoliageKit {
       const shade = 0.6 + 0.36 * q + rand() * 0.06;
       appendVolumetricCard(pos, norm, uvs, col, idx, foot, up, out, s, s, center, radii, shade, tint);
     }
+
+    bakeCoarseSkyVisibilityAo(pos, col, idx, 6);
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));

@@ -128,3 +128,27 @@ Keep collectibles, historical artifacts, manuscripts, and Easter eggs discoverab
   1. Build a frosted-glass inspection HUD card via `scope.addOverlay(card)` inside Tornus's safe zone (`top: 72px; right: 16px` or centered above `bottom: 140px`), exiting pointer lock while open.
   2. Either mount an isolated studio rig offset cleanly from the room (or on a dedicated camera layer via `scope.setActiveCamera(inspectCamera)`) illuminated by a 3-point studio setup (`key` warm `0xfff3df @ 2.2`, `rim` cool `0xdae8ff @ 1.1`, `fill` `0xf2f0eb @ 0.5`), **cloning only lightweight `THREE.Mesh` wrappers** that share the prop's existing `geometry` and cloned `material` normalized by `1 / Math.max(boundingSphere.radius, 1e-4)`.
   3. On close (`Escape` or button) or `scope.onCleanup`, dispose only the cloned inspection materials, restore the player camera, and leave the original prop's world transform, `SDF` volume shape, and room lighting 100% untouched.
+
+---
+
+## 7. Speed-of-Sound Shockwave Arrival, Submerged `< 700 Hz` Muffling & `AudioWorklet` Beds
+
+*(Adapted from [`Zicore/swash`](https://github.com/Zicore/swash), `docs/notes/audio.md`, MIT License — Copyright (c) 2026 Zicore.)*
+
+- **Distant Impacts Arrive at the Speed of Sound (`runtime.audio.playDistantImpact`):**
+  For lightning, artillery, asteroid airbursts, rockfalls, or distant demolitions (`distanceMeters > 40`), never fire the boom on the same frame as the visual flash. Call:
+  ```ts
+  const acoustic = runtime.audio.playDistantImpact({
+    distanceMeters: runtime.camera.position.distanceTo(blastOrigin),
+    strength: 0.92,
+    occluded: behindRidge,
+  });
+  // `acoustic.arrivalDelaySec` = distance / 343.2 s in air (or / 1482.0 s underwater!)
+  ```
+- **Continuous Off-Thread Environmental Beds (`runtime.audio.startEnvironmentalBed`):**
+  Start zero-sample stereo `AudioWorklet` surf, wind, or underwater pressure beds off the main thread (`128`-sample DSP blocks) and always clean them up on hot-swap/Undo:
+  ```ts
+  const stopSurf = runtime.audio.startEnvironmentalBed("surf", { intensity: 0.85 });
+  scope.onCleanup(() => stopSurf());
+  ```
+  `TornusCore` automatically syncs `runtime.audio.setUnderwater(runtime.graphics.isUnderwater())` every frame: diving below a registered water volume drops the master bus and environmental beds below `~650 Hz` (`> 13 dB/octave` high-frequency extinction, `-10.5 dB` level drop, and near-mono `~0.96` stereo coherence) and opens back up smoothly on surfacing.

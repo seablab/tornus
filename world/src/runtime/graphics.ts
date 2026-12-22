@@ -64,6 +64,12 @@ import {
   type ReferenceRenderStatus,
   type ReferenceSkyState,
 } from "./referenceRenderer";
+import {
+  attachWebGpuDeviceLostGuard,
+  beginBootLoadGuard,
+  consumeUnfinishedBootLoad,
+  type UnfinishedBootRecord,
+} from "./loadGuard";
 import type { RenderSurfaceHandle, RenderSurfaceOptions, Vec3Input } from "./types";
 
 export type { ReferenceRenderOptions, ReferenceRenderStatus };
@@ -161,6 +167,8 @@ export class TornusGraphicsRig {
   private readonly uSceneCamWorld = uniform(new THREE.Matrix4());
   private currentlyUnderwater = false;
 
+  private prePassNode: ReturnType<typeof pass> | null = null;
+  private scenePassNode: ReturnType<typeof pass> | null = null;
   private bloomNode: ReturnType<typeof bloom> | null = null;
   private ssrNode: ReturnType<typeof ssr> | null = null;
   private aoNode: ReturnType<typeof ao> | null = null;
@@ -181,6 +189,11 @@ export class TornusGraphicsRig {
   private basePixelRatio = 1;
   private drsScale = 1.0;
   private highFpsWindows = 0;
+  private recoveredFromCrash: UnfinishedBootRecord | null = null;
+  private finishBootGuard: (() => void) | null = null;
+  private firstFrameCompleted = false;
+  private deviceLost = false;
+  private deviceLostMessage: string | null = null;
   private readonly renderSurfaces = new Set<{
     step(nowMs: number, mainCamera: THREE.Camera): void;
     dispose(): void;
@@ -193,6 +206,17 @@ export class TornusGraphicsRig {
     this.referenceRenderer = new TornusReferenceRenderer(renderer, scene);
     this.basePixelRatio =
       typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+
+    // Detect whether the previous visit crashed mid-boot (e.g. driver TDR reset / Dawn watchdog)
+    // and automatically boot in safe "balanced" quality + 0.78x DRS instead of crash-looping!
+    const priorCrash = consumeUnfinishedBootLoad();
+    if (priorCrash) {
+      this.recoveredFromCrash = priorCrash;
+      this.quality = "balanced";
+      this.drsScale = 0.78;
+      this.renderer.setPixelRatio(this.basePixelRatio * this.drsScale);
+    }
+    this.finishBootGuard = beginBootLoadGuard();
 
     // AgX tone mapping retains rich deep chromaticity (emerald tiles, golden stone, underwater teals, twilight skies)
     // with smooth photographic highlight roll-off instead of ACES Filmic's chalky midtone desaturation.
@@ -217,10 +241,17 @@ export class TornusGraphicsRig {
         }
       }
       await this.renderer.init();
+      const rawDevice = (this.renderer as unknown as { backend?: { device?: unknown } })?.backend?.device;
+      attachWebGpuDeviceLostGuard(rawDevice, (info) => {
+        this.deviceLost = true;
+        this.deviceLostMessage = `${info.reason}: ${info.message}`;
+      });
       this.initialized = true;
       this.readyTimestamp = performance.now();
       this.rebuildPostPipeline(this.activeCamera);
     } catch (err) {
+      this.finishBootGuard?.();
+      this.finishBootGuard = null;
       console.warn("[Tornus WebGPU] Renderer init fallback:", err);
     }
   }
@@ -241,6 +272,31 @@ export class TornusGraphicsRig {
     return this.godraysNode !== null;
   }
 
+  /** Non-null when this session automatically downgraded into safe `"balanced"` mode after an unfinished crashed boot. */
+  wasRecoveredFromCrash(): UnfinishedBootRecord | null {
+    return this.recoveredFromCrash;
+  }
+
+  /** True if the underlying WebGPU `GPUDevice` suffered an unexpected driver reset (`device.lost`). */
+  isDeviceLost(): boolean {
+    return this.deviceLost;
+  }
+
+  /**
+   * Asynchronously precompile all scene materials on Dawn worker threads (`renderer.compileAsync`)
+   * so the first rendered frame never stalls the browser GPU-process compositor thread.
+   */
+  async precompileMaterialsAsync(camera?: THREE.Camera): Promise<void> {
+    if (!this.initialized || this.deviceLost) return;
+    const cam = camera ?? this.activeCamera;
+    const compileFn = (this.renderer as unknown as {
+      compileAsync?: (s: THREE.Scene, c: THREE.Camera) => Promise<unknown>;
+    }).compileAsync;
+    if (typeof compileFn === "function") {
+      await compileFn.call(this.renderer, this.scene, cam);
+    }
+  }
+
   /** Rolling real-time WebGPU render pass duration in milliseconds and active Dynamic Resolution Scale (`0.55..1.0`). */
   getFrameStats(): {
     lastRenderMs: number;
@@ -248,6 +304,9 @@ export class TornusGraphicsRig {
     quality: GraphicsQualityTier;
     drsScale: number;
     activeRenderSurfaces: number;
+    recoveredFromCrash: boolean;
+    deviceLost: boolean;
+    deviceLostMessage: string | null;
   } {
     return {
       lastRenderMs: Number(this.lastRealtimeRenderMs.toFixed(3)),
@@ -255,6 +314,9 @@ export class TornusGraphicsRig {
       quality: this.quality,
       drsScale: Number(this.drsScale.toFixed(2)),
       activeRenderSurfaces: this.renderSurfaces.size,
+      recoveredFromCrash: this.recoveredFromCrash !== null,
+      deviceLost: this.deviceLost,
+      deviceLostMessage: this.deviceLostMessage,
     };
   }
 
@@ -664,11 +726,28 @@ export class TornusGraphicsRig {
     } catch {
       // Ignore
     }
+    try {
+      this.scenePassNode?.dispose?.();
+    } catch {
+      // Ignore
+    }
+    try {
+      this.prePassNode?.dispose?.();
+    } catch {
+      // Ignore
+    }
+    try {
+      (this.renderPipeline as unknown as { dispose?: () => void } | null)?.dispose?.();
+    } catch {
+      // Ignore
+    }
     this.ssrNode = null;
     this.aoNode = null;
     this.godraysBlurNode = null;
     this.godraysNode = null;
     this.bloomNode = null;
+    this.scenePassNode = null;
+    this.prePassNode = null;
     this.renderPipeline = null;
   }
 
@@ -704,6 +783,7 @@ export class TornusGraphicsRig {
 
       // 0. Compact 8-bit Opaque Pre-Pass (normals + depth + Fresnel reflectivity; skips transparent water/glass!)
       const prePass = pass(this.scene, camera, { type: THREE.UnsignedByteType });
+      this.prePassNode = prePass;
       prePass.transparent = false;
       prePass.setMRT(
         mrt({
@@ -732,6 +812,7 @@ export class TornusGraphicsRig {
 
       // 2. Clean Single-Target HDR Beauty Pass (allows transparent refractive water to use `viewportSharedTexture` cleanly!)
       const scenePass = pass(this.scene, camera);
+      this.scenePassNode = scenePass;
       scenePass.contextNode = builtinAOContext(brdfAoFactor);
 
       const beautyColor = scenePass.getTextureNode("output");
@@ -1027,6 +1108,7 @@ export class TornusGraphicsRig {
 
       const pmrem = new PMREMGenerator(this.renderer);
       const target = pmrem.fromScene(probeScene, 0.015, 0.1, 120);
+      pmrem.dispose();
       const prev = this.activeEnvTarget;
       this.activeEnvTarget = target;
       if (!this.scene.userData.__tornusCustomHdriBg) {
@@ -1080,6 +1162,8 @@ export class TornusGraphicsRig {
         try {
           sunLight.shadow.shadowNode = undefined;
           csm.dispose();
+          sunLight.shadow.map?.dispose();
+          sunLight.shadow.map = null;
         } catch {
           // Ignore
         }
@@ -1187,7 +1271,7 @@ export class TornusGraphicsRig {
 
   render(camera: THREE.Camera): void {
     this.activeCamera = camera;
-    if (!this.initialized) return;
+    if (!this.initialized || this.deviceLost) return;
 
     this.updateUnderwaterUniforms(camera);
 
@@ -1242,9 +1326,16 @@ export class TornusGraphicsRig {
     this.lastRealtimeRenderMs = elapsed;
     this.avgRealtimeRenderMs =
       this.avgRealtimeRenderMs === 0 ? elapsed : this.avgRealtimeRenderMs * 0.88 + elapsed * 0.12;
+    if (!this.firstFrameCompleted) {
+      this.firstFrameCompleted = true;
+      this.finishBootGuard?.();
+      this.finishBootGuard = null;
+    }
   }
 
   dispose(): void {
+    this.finishBootGuard?.();
+    this.finishBootGuard = null;
     if (this.pmremDebounceTimer !== null) {
       clearTimeout(this.pmremDebounceTimer);
       this.pmremDebounceTimer = null;

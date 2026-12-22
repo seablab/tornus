@@ -19,6 +19,11 @@ import {
   exportStandaloneWorldHtml,
   STANDALONE_HTML_HARD_LIMIT_BYTES,
 } from "../engine/htmlExporter";
+import {
+  evaluateGpuLoadHealth,
+  GPU_LOAD_INIT_SCRIPT,
+  type GpuLoadTelemetryReport,
+} from "../engine/gpuLoadAudit";
 import { tornusVitePlugin } from "../engine/vitePlugin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -131,6 +136,45 @@ function verifyFailingControls(): void {
   };
   if (evaluateUnderwaterShift(unshiftedFrame, unshiftedFrame, true).ok) {
     throw new Error("FAILING CONTROL VIOLATION: unshifted frame passed evaluateUnderwaterShift()");
+  }
+
+  const emptyGpuHookReport: GpuLoadTelemetryReport = {
+    adapterRequestedAtMs: null,
+    aliveBytes: 0,
+    peakBytes: 0,
+    aliveMb: 0,
+    peakMb: 0,
+    buffers: 0,
+    textures: 0,
+    shaderModules: 0,
+    wgslBytes: 0,
+    wgslKb: 0,
+    syncPipelines: 0,
+    asyncPipelines: 0,
+    submits: 0,
+    longestSubmitMs: 0,
+    longestSubmitFrom: "",
+    largeAllocations: [],
+    deviceLost: false,
+    deviceLostReason: null,
+    uncapturedErrors: [],
+  };
+  if (evaluateGpuLoadHealth(emptyGpuHookReport).ok) {
+    throw new Error("FAILING CONTROL VIOLATION: uninstrumented all-zero GPU report passed evaluateGpuLoadHealth()");
+  }
+
+  const tdrRiskReport: GpuLoadTelemetryReport = {
+    ...emptyGpuHookReport,
+    textures: 12,
+    shaderModules: 8,
+    syncPipelines: 4,
+    asyncPipelines: 4,
+    peakMb: 120,
+    longestSubmitMs: 2350,
+    longestSubmitFrom: "synthetic_tdr_stall",
+  };
+  if (evaluateGpuLoadHealth(tdrRiskReport).ok) {
+    throw new Error("FAILING CONTROL VIOLATION: 2.35s TDR-stall GPU submit passed evaluateGpuLoadHealth()");
   }
 }
 
@@ -452,6 +496,7 @@ async function main(): Promise<void> {
     await cdp.send("Runtime.enable");
     await cdp.send("Log.enable");
     await cdp.send("Page.enable");
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: GPU_LOAD_INIT_SCRIPT });
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width,
       height,
@@ -751,6 +796,134 @@ async function main(): Promise<void> {
         `✔ Real-GPU WGSL createWeatheredEnamelMaterial & live bone-chain probe passed (drift=${(
           enamelProbe.worstDriftPct ?? 0
         ).toFixed(4)}%, 0 WGSL errors)`
+      );
+    }
+
+    // Real-GPU Raw-WGSL Compute <-> Three.js r188 ExternalTexture Ping-Pong Bridge & Speed-of-Sound Audio Probe
+    const wgslComputeProbe = await evaluate<{
+      ok: boolean;
+      reason?: string;
+      dispatches?: number;
+      submergedDelaySec?: number;
+      airDelaySec?: number;
+      aliveDeltaBytes?: number;
+    }>(`(async () => {
+      const core = window.__TORNUS_CORE__;
+      const THREE = window.__TORNUS_THREE__;
+      if (!core || !THREE) return { ok: false, reason: "missing __TORNUS_CORE__ or __TORNUS_THREE__" };
+      const beforeBytes = window.__TORNUS_GPU_LOAD__?.report().aliveBytes ?? 0;
+      let dispatches = 0;
+      let submergedDelaySec = 0;
+      let airDelaySec = 0;
+
+      await core.mountOrSwap("__wgsl_compute_bridge_probe__", {
+        name: "__wgsl_compute_bridge_probe__",
+        async mount(rt, scope) {
+          const field = rt.gpu.createPingPongField({
+            name: "probeWave",
+            width: 64,
+            height: 64,
+            format: "rgba16float",
+            filter: "linear",
+            wrap: "clamp",
+          });
+          const paramsData = new Float32Array([0.016, 9.81, 64, 1.0]);
+          const paramsBuf = rt.gpu.createBuffer("probe_wave_params", paramsData, "uniform");
+          const kernel = await rt.gpu.createComputeKernel({
+            label: "probe_shallow_wave_step",
+            code: \`
+              @group(0) @binding(0) var<uniform> params: vec4f;
+              @group(0) @binding(1) var prevField: texture_2d<f32>;
+              @group(0) @binding(2) var nextField: texture_storage_2d<rgba16float, write>;
+
+              @compute @workgroup_size(8, 8, 1)
+              fn main(@builtin(global_invocation_id) gid: vec3u) {
+                let res = i32(params.z);
+                if (i32(gid.x) >= res || i32(gid.y) >= res) { return; }
+                let p = vec2i(gid.xy);
+                let c = textureLoad(prevField, p, 0);
+                let centerImpulse = select(0.0, 0.35 * params.w, p.x == 32 && p.y == 32);
+                let l = textureLoad(prevField, clamp(p + vec2i(-1, 0), vec2i(0), vec2i(res - 1)), 0);
+                let r = textureLoad(prevField, clamp(p + vec2i( 1, 0), vec2i(0), vec2i(res - 1)), 0);
+                let lap = (l.x + r.x - 2.0 * c.x);
+                let vNext = (c.y + params.x * params.y * lap) * 0.99;
+                let hNext = c.x + params.x * vNext + centerImpulse;
+                textureStore(nextField, p, vec4f(hNext, vNext, 0.5, 1.0));
+              }
+            \`,
+          });
+
+          const mat = new (rt.materials.createWeatheredEnamelMaterial().constructor)({
+            roughness: 0.25,
+            metalness: 0.05,
+          });
+          const shadeWave = rt.gpu.wgslShader(
+            \`
+            fn shade_probe_wave(worldXZ: vec2f) -> vec3f {
+              let uvCoord = clamp(worldXZ * 0.25 + vec2f(0.5, 0.5), vec2f(0.0), vec2f(1.0));
+              let h = textureSampleLevel(probeWave, probeWave_sampler, uvCoord, 0.0).x;
+              return mix(vec3f(0.06, 0.28, 0.42), vec3f(0.86, 0.95, 0.99), clamp(abs(h) * 2.0, 0.0, 1.0));
+            }
+          \`,
+            [field.nowNode]
+          );
+          const camPos = rt.getActiveCamera().position;
+          const lookDir = rt.getAimRay().direction;
+          const quad = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.8), mat);
+          quad.position.set(camPos.x + lookDir.x * 3.0, camPos.y + lookDir.y * 3.0, camPos.z + lookDir.z * 3.0);
+          quad.lookAt(camPos);
+          mat.colorNode = shadeWave({ worldXZ: rt.gpu.wgslShader("fn pass_uv() -> vec2f { return vec2f(0.5, 0.5); }")() });
+          scope.addObject(quad);
+
+          // Camera is still submerged from Shot 05 -> auto-synced underwater propagation (1482 m/s -> 0.4632 s),
+          // whereas dry-air propagation (343.2 m/s -> 2.000 s) travels 4.32x slower!
+          const subAcoustic = rt.audio.playDistantImpact({ distanceMeters: 686.4, strength: 0.9 });
+          const dryAcoustic = rt.audio.playDistantImpact({ distanceMeters: 686.4, strength: 0.9, underwater: false });
+          submergedDelaySec = subAcoustic.arrivalDelaySec;
+          airDelaySec = dryAcoustic.arrivalDelaySec;
+
+          for (let step = 0; step < 3; step++) {
+            paramsData[3] = step === 0 ? 1.0 : 0.0;
+            rt.gpu.writeBuffer(paramsBuf, paramsData);
+            kernel.dispatch(8, 8, 1, {
+              params: paramsBuf,
+              prevField: field.readTexture,
+              nextField: field.writeTexture,
+            });
+            field.swap();
+            field.follow(true);
+            dispatches++;
+          }
+
+          scope.onCleanup(() => {
+            quad.geometry.dispose();
+            mat.dispose();
+            paramsBuf.destroy();
+            field.destroy();
+          });
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 240));
+      core.unmount("__wgsl_compute_bridge_probe__");
+      const afterBytes = window.__TORNUS_GPU_LOAD__?.report().aliveBytes ?? 0;
+      const delayOk = Math.abs(submergedDelaySec - 0.4632) < 0.01 && Math.abs(airDelaySec - 2.0) < 0.01;
+      return {
+        ok: dispatches === 3 && delayOk,
+        reason: dispatches !== 3 ? "compute kernel did not dispatch 3 steps" : !delayOk ? "unexpected speed-of-sound delay" : undefined,
+        dispatches,
+        submergedDelaySec,
+        airDelaySec,
+        aliveDeltaBytes: afterBytes - beforeBytes,
+      };
+    })()`);
+
+    if (!wgslComputeProbe.ok) {
+      probeOk = false;
+      console.error(`✖ Raw-WGSL Compute <-> Three.js TSL bridge probe failed: ${wgslComputeProbe.reason ?? "unknown"}`);
+    } else {
+      console.log(
+        `✔ Real-GPU Raw-WGSL Compute <-> Three.js ExternalTexture bridge & speed-of-sound probe passed (dispatches=${wgslComputeProbe.dispatches}, submerged=${wgslComputeProbe.submergedDelaySec}s, air=${wgslComputeProbe.airDelaySec}s)`
       );
     }
 
@@ -1061,13 +1234,37 @@ async function main(): Promise<void> {
       );
     }
 
+    const gpuLoadReport = await evaluate<GpuLoadTelemetryReport>(
+      `window.__TORNUS_GPU_LOAD__ ? window.__TORNUS_GPU_LOAD__.report() : null`
+    );
+    const gpuLoadHealth = gpuLoadReport
+      ? evaluateGpuLoadHealth(gpuLoadReport)
+      : { ok: false, reasons: ["window.__TORNUS_GPU_LOAD__ missing after navigation"] };
+    if (!gpuLoadHealth.ok) {
+      probeOk = false;
+      console.error(`✖ WebGPU load & VRAM/TDR health check failed: ${gpuLoadHealth.reasons.join("; ")}`);
+    } else {
+      console.log(
+        `✔ WebGPU VRAM & TDR submit gate passed (peak=${gpuLoadReport.peakMb.toFixed(
+          1
+        )} MiB, alive=${gpuLoadReport.aliveMb.toFixed(1)} MiB, longestSubmit=${gpuLoadReport.longestSubmitMs.toFixed(
+          1
+        )} ms, pipelines=${gpuLoadReport.syncPipelines} sync / ${gpuLoadReport.asyncPipelines} async, WGSL=${gpuLoadReport.wgslKb.toFixed(
+          0
+        )} KB)`
+      );
+    }
+
     const report = {
       timestamp: new Date().toISOString(),
       threeVersion: JSON.parse(fs.readFileSync(path.join(repoRoot, "node_modules/three/package.json"), "utf-8")).version,
       viewport: { width, height },
       consoleErrors,
       webgpuIssues,
+      gpuLoad: gpuLoadReport,
+      gpuLoadHealth,
       enamelKinematicsProbe: enamelProbe,
+      wgslComputeBridgeProbe: wgslComputeProbe,
       liveSystemsProbe: {
         ...liveSystemsSetup,
         groveScreenshot: groveShotPath,
@@ -1076,6 +1273,7 @@ async function main(): Promise<void> {
       shots: shotResults,
       allPassed:
         probeOk &&
+        gpuLoadHealth.ok &&
         consoleErrors.length === 0 &&
         webgpuIssues.length === 0 &&
         shotResults.every((s) => s.pass),
