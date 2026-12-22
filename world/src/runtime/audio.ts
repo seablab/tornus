@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import * as Tone from "tone";
 import type {
   AcousticPropagationOptions,
@@ -8,6 +9,7 @@ import type {
   ContactFoleyOptions,
   EnvironmentalBedKind,
   SpeakOptions,
+  SpeechEnvelopeFrame,
   StereoAudioSpectrumMetrics,
   TornusAudio,
 } from "./types";
@@ -596,6 +598,106 @@ class TornusEnvBedProcessor extends AudioWorkletProcessor {
 registerProcessor('tornus-env-bed', TornusEnvBedProcessor);
 `;
 
+const ZERO_ENVELOPE: SpeechEnvelopeFrame = Object.freeze({
+  amplitude: 0,
+  jawOpen: 0,
+  aa: 0,
+  ee: 0,
+  oh: 0,
+  ou: 0,
+  speaking: false,
+});
+
+/**
+ * Pure 3-band formant analyzer converting an `AnalyserNode.getByteFrequencyData()` FFT frame (`0..255`)
+ * into normalized speech energy (`amplitude`, `jawOpen`) and coarse vowel viseme weights (`aa`, `ee`, `oh`, `ou`).
+ * Silence produces all zeros; low/mid/high spectral balance distinguishes open (`aa`), rounded (`oh`/`ou`), and spread (`ee`) vowels.
+ */
+export function computeSpeechEnvelopeFromSpectrum(
+  bins: Uint8Array,
+  sampleRate = 48000,
+  fftSize = 256
+): SpeechEnvelopeFrame {
+  if (!bins || bins.length === 0 || sampleRate <= 0 || fftSize <= 0) {
+    return { ...ZERO_ENVELOPE };
+  }
+  const hzPerBin = sampleRate / fftSize;
+  let lowSum = 0, lowCount = 0; // 180–700 Hz (F1 low vowels / ou / oh)
+  let midSum = 0, midCount = 0; // 700–1600 Hz (F1/F2 open aa / oh)
+  let highSum = 0, highCount = 0; // 1600–3800 Hz (F2/F3 spread ee / sibilants)
+
+  for (let i = 0; i < bins.length; i++) {
+    const freq = i * hzPerBin;
+    const v = bins[i] / 255;
+    if (freq >= 180 && freq < 700) {
+      lowSum += v;
+      lowCount++;
+    } else if (freq >= 700 && freq < 1600) {
+      midSum += v;
+      midCount++;
+    } else if (freq >= 1600 && freq <= 3800) {
+      highSum += v;
+      highCount++;
+    }
+  }
+
+  const low = lowCount > 0 ? lowSum / lowCount : 0;
+  const mid = midCount > 0 ? midSum / midCount : 0;
+  const high = highCount > 0 ? highSum / highCount : 0;
+  const rawEnergy = low * 0.45 + mid * 0.38 + high * 0.17;
+  // Soft noise gate so quiet ambient floor stays closed at 0
+  const amplitude = Math.max(0, Math.min(1, (rawEnergy - 0.045) * 2.2));
+  if (amplitude <= 0.01) {
+    return { ...ZERO_ENVELOPE };
+  }
+
+  const total = Math.max(1e-4, low + mid + high);
+  const lowShare = low / total;
+  const midShare = mid / total;
+  const highShare = high / total;
+
+  const jawOpen = Math.max(0, Math.min(1, amplitude * (0.65 + midShare * 0.65)));
+  const aa = Math.max(0, Math.min(1, amplitude * Math.min(1, midShare * 2.1)));
+  const ee = Math.max(0, Math.min(1, amplitude * Math.min(1, highShare * 2.5)));
+  const oh = Math.max(0, Math.min(1, amplitude * Math.min(1, (lowShare * 0.6 + midShare * 0.5) * 1.9)));
+  const ou = Math.max(0, Math.min(1, amplitude * Math.min(1, Math.max(0, lowShare - highShare * 0.5) * 2.2)));
+
+  return {
+    amplitude: Number(amplitude.toFixed(4)),
+    jawOpen: Number(jawOpen.toFixed(4)),
+    aa: Number(aa.toFixed(4)),
+    ee: Number(ee.toFixed(4)),
+    oh: Number(oh.toFixed(4)),
+    ou: Number(ou.toFixed(4)),
+    speaking: true,
+  };
+}
+
+function resolveVec3Position(
+  sourceObject: THREE.Object3D | undefined,
+  humanoid: SpeakOptions["humanoid"],
+  position: SpeakOptions["position"],
+  out: THREE.Vector3
+): boolean {
+  if (humanoid && typeof humanoid.getHeadWorldPosition === "function") {
+    humanoid.getHeadWorldPosition(out);
+    return true;
+  }
+  if (sourceObject && typeof sourceObject.getWorldPosition === "function") {
+    sourceObject.getWorldPosition(out);
+    return true;
+  }
+  if (position) {
+    if ("x" in position) {
+      out.set(position.x, position.y, position.z);
+    } else {
+      out.set(position[0], position[1], position[2]);
+    }
+    return true;
+  }
+  return false;
+}
+
 export function createTornusAudio(): TornusAudio {
   let unlocked = false;
   let muted = false;
@@ -603,6 +705,11 @@ export function createTornusAudio(): TornusAudio {
   let speaking = false;
   let workletLoaded = false;
   const activeEndCallbacks = new Set<() => void>();
+  const activeNeuralStops = new Set<() => void>();
+  const listenerPos = new THREE.Vector3(0, 1.75, 11.5);
+  const listenerForward = new THREE.Vector3(0, 0, -1);
+  const listenerUp = new THREE.Vector3(0, 1, 0);
+  const listenerQuat = new THREE.Quaternion();
   let underwaterBusFilter: Tone.Filter | null = null;
   let underwaterBusGain: Tone.Gain | null = null;
   let synth: Tone.PolySynth | null = null;
@@ -649,6 +756,15 @@ export function createTornusAudio(): TornusAudio {
 
   function flushPendingSpeech(): void {
     speaking = false;
+    const stops = Array.from(activeNeuralStops);
+    activeNeuralStops.clear();
+    for (const stop of stops) {
+      try {
+        stop();
+      } catch {
+        // Ignore teardown races
+      }
+    }
     const cbs = Array.from(activeEndCallbacks);
     activeEndCallbacks.clear();
     for (const cb of cbs) {
@@ -849,12 +965,67 @@ export function createTornusAudio(): TornusAudio {
         }
       });
     },
+    updateListener(camera: THREE.Camera) {
+      if (!camera) return;
+      camera.getWorldPosition(listenerPos);
+      camera.getWorldQuaternion(listenerQuat);
+      listenerForward.set(0, 0, -1).applyQuaternion(listenerQuat).normalize();
+      listenerUp.set(0, 1, 0).applyQuaternion(listenerQuat).normalize();
+      if (!unlocked) return;
+      try {
+        const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
+        const l = rawCtx?.listener;
+        if (!l) return;
+        const now = rawCtx.currentTime;
+        if (l.positionX) {
+          l.positionX.setValueAtTime(listenerPos.x, now);
+          l.positionY.setValueAtTime(listenerPos.y, now);
+          l.positionZ.setValueAtTime(listenerPos.z, now);
+          l.forwardX.setValueAtTime(listenerForward.x, now);
+          l.forwardY.setValueAtTime(listenerForward.y, now);
+          l.forwardZ.setValueAtTime(listenerForward.z, now);
+          l.upX.setValueAtTime(listenerUp.x, now);
+          l.upY.setValueAtTime(listenerUp.y, now);
+          l.upZ.setValueAtTime(listenerUp.z, now);
+        } else if (typeof (l as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition === "function") {
+          (l as unknown as { setPosition: (x: number, y: number, z: number) => void }).setPosition(
+            listenerPos.x,
+            listenerPos.y,
+            listenerPos.z
+          );
+          (l as unknown as { setOrientation?: (...a: number[]) => void }).setOrientation?.(
+            listenerForward.x,
+            listenerForward.y,
+            listenerForward.z,
+            listenerUp.x,
+            listenerUp.y,
+            listenerUp.z
+          );
+        }
+      } catch {
+        // Ignore listener update errors before audio unlock
+      }
+    },
     speak(text: string, opts?: SpeakOptions): Promise<void> {
       const clean = String(text ?? "").trim();
       if (clean) recordCue(`speech:${clean.slice(0, 20)}`);
-      if (!clean || muted || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      const emitEnvelope = (frame: SpeechEnvelopeFrame) => {
+        try {
+          opts?.onEnvelope?.(frame);
+        } catch {
+          // Ignore callback error
+        }
+        try {
+          opts?.humanoid?.setSpeechEnvelope?.(frame);
+        } catch {
+          // Ignore humanoid envelope error
+        }
+      };
+
+      if (!clean || muted || typeof window === "undefined") {
         try {
           opts?.onStart?.();
+          emitEnvelope({ ...ZERO_ENVELOPE });
           opts?.onEnd?.();
         } catch {
           // Ignore
@@ -864,18 +1035,136 @@ export function createTornusAudio(): TornusAudio {
       if (opts?.interrupt) {
         flushPendingSpeech();
       }
+
+      const canUseNeuralTts =
+        !opts?.preferBrowserSpeech &&
+        !window.__TORNUS_STANDALONE__ &&
+        typeof fetch === "function";
+
+      const speakViaBrowserFallback = (): Promise<void> => {
+        if (!("speechSynthesis" in window)) {
+          try {
+            opts?.onStart?.();
+            emitEnvelope({ ...ZERO_ENVELOPE });
+            opts?.onEnd?.();
+          } catch {
+            // Ignore
+          }
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          let settled = false;
+          let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+          let fallbackRaf = 0;
+          let phase = 0;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (fallbackRaf) cancelAnimationFrame(fallbackRaf);
+            if (safetyTimer) {
+              clearTimeout(safetyTimer);
+              safetyTimer = null;
+            }
+            activeEndCallbacks.delete(finish);
+            speaking = activeEndCallbacks.size > 0;
+            emitEnvelope({ ...ZERO_ENVELOPE });
+            try {
+              opts?.onEnd?.();
+            } catch {
+              // Ignore
+            }
+            resolve();
+          };
+
+          try {
+            const utter = new SpeechSynthesisUtterance(clean);
+            utter.pitch = opts?.pitch ?? 1.0;
+            utter.rate = opts?.rate ?? 1.02;
+            utter.volume = 0.78;
+            activeEndCallbacks.add(finish);
+            utter.onstart = () => {
+              speaking = true;
+              try {
+                opts?.onStart?.();
+              } catch {
+                // Ignore
+              }
+              const pumpFallback = () => {
+                if (settled) return;
+                phase += 0.24;
+                const amp = Math.max(0, Math.min(1, 0.38 + Math.sin(phase) * 0.26 + Math.sin(phase * 2.3) * 0.16));
+                emitEnvelope({
+                  amplitude: amp,
+                  jawOpen: amp * 0.85,
+                  aa: amp * 0.75,
+                  ee: amp * 0.28,
+                  oh: amp * 0.42,
+                  ou: amp * 0.18,
+                  speaking: true,
+                });
+                fallbackRaf = requestAnimationFrame(pumpFallback);
+              };
+              fallbackRaf = requestAnimationFrame(pumpFallback);
+            };
+            utter.onend = finish;
+            utter.onerror = finish;
+            const words = clean.split(/\s+/).filter(Boolean).length;
+            const maxMs = Math.max(4500, Math.round((words / Math.max(0.5, utter.rate)) * 850 + 3500));
+            safetyTimer = setTimeout(finish, maxMs);
+            window.speechSynthesis.speak(utter);
+          } catch {
+            finish();
+          }
+        });
+      };
+
+      if (!canUseNeuralTts) {
+        return speakViaBrowserFallback();
+      }
+
       return new Promise<void>((resolve) => {
         let settled = false;
+        let stopped = false;
+        let rafId = 0;
         let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+        let srcNode: AudioBufferSourceNode | null = null;
+        let filterNode: BiquadFilterNode | null = null;
+        let gainNode: GainNode | null = null;
+        let pannerNode: PannerNode | null = null;
+        let analyserNode: AnalyserNode | null = null;
+        const abortCtrl = new AbortController();
+
+        const cleanupNodes = () => {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          try { srcNode?.stop(); } catch { /* ignore */ }
+          try { srcNode?.disconnect(); } catch { /* ignore */ }
+          try { filterNode?.disconnect(); } catch { /* ignore */ }
+          try { gainNode?.disconnect(); } catch { /* ignore */ }
+          try { pannerNode?.disconnect(); } catch { /* ignore */ }
+          try { analyserNode?.disconnect(); } catch { /* ignore */ }
+          srcNode = null;
+          filterNode = null;
+          gainNode = null;
+          pannerNode = null;
+          analyserNode = null;
+        };
+
         const finish = () => {
           if (settled) return;
           settled = true;
+          stopped = true;
           if (safetyTimer) {
             clearTimeout(safetyTimer);
             safetyTimer = null;
           }
+          activeNeuralStops.delete(cancelSelf);
           activeEndCallbacks.delete(finish);
+          cleanupNodes();
           speaking = activeEndCallbacks.size > 0;
+          emitEnvelope({ ...ZERO_ENVELOPE });
           try {
             opts?.onEnd?.();
           } catch {
@@ -884,29 +1173,153 @@ export function createTornusAudio(): TornusAudio {
           resolve();
         };
 
-        try {
-          const utter = new SpeechSynthesisUtterance(clean);
-          utter.pitch = opts?.pitch ?? 1.0;
-          utter.rate = opts?.rate ?? 1.02;
-          utter.volume = 0.75;
-          activeEndCallbacks.add(finish);
-          utter.onstart = () => {
+        const cancelSelf = () => {
+          stopped = true;
+          try { abortCtrl.abort(); } catch { /* ignore */ }
+          finish();
+        };
+
+        activeEndCallbacks.add(finish);
+        activeNeuralStops.add(cancelSelf);
+
+        void (async () => {
+          try {
+            const resp = await fetch("/api/npc/tts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                text: clean,
+                voice: opts?.voice,
+                voiceBlend: opts?.voiceBlend,
+                voiceStyle: opts?.voiceStyle,
+                character: opts?.character ?? opts?.humanoid?.group?.name,
+                rate: opts?.rate,
+              }),
+              signal: abortCtrl.signal,
+            });
+            if (stopped || muted) {
+              finish();
+              return;
+            }
+            if (!resp.ok) {
+              throw new Error(`TTS HTTP ${resp.status}`);
+            }
+            const wavBytes = await resp.arrayBuffer();
+            if (stopped || muted) {
+              finish();
+              return;
+            }
+            const audioOk = await ensureAudio();
+            if (!audioOk || stopped || muted) {
+              throw new Error("AudioContext unavailable");
+            }
+            const rawCtx = Tone.getContext().rawContext as AudioContext;
+            const decoded = await rawCtx.decodeAudioData(wavBytes.slice(0));
+            if (stopped || muted) {
+              finish();
+              return;
+            }
+
+            const src = rawCtx.createBufferSource();
+            src.buffer = decoded;
+            srcNode = src;
+
+            const filter = rawCtx.createBiquadFilter();
+            filter.type = "lowpass";
+            filter.frequency.value = underwater ? 640 : 14000;
+            filter.Q.value = 0.7;
+            filterNode = filter;
+
+            const gain = rawCtx.createGain();
+            gain.gain.value = underwater ? 0.35 : 0.96;
+            gainNode = gain;
+
+            const analyser = rawCtx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.55;
+            analyserNode = analyser;
+
+            const speakerPos = new THREE.Vector3();
+            const hasSpatial = resolveVec3Position(opts?.sourceObject, opts?.humanoid, opts?.position, speakerPos);
+
+            src.connect(filter);
+            filter.connect(gain);
+            gain.connect(analyser);
+
+            if (hasSpatial && typeof rawCtx.createPanner === "function") {
+              const panner = rawCtx.createPanner();
+              panner.panningModel = "HRTF";
+              panner.distanceModel = "inverse";
+              panner.refDistance = 2.4;
+              panner.maxDistance = 65;
+              panner.rolloffFactor = 1.1;
+              panner.coneInnerAngle = 360;
+              panner.coneOuterAngle = 360;
+              pannerNode = panner;
+              const now = rawCtx.currentTime;
+              if (panner.positionX) {
+                panner.positionX.setValueAtTime(speakerPos.x, now);
+                panner.positionY.setValueAtTime(speakerPos.y, now);
+                panner.positionZ.setValueAtTime(speakerPos.z, now);
+              } else {
+                panner.setPosition(speakerPos.x, speakerPos.y, speakerPos.z);
+              }
+              analyser.connect(panner);
+              panner.connect(rawCtx.destination);
+            } else {
+              analyser.connect(rawCtx.destination);
+            }
+
+            const bins = new Uint8Array(analyser.frequencyBinCount);
+            const pump = () => {
+              if (settled || stopped) return;
+              if (pannerNode && resolveVec3Position(opts?.sourceObject, opts?.humanoid, opts?.position, speakerPos)) {
+                const now = rawCtx.currentTime;
+                if (pannerNode.positionX) {
+                  pannerNode.positionX.setValueAtTime(speakerPos.x, now);
+                  pannerNode.positionY.setValueAtTime(speakerPos.y, now);
+                  pannerNode.positionZ.setValueAtTime(speakerPos.z, now);
+                } else {
+                  pannerNode.setPosition(speakerPos.x, speakerPos.y, speakerPos.z);
+                }
+                const dist = listenerPos.distanceTo(speakerPos);
+                const acoustics = computeAcousticPropagation({
+                  distanceMeters: dist,
+                  underwater,
+                  strength: 0.9,
+                });
+                filter.frequency.setValueAtTime(acoustics.lowpassCutoffHz, now);
+              }
+              analyser.getByteFrequencyData(bins);
+              const env = computeSpeechEnvelopeFromSpectrum(bins, rawCtx.sampleRate, analyser.fftSize);
+              emitEnvelope(env);
+              rafId = requestAnimationFrame(pump);
+            };
+
+            src.onended = finish;
             speaking = true;
             try {
               opts?.onStart?.();
             } catch {
               // Ignore
             }
-          };
-          utter.onend = finish;
-          utter.onerror = finish;
-          const words = clean.split(/\s+/).filter(Boolean).length;
-          const maxMs = Math.max(4500, Math.round((words / Math.max(0.5, utter.rate)) * 850 + 3500));
-          safetyTimer = setTimeout(finish, maxMs);
-          window.speechSynthesis.speak(utter);
-        } catch {
-          finish();
-        }
+            const durMs = Math.max(1200, Math.round(decoded.duration * 1000) + 1500);
+            safetyTimer = setTimeout(finish, durMs);
+            src.start(0);
+            rafId = requestAnimationFrame(pump);
+          } catch {
+            if (stopped || settled) {
+              finish();
+              return;
+            }
+            // Fall back cleanly to Web Speech if neural TTS endpoint is offline or AudioContext is still locked
+            activeNeuralStops.delete(cancelSelf);
+            activeEndCallbacks.delete(finish);
+            cleanupNodes();
+            settled = true;
+            void speakViaBrowserFallback().then(() => resolve());
+          }
+        })();
       });
     },
     isSpeaking() {

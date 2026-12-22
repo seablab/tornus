@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import * as esbuild from "esbuild";
-import type { AssetKind, AssetResolution, ResolvedAssetBundle } from "./assetBridge";
+import type { AssetKind, AssetProviderId, AssetResolution, ResolvedAssetBundle } from "./assetBridge";
 
 export const STANDALONE_HTML_HARD_LIMIT_BYTES = 12 * 1024 * 1024; // Strict <12 MB ceiling
 export const STANDALONE_HTML_DEFAULT_MAX_BYTES = Math.floor(11.5 * 1024 * 1024); // 11.5 MB default budget
@@ -50,7 +50,7 @@ interface PackedGltfDescriptor {
 
 interface PackedBundleManifestEntry {
   id: string;
-  provider: "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
+  provider: AssetProviderId;
   kind: AssetKind;
   name: string;
   resolution: AssetResolution;
@@ -765,6 +765,7 @@ export async function exportStandaloneWorldHtml(
     model: 1,
     image: 2,
     texture: 3,
+    motion: 4,
   };
 
   const preparedCandidates: Array<PreparedCandidateBundle & { primaryScenario: boolean }> = [];

@@ -226,6 +226,7 @@ export class TornusCore implements TornusRuntime {
   private readonly stateRegistry = new PersistentModuleStateRegistry();
   private readonly worldLabels = new Set<ActiveWorldLabelRecord>();
   private readonly internalSplats: InternalTornusSplatsBridge;
+  private readonly postRenderHooks: Array<() => void> = [];
   private touchOverlay: TouchControlsOverlay | null = null;
 
   // Persistent player camera rig (survives every HMR hot-swap!)
@@ -752,7 +753,10 @@ export class TornusCore implements TornusRuntime {
   }
 
   createHumanoid(opts?: HumanoidOptions): HumanoidHandle {
-    return buildHumanoid(opts);
+    return buildHumanoid(opts, {
+      materials: this.materials,
+      getTerrainHeight: (x, z) => this.getTerrainHeight(x, z),
+    });
   }
 
   createFirstPersonWeapon(opts: FirstPersonWeaponOptions): FirstPersonWeaponHandle {
@@ -2071,6 +2075,310 @@ export class TornusCore implements TornusRuntime {
     this.camera.updateMatrixWorld();
   }
 
+  /**
+   * Capture the live WebGPU (or 2D-takeover overlay) canvas synchronously inside the active animation frame
+   * right after `graphics.render()` completes, before WebGPU presents and clears the swapchain.
+   */
+  private captureLiveCanvasAfterRender(
+    targetWidth: number,
+    targetHeight: number
+  ): Promise<{
+    width: number;
+    height: number;
+    imageBase64: string;
+    rgbaBase64: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        reject(new Error("Timed out waiting for live render frame capture."));
+      }, 8_000);
+
+      const grab = () => {
+        window.clearTimeout(timeout);
+        try {
+          let srcCanvas: HTMLCanvasElement = this.canvas;
+          if (this.webglCanvasHidden && this.overlayRoot) {
+            const overlayCanvas = this.overlayRoot.querySelector("canvas");
+            if (overlayCanvas instanceof HTMLCanvasElement && overlayCanvas.width > 0 && overlayCanvas.height > 0) {
+              srcCanvas = overlayCanvas;
+            }
+          }
+          const w = Math.max(64, Math.min(960, Math.round(targetWidth)));
+          const h = Math.max(48, Math.min(540, Math.round(targetHeight)));
+          const off = document.createElement("canvas");
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext("2d", { willReadFrequently: true });
+          if (!ctx) {
+            reject(new Error("Failed to acquire 2D canvas context for render probe."));
+            return;
+          }
+          ctx.drawImage(srcCanvas, 0, 0, w, h);
+          const rgba = ctx.getImageData(0, 0, w, h).data;
+          let bin = "";
+          const chunk = 0x8000;
+          for (let i = 0; i < rgba.length; i += chunk) {
+            bin += String.fromCharCode.apply(null, Array.from(rgba.subarray(i, i + chunk)));
+          }
+          const dataUrl = off.toDataURL("image/png");
+          const comma = dataUrl.indexOf(",");
+          resolve({
+            width: w,
+            height: h,
+            imageBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+            rgbaBase64: btoa(bin),
+          });
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+
+      if (this.webglCanvasHidden) {
+        requestAnimationFrame(() => grab());
+      } else {
+        this.postRenderHooks.push(grab);
+      }
+    });
+  }
+
+  /**
+   * Capture a structured Mode 1 visual render probe (real-time viewport, isolated Asset Bench turntable,
+   * and/or unbiased WebGPUPathTracer reference oracle) while cleanly restoring camera, HUD, and visibility.
+   */
+  async captureRenderProbe(spec?: {
+    mode?: "viewport" | "pathtrace" | "turntable";
+    camera?: { position: [number, number, number]; lookAt: [number, number, number]; fov?: number };
+    targetModule?: string;
+    samples?: number;
+    maxBounces?: number;
+    resolution?: [number, number];
+    includeReference?: boolean;
+  }): Promise<{
+    ok: boolean;
+    mode: "viewport" | "pathtrace" | "turntable";
+    width: number;
+    height: number;
+    imageBase64: string;
+    rgbaBase64: string;
+    mimeType: "image/png";
+    renderMs: number;
+    referenceImageBase64?: string;
+    referenceRgbaBase64?: string;
+    referenceSamples?: number;
+    referenceRenderMs?: number;
+    liveState: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+    error?: string;
+  }> {
+    const mode = spec?.mode ?? (spec?.targetModule ? "turntable" : "viewport");
+    const wantRef = Boolean(spec?.includeReference || mode === "pathtrace");
+    const reqW = spec?.resolution?.[0] ?? 480;
+    const reqH = spec?.resolution?.[1] ?? 270;
+    const w = Math.max(160, Math.min(640, Math.round(reqW)));
+    const h = Math.max(100, Math.min(360, Math.round(reqH)));
+    const t0 = performance.now();
+
+    // Save live camera & HUD state for guaranteed restoration
+    const prevCameraOverride = this.cameraOverrideOwner;
+    const prevActiveCamera = this.activeCamera;
+    const prevCamPos = this.camera.position.clone();
+    const prevCamQuat = this.camera.quaternion.clone();
+    const prevCamFov = this.camera.fov;
+    const wasReferenceMode = this.graphics.isReferenceMode();
+
+    const hiddenChrome: Array<{ el: HTMLElement; prevDisplay: string }> = [];
+    const hiddenObjects: Array<{ obj: THREE.Object3D; prevVisible: boolean }> = [];
+    let cameraMoved = false;
+    let isolatedModuleId: string | null = null;
+    let isolatedBoundsSummary: Record<string, unknown> | undefined;
+
+    try {
+      // Hide Tornus chrome overlays so captured pixels contain only scene output
+      for (const sel of ["#tornus-hud-host", "#world-controls-tray", "#fps-crosshair", "#controls-hint"]) {
+        const el = document.querySelector(sel);
+        if (el instanceof HTMLElement && el.style.display !== "none") {
+          hiddenChrome.push({ el, prevDisplay: el.style.display });
+          el.style.display = "none";
+        }
+      }
+
+      // Optional Asset Bench isolation: isolate a single mounted module on a clean 3/4 macro framing
+      if (spec?.targetModule && !this.webglCanvasHidden) {
+        const cleanedTarget = spec.targetModule
+          .trim()
+          .replace(/^.*\//, "")
+          .replace(/\.(ts|tsx|js|jsx)$/i, "");
+        const targetRec =
+          this.modules.get(spec.targetModule) ??
+          this.modules.get(cleanedTarget) ??
+          Array.from(this.modules.values()).find(
+            (m) => m.id.toLowerCase() === cleanedTarget.toLowerCase()
+          );
+        if (targetRec) {
+          isolatedModuleId = targetRec.id;
+          const targetBox = new THREE.Box3();
+          const scratch = new THREE.Box3();
+          for (const obj of targetRec.objects) {
+            computeVisibleSolidBounds(obj, scratch);
+            if (!scratch.isEmpty()) targetBox.union(scratch);
+          }
+
+          if (mode === "turntable") {
+            const keepLightsOnly = new Set(["lighting", "environment"]);
+            for (const rec of this.modules.values()) {
+              if (rec.id === targetRec.id) continue;
+              for (const obj of rec.objects) {
+                if (keepLightsOnly.has(rec.id)) {
+                  // Keep lights and sky dome visible so the isolated asset stays physically lit, hide non-sky geometry
+                  obj.traverse((child) => {
+                    const isLight = (child as THREE.Light).isLight;
+                    const isSky = /sky|sun|dome/i.test(child.name || "");
+                    if (!isLight && !isSky && (child as THREE.Mesh).isMesh && child.visible) {
+                      hiddenObjects.push({ obj: child, prevVisible: true });
+                      child.visible = false;
+                    }
+                  });
+                } else if (obj.visible) {
+                  hiddenObjects.push({ obj, prevVisible: true });
+                  obj.visible = false;
+                }
+              }
+            }
+          }
+
+          if (!spec.camera && !targetBox.isEmpty()) {
+            const center = targetBox.getCenter(new THREE.Vector3());
+            const size = targetBox.getSize(new THREE.Vector3());
+            const radius = Math.max(0.45, size.length() * 0.5);
+            const fov = 50;
+            const dist = (radius / Math.sin(THREE.MathUtils.degToRad(fov * 0.5))) * 1.25;
+            const dir = new THREE.Vector3(0.72, 0.34, 0.72).normalize();
+            const camPos: [number, number, number] = [
+              center.x + dir.x * dist,
+              Math.max(center.y + dir.y * dist, this.getTerrainHeight(center.x + dir.x * dist, center.z + dir.z * dist) + 0.5),
+              center.z + dir.z * dist,
+            ];
+            this.setInspectionCameraPose({
+              position: camPos,
+              lookAt: [center.x, center.y, center.z],
+              fov,
+            });
+            cameraMoved = true;
+            isolatedBoundsSummary = {
+              center: [Number(center.x.toFixed(2)), Number(center.y.toFixed(2)), Number(center.z.toFixed(2))],
+              size: [Number(size.x.toFixed(2)), Number(size.y.toFixed(2)), Number(size.z.toFixed(2))],
+            };
+          }
+        }
+      }
+
+      if (spec?.camera) {
+        this.setInspectionCameraPose(spec.camera);
+        cameraMoved = true;
+      }
+
+      // Let at least 2 animation frames settle with the updated camera/isolation
+      for (let i = 0; i < 2; i++) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      }
+
+      const rtStart = performance.now();
+      const rtShot = await this.captureLiveCanvasAfterRender(w, h);
+      const rtMs = Math.round(performance.now() - rtStart);
+
+      const liveSnap =
+        typeof (window as unknown as { __TORNUS_LIVE_SNAPSHOT__?: () => Record<string, unknown> })
+          .__TORNUS_LIVE_SNAPSHOT__ === "function"
+          ? (window as unknown as { __TORNUS_LIVE_SNAPSHOT__: () => Record<string, unknown> }).__TORNUS_LIVE_SNAPSHOT__()
+          : { mode: "world", world: this.getDiagnostics() };
+
+      let referenceImageBase64: string | undefined;
+      let referenceRgbaBase64: string | undefined;
+      let referenceSamples: number | undefined;
+      let referenceRenderMs: number | undefined;
+
+      if (wantRef && !this.webglCanvasHidden && this.graphics.isReady()) {
+        const refSamples = Math.max(4, Math.min(256, Math.round(spec?.samples ?? 32)));
+        const refBounces = Math.max(1, Math.min(8, Math.round(spec?.maxBounces ?? 4)));
+        const refStart = performance.now();
+        const refStatus = await this.graphics.renderReferenceSnapshot({
+          maxSamples: refSamples,
+          maxBounces: refBounces,
+          timeoutMs: 55_000,
+        });
+        const refShot = await this.captureLiveCanvasAfterRender(w, h);
+        referenceImageBase64 = refShot.imageBase64;
+        referenceRgbaBase64 = refShot.rgbaBase64;
+        referenceSamples = refStatus.samples;
+        referenceRenderMs = Math.round(performance.now() - refStart);
+      }
+
+      return {
+        ok: true,
+        mode,
+        width: rtShot.width,
+        height: rtShot.height,
+        imageBase64: mode === "pathtrace" && referenceImageBase64 ? referenceImageBase64 : rtShot.imageBase64,
+        rgbaBase64: rtShot.rgbaBase64,
+        mimeType: "image/png",
+        renderMs: rtMs,
+        ...(referenceImageBase64 ? { referenceImageBase64 } : {}),
+        ...(referenceRgbaBase64 ? { referenceRgbaBase64 } : {}),
+        ...(typeof referenceSamples === "number" ? { referenceSamples } : {}),
+        ...(typeof referenceRenderMs === "number" ? { referenceRenderMs } : {}),
+        liveState: liveSnap,
+        metadata: {
+          totalCaptureMs: Math.round(performance.now() - t0),
+          mountedModules: this.getMountedModules(),
+          ...(isolatedModuleId ? { isolatedModuleId, isolatedBounds: isolatedBoundsSummary } : {}),
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode,
+        width: w,
+        height: h,
+        imageBase64: "",
+        rgbaBase64: "",
+        mimeType: "image/png",
+        renderMs: Math.round(performance.now() - t0),
+        liveState: { mode: "world", world: this.getDiagnostics() },
+        metadata: {},
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (wantRef && !wasReferenceMode && this.graphics.isReferenceMode()) {
+        try {
+          await this.graphics.setReferenceMode(false);
+        } catch {
+          // ignore
+        }
+      }
+      for (const item of hiddenObjects) {
+        item.obj.visible = item.prevVisible;
+      }
+      if (cameraMoved) {
+        this.cameraOverrideOwner = prevCameraOverride;
+        this.activeCamera = prevActiveCamera;
+        this.camera.position.copy(prevCamPos);
+        this.camera.quaternion.copy(prevCamQuat);
+        if (this.camera.fov !== prevCamFov) {
+          this.camera.fov = prevCamFov;
+          this.camera.updateProjectionMatrix();
+        }
+        if (!prevCameraOverride) {
+          this.syncCamera();
+        } else {
+          this.camera.updateMatrixWorld();
+        }
+      }
+      for (const item of hiddenChrome) {
+        item.el.style.display = item.prevDisplay;
+      }
+    }
+  }
+
   private syncCamera(): void {
     this.camera.position.copy(this.playerPos);
     this.camera.rotation.set(this.pitch, this.yaw, 0, "YXZ");
@@ -2234,6 +2542,17 @@ export class TornusCore implements TornusRuntime {
 
       if (!this.webglCanvasHidden) {
         this.graphics.render(this.activeCamera);
+        if (this.postRenderHooks.length > 0) {
+          const hooks = this.postRenderHooks.splice(0, this.postRenderHooks.length);
+          for (const hook of hooks) {
+            try {
+              hook();
+            } catch {
+              // ignore capture hook errors
+            }
+          }
+        }
+        this.audio.updateListener(this.activeCamera);
         this.audio.setUnderwater(this.graphics.isUnderwater());
       }
     };

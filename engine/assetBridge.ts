@@ -3,9 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 
-export type AssetKind = "texture" | "hdri" | "model" | "image";
+export type AssetKind = "texture" | "hdri" | "model" | "image" | "motion";
 export type AssetResolution = "1k" | "2k";
-export type AssetProviderId = "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
+export type AssetProviderId =
+  | "polyhaven"
+  | "ambientcg"
+  | "paintedworlds"
+  | "wikimedia"
+  | "cmu-mocap"
+  | "makehuman";
 
 export interface AssetSearchHit {
   id: string;
@@ -48,6 +54,8 @@ export interface ResolvedAssetBundle {
     gltf?: string;
     // Generic 2D image
     image?: string;
+    // Motion capture clip (.bvh)
+    bvh?: string;
   };
   files: string[];
   totalBytes: number;
@@ -134,6 +142,31 @@ function isAllowedHuggingFaceCdnHost(host: string): boolean {
   );
 }
 
+const ALLOWED_REPO_SCOPED_PREFIXES: Record<string, readonly string[]> = {
+  "cdn.jsdelivr.net": [
+    "/gh/makehumancommunity/mpfb2@",
+    "/gh/Makehuman-2/MH2_Asset_Repository_CCO@",
+    "/gh/una-dinosauria/cmu-mocap@",
+    "/npm/three@",
+  ],
+  "raw.githubusercontent.com": [
+    "/makehumancommunity/mpfb2/",
+    "/Makehuman-2/MH2_Asset_Repository_CCO/",
+    "/una-dinosauria/cmu-mocap/",
+  ],
+};
+
+function isAllowedRepoScopedUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  const prefixes = ALLOWED_REPO_SCOPED_PREFIXES[host];
+  if (!prefixes) return false;
+  const decoded = decodeURIComponent(parsed.pathname);
+  if (decoded.includes("..") || decoded.includes("\\") || decoded.includes("\0")) {
+    return false;
+  }
+  return prefixes.some((p) => decoded.startsWith(p));
+}
+
 /** Minimal pure-Node ZIP central-directory extractor (handles STORE=0 and DEFLATE=8 with zero external deps). */
 export function extractZipEntries(zipBuf: Buffer): Array<{ name: string; data: Buffer }> {
   // Locate End of Central Directory record (0x06054b50) scanning backwards from end of file
@@ -193,10 +226,82 @@ const MIME_BY_EXT: Record<string, string> = {
   ".glb": "model/gltf-binary",
   ".bin": "application/octet-stream",
   ".json": "application/json; charset=utf-8",
+  ".obj": "text/plain; charset=utf-8",
+  ".bvh": "text/plain; charset=utf-8",
+  ".target": "text/plain; charset=utf-8",
+  ".mhclo": "text/plain; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
 };
 
 const MAX_ASSET_FILE_BYTES = 35 * 1024 * 1024; // 35 MB hard safety cap per individual file
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24h local catalog cache
+
+export interface CmuMotionCatalogEntry {
+  id: string;
+  subject: string;
+  description: string;
+  subjectSummary: string;
+}
+
+export interface CharacterBaseBundle {
+  provider: "makehuman";
+  license: "CC0 1.0 Public Domain";
+  cached: boolean;
+  resolvedAt: string;
+  urls: {
+    baseObj: string;
+    rig: string;
+    weights: string;
+    vertexGroups: string;
+    targets: Record<string, string>;
+  };
+  errors: Record<string, string>;
+}
+
+/** Semantic aliases mapped to verified clean CMU Graphics Lab MoCap `.bvh` captures. */
+export const CMU_SEMANTIC_MOTION_SLOTS: Readonly<Record<string, string>> = {
+  walk: "07_01",
+  stroll: "07_02",
+  run: "09_01",
+  jog: "02_03",
+  sit: "13_01",
+  seated_idle: "13_05",
+  idle: "13_05",
+  talk: "18_08",
+  talk_gestures: "18_08",
+  talk_walk: "18_09",
+  converse: "18_08",
+  laugh: "13_14",
+  turn: "01_01",
+};
+
+/** Parse CMU Graphics Lab `cmu-mocap-index-text.txt` into searchable motion entries. */
+export function parseCmuMocapIndex(text: string): CmuMotionCatalogEntry[] {
+  const out: CmuMotionCatalogEntry[] = [];
+  const lines = String(text ?? "").split(/\r?\n/);
+  let currentSubjectSummary = "";
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const subjMatch = line.match(/^Subject\s+#(\d+)\s*\((.+)\)$/i);
+    if (subjMatch) {
+      currentSubjectSummary = subjMatch[2].trim();
+      continue;
+    }
+    const rowMatch = line.match(/^(\d{2,3})_(\d{2})\s+(.+)$/);
+    if (!rowMatch) continue;
+    const subjNum = rowMatch[1].padStart(3, "0");
+    const id = `${rowMatch[1]}_${rowMatch[2]}`;
+    const description = rowMatch[3].trim();
+    out.push({
+      id,
+      subject: subjNum,
+      description,
+      subjectSummary: currentSubjectSummary,
+    });
+  }
+  return out;
+}
 
 export function assertAllowedUpstreamUrl(rawUrl: string): URL {
   let parsed: URL;
@@ -209,7 +314,11 @@ export function assertAllowedUpstreamUrl(rawUrl: string): URL {
     throw new Error(`Upstream asset URL must use https: (${parsed.protocol})`);
   }
   const host = parsed.hostname.toLowerCase();
-  if (!ALLOWED_UPSTREAM_HOSTS.has(host) && !isAllowedHuggingFaceCdnHost(host)) {
+  if (
+    !ALLOWED_UPSTREAM_HOSTS.has(host) &&
+    !isAllowedHuggingFaceCdnHost(host) &&
+    !isAllowedRepoScopedUrl(parsed)
+  ) {
     throw new Error(`Upstream host "${parsed.hostname}" is not in the Layer-1 Asset Bridge allowlist.`);
   }
   return parsed;
@@ -640,6 +749,94 @@ function tokenizeQuery(query: string): string[] {
   return filtered.length > 0 ? filtered : raw;
 }
 
+const GENERIC_MODEL_MODIFIER_TOKENS = new Set([
+  "vintage",
+  "antique",
+  "retro",
+  "classic",
+  "old",
+  "ancient",
+  "modern",
+  "new",
+  "small",
+  "large",
+  "big",
+  "tiny",
+  "tall",
+  "short",
+  "black",
+  "white",
+  "dark",
+  "light",
+  "brown",
+  "red",
+  "blue",
+  "green",
+  "gold",
+  "golden",
+  "silver",
+  "wooden",
+  "wood",
+  "metal",
+  "metallic",
+  "iron",
+  "steel",
+  "brass",
+  "stone",
+  "rusty",
+  "weathered",
+  "worn",
+  "dirty",
+  "clean",
+  "handheld",
+  "portable",
+  "prop",
+  "model",
+  "object",
+  "item",
+  "asset",
+  "standup",
+  "comedy",
+  "stage",
+  "historical",
+]);
+
+/**
+ * Strict relevance gate for pre-fetched 3D GLTF models so weak adjective-only or broad-head-noun
+ * Poly Haven fuzzy matches (e.g., "vintage microphone" -> "Vintage Radio Transceiver", or
+ * "stovepipe hat" -> "Fishermans Hat") are rejected rather than force-injected into a stage plan.
+ */
+export function isRelevantPreFetchModelHit(query: string, hit: AssetSearchHit): boolean {
+  if (!hit || hit.score < 30) return false;
+  const tokens = tokenizeQuery(query);
+  if (tokens.length === 0) return false;
+
+  const coreTokens = tokens.filter((t) => !GENERIC_MODEL_MODIFIER_TOKENS.has(t));
+  const required = coreTokens.length > 0 ? coreTokens : tokens;
+
+  const haystackWords = new Set(
+    [hit.id, hit.name, ...(hit.tags ?? []), ...(hit.categories ?? [])]
+      .join(" ")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter(Boolean)
+  );
+  const haystackJoined = Array.from(haystackWords).join(" ");
+
+  const tokenMatches = (tok: string): boolean => {
+    if (haystackWords.has(tok)) return true;
+    // Handle simple singular/plural stems (e.g., barrels <-> barrel, lamps <-> lamp)
+    if (tok.endsWith("s") && tok.length > 3 && haystackWords.has(tok.slice(0, -1))) return true;
+    if (haystackWords.has(`${tok}s`)) return true;
+    // Allow substring match inside compound slugs only for specific >=4-char nouns
+    if (tok.length >= 4 && haystackJoined.includes(tok)) return true;
+    return false;
+  };
+
+  return required.every(tokenMatches);
+}
+
 export function scoreCatalogEntry(
   id: string,
   entry: PolyHavenCatalogEntry,
@@ -758,6 +955,10 @@ export class AssetBridge {
     fetchedAt: number;
     data: Record<string, PaintedWorldsCatalogEntry>;
   } | null = null;
+  private cmuCatalogCache: {
+    fetchedAt: number;
+    entries: CmuMotionCatalogEntry[];
+  } | null = null;
 
   constructor(rootDir: string) {
     this.cacheRoot = path.join(rootDir, ".tornus-cache", "assets");
@@ -791,6 +992,20 @@ export class AssetBridge {
         name: "Wikimedia Commons (Open CC / Public Domain Images)",
         kinds: ["image"],
         license: "CC / Public Domain (attribution included)",
+        requiresKey: false,
+      },
+      {
+        id: "cmu-mocap",
+        name: "CMU Graphics Lab Motion Capture Database (2,500+ Public BVH Clips)",
+        kinds: ["motion"],
+        license: "Public Research / Free Use (CMU Graphics Lab)",
+        requiresKey: false,
+      },
+      {
+        id: "makehuman",
+        name: "MakeHuman MPFB2 Parametric Human Data (CC0 Base Mesh, Game Rig, Weights & Morph Targets)",
+        kinds: ["model"],
+        license: "CC0 1.0 Public Domain",
         requiresKey: false,
       },
     ];
@@ -916,7 +1131,7 @@ export class AssetBridge {
     query: string,
     kind: AssetKind = "texture",
     limit = 6,
-    opts?: { maxPolycount?: number; provider?: AssetProviderId | "auto" }
+    opts?: { maxPolycount?: number; provider?: AssetProviderId | "auto"; allowPopularFallback?: boolean }
   ): Promise<AssetSearchHit[]> {
     const cleanQuery = query.trim();
     const clampedLimit = Math.max(1, Math.min(20, Math.round(limit)));
@@ -924,6 +1139,10 @@ export class AssetBridge {
 
     if (kind === "image") {
       return this.searchWikimediaImages(cleanQuery || "landscape", clampedLimit);
+    }
+
+    if (kind === "motion" || provider === "cmu-mocap") {
+      return this.searchCmuMotions(cleanQuery || "walk", clampedLimit);
     }
 
     if (kind === "texture" && provider === "ambientcg") {
@@ -986,7 +1205,8 @@ export class AssetBridge {
     }
 
     // Graceful fallback: if strict keyword query yields 0 hits, return top popular entries of that kind
-    if (hits.length === 0 && cleanQuery) {
+    // (disabled during Pre-Build Grounding preFetch so unrelated popular props are never injected).
+    if (hits.length === 0 && cleanQuery && opts?.allowPopularFallback !== false) {
       return this.search("", kind, clampedLimit, opts);
     }
     return hits.slice(0, clampedLimit);
@@ -1517,6 +1737,10 @@ export class AssetBridge {
       return this.resolveWikimediaImage(opts.id, opts.query);
     }
 
+    if (kind === "motion" || opts.provider === "cmu-mocap") {
+      return this.resolveCmuMotion(opts.id, opts.query);
+    }
+
     if (kind === "texture" && opts.provider === "ambientcg") {
       let acgId = (opts.id ?? "").trim();
       if (!acgId) {
@@ -1790,6 +2014,238 @@ export class AssetBridge {
     };
   }
 
+  private async getCmuMocapCatalog(): Promise<CmuMotionCatalogEntry[]> {
+    if (this.cmuCatalogCache && Date.now() - this.cmuCatalogCache.fetchedAt < CATALOG_TTL_MS) {
+      return this.cmuCatalogCache.entries;
+    }
+    const diskPath = path.join(this.cacheRoot, "catalogs", "cmu_mocap_index.txt");
+    if (fs.existsSync(diskPath)) {
+      const stat = fs.statSync(diskPath);
+      if (Date.now() - stat.mtimeMs < CATALOG_TTL_MS) {
+        const entries = parseCmuMocapIndex(fs.readFileSync(diskPath, "utf-8"));
+        this.cmuCatalogCache = { fetchedAt: stat.mtimeMs, entries };
+        return entries;
+      }
+    }
+    const url = "https://cdn.jsdelivr.net/gh/una-dinosauria/cmu-mocap@master/cmu-mocap-index-text.txt";
+    assertAllowedUpstreamUrl(url);
+    const resp = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT, Accept: "text/plain" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!resp.ok) {
+      if (fs.existsSync(diskPath)) {
+        const stale = parseCmuMocapIndex(fs.readFileSync(diskPath, "utf-8"));
+        this.cmuCatalogCache = { fetchedAt: Date.now(), entries: stale };
+        return stale;
+      }
+      throw new Error(`CMU MoCap index fetch failed (${resp.status})`);
+    }
+    const text = await resp.text();
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    fs.writeFileSync(diskPath, text, "utf-8");
+    const entries = parseCmuMocapIndex(text);
+    this.cmuCatalogCache = { fetchedAt: Date.now(), entries };
+    return entries;
+  }
+
+  private async searchCmuMotions(query: string, limit: number): Promise<AssetSearchHit[]> {
+    const clean = query.trim().toLowerCase();
+    const entries = await this.getCmuMocapCatalog();
+    const aliasId = CMU_SEMANTIC_MOTION_SLOTS[clean.replace(/[\s-]+/g, "_")];
+    const tokens = tokenizeQuery(clean);
+    const scored: AssetSearchHit[] = [];
+
+    for (const e of entries) {
+      let score = 0;
+      if (aliasId && e.id === aliasId) score += 200;
+      if (e.id === clean) score += 220;
+      const descLow = e.description.toLowerCase();
+      const subjLow = e.subjectSummary.toLowerCase();
+      let matched = 0;
+      for (const tok of tokens) {
+        if (descLow.includes(tok)) {
+          score += 24;
+          matched++;
+        } else if (subjLow.includes(tok)) {
+          score += 12;
+          matched++;
+        }
+      }
+      if (tokens.length > 1 && matched === tokens.length) score += 20;
+      if (score <= 0 && clean) continue;
+      scored.push({
+        id: e.id,
+        provider: "cmu-mocap",
+        kind: "motion",
+        name: `${e.id}: ${e.description}`,
+        description: e.subjectSummary ? `${e.description} (${e.subjectSummary})` : e.description,
+        tags: tokenizeQuery(`${e.description} ${e.subjectSummary}`),
+        categories: ["mocap", "bvh", `subject-${e.subject}`],
+        license: "Public Research / Free Use (CMU Graphics Lab)",
+        attribution: "CMU Graphics Lab Motion Capture Database (BVH via cgspeed/una-dinosauria)",
+        score: score || 10,
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    return scored.slice(0, limit);
+  }
+
+  private async resolveCmuMotion(idOrSlot?: string, query?: string): Promise<ResolvedAssetBundle> {
+    const rawKey = (idOrSlot || query || "walk").trim().toLowerCase();
+    const normalizedSlot = rawKey.replace(/[\s-]+/g, "_");
+    let clipId = CMU_SEMANTIC_MOTION_SLOTS[normalizedSlot] ?? "";
+
+    if (!clipId && /^\d{2,3}_\d{2}$/.test(rawKey)) {
+      clipId = rawKey;
+    }
+    let metaName = clipId;
+    if (!clipId) {
+      const hits = await this.searchCmuMotions(query || rawKey, 3);
+      if (hits.length === 0) {
+        clipId = CMU_SEMANTIC_MOTION_SLOTS.walk;
+      } else {
+        clipId = hits[0].id;
+        metaName = hits[0].name;
+      }
+    }
+
+    const parts = clipId.split("_");
+    const subjectDir = parts[0].padStart(3, "0");
+    const safeFile = `${sanitizeSegment(clipId)}.bvh`;
+    const relPath = `cmu-mocap/${subjectDir}/${safeFile}`;
+    const url = `https://cdn.jsdelivr.net/gh/una-dinosauria/cmu-mocap@master/data/${subjectDir}/${safeFile}`;
+    const dl = await this.downloadToCache(url, relPath);
+
+    return {
+      id: clipId,
+      provider: "cmu-mocap",
+      kind: "motion",
+      name: metaName || `CMU ${clipId}`,
+      resolution: "1k",
+      license: "Public Research / Free Use (CMU Graphics Lab)",
+      attribution: "CMU Graphics Lab Motion Capture Database",
+      cached: dl.fromCache,
+      resolvedAt: new Date().toISOString(),
+      urls: {
+        bvh: this.toPublicFileUrl(dl.relPath),
+      },
+      files: [dl.relPath],
+      totalBytes: dl.bytes,
+    };
+  }
+
+  /**
+   * Fetch and locally cache MakeHuman MPFB2 CC0 1.0 parametric human base data
+   * (`base.obj`, `rig.game_engine.json`, `weights.game_engine.json`, `basemesh_vertex_groups.json`)
+   * plus requested `.target.gz` morph deltas (gunzipped cleanly in Node to plain text `.target`).
+   * Zero custom hosting: pulls directly from `cdn.jsdelivr.net/gh/makehumancommunity/mpfb2@master/`.
+   */
+  async resolveMakeHumanBundle(targetRelPaths: string[] = []): Promise<CharacterBaseBundle> {
+    const baseCdn = "https://cdn.jsdelivr.net/gh/makehumancommunity/mpfb2@master/src/mpfb/data";
+    const coreSpecs = [
+      { key: "baseObj" as const, upstream: `${baseCdn}/3dobjs/base.obj`, rel: "makehuman/base.obj" },
+      { key: "rig" as const, upstream: `${baseCdn}/rigs/standard/rig.game_engine.json`, rel: "makehuman/rig.game_engine.json" },
+      { key: "weights" as const, upstream: `${baseCdn}/rigs/standard/weights.game_engine.json`, rel: "makehuman/weights.game_engine.json" },
+      { key: "vertexGroups" as const, upstream: `${baseCdn}/mesh_metadata/basemesh_vertex_groups.json`, rel: "makehuman/basemesh_vertex_groups.json" },
+    ];
+
+    const coreResults = await Promise.all(
+      coreSpecs.map(async (spec) => {
+        const dl = await this.downloadToCache(spec.upstream, spec.rel);
+        return { key: spec.key, url: this.toPublicFileUrl(dl.relPath), fromCache: dl.fromCache };
+      })
+    );
+
+    const urls = {
+      baseObj: "",
+      rig: "",
+      weights: "",
+      vertexGroups: "",
+      targets: {} as Record<string, string>,
+    };
+    let allCached = true;
+    for (const r of coreResults) {
+      urls[r.key] = r.url;
+      if (!r.fromCache) allCached = false;
+    }
+
+    const errors: Record<string, string> = {};
+    const cleanTargets = Array.from(
+      new Set(
+        targetRelPaths
+          .map((t) => String(t || "").trim().replace(/^\/+/, ""))
+          .filter((t) => /^[a-z0-9/_-]+\.target(?:\.gz)?$/i.test(t) && !t.includes(".."))
+      )
+    ).slice(0, 32);
+
+    const rawFallbackCdn = "https://raw.githubusercontent.com/makehumancommunity/mpfb2/master/src/mpfb/data";
+    const fetchOneTarget = async (rawRel: string): Promise<void> => {
+      const gzRel = rawRel.endsWith(".gz") ? rawRel : `${rawRel}.gz`;
+      const plainRel = gzRel.replace(/\.gz$/i, "");
+      const cacheRel = `makehuman/targets/${plainRel}`;
+      const cacheAbs = resolveSafeCachePath(this.cacheRoot, cacheRel);
+
+      if (fs.existsSync(cacheAbs) && fs.statSync(cacheAbs).size > 0) {
+        urls.targets[plainRel] = this.toPublicFileUrl(cacheRel);
+        return;
+      }
+
+      allCached = false;
+      const candidates = [`${baseCdn}/targets/${gzRel}`, `${rawFallbackCdn}/targets/${gzRel}`];
+      let lastErr = "fetch failed";
+      for (const upstreamUrl of candidates) {
+        try {
+          assertAllowedUpstreamUrl(upstreamUrl);
+          const resp = await fetch(upstreamUrl, {
+            headers: { "User-Agent": USER_AGENT },
+            redirect: "follow",
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (!resp.ok) {
+            lastErr = `HTTP ${resp.status}`;
+            continue;
+          }
+          if (resp.url) assertAllowedUpstreamUrl(resp.url);
+          const rawBuf = Buffer.from(await resp.arrayBuffer());
+          const plainBuf =
+            rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
+              ? zlib.gunzipSync(rawBuf)
+              : rawBuf;
+          fs.mkdirSync(path.dirname(cacheAbs), { recursive: true });
+          const tmp = `${cacheAbs}.${process.pid}.tmp`;
+          fs.writeFileSync(tmp, plainBuf);
+          fs.renameSync(tmp, cacheAbs);
+          urls.targets[plainRel] = this.toPublicFileUrl(cacheRel);
+          return;
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+      errors[plainRel] = lastErr;
+    };
+
+    // Pace target fetches at concurrency=4 to avoid CDN burst 403/429 throttling
+    const queue = [...cleanTargets];
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (next) await fetchOneTarget(next);
+      }
+    });
+    await Promise.all(workers);
+
+    return {
+      provider: "makehuman",
+      license: "CC0 1.0 Public Domain",
+      cached: allCached,
+      resolvedAt: new Date().toISOString(),
+      urls,
+      errors,
+    };
+  }
+
   /**
    * Batch resolve a named dictionary of PBR textures, GLTF models, HDRIs, and images in parallel
    * so any wrapped WebGPU / Three.js app can hydrate an entire AAA palette in a single request.
@@ -1861,11 +2317,13 @@ export class AssetBridge {
             const hits = await this.search(req.query, req.kind, 3, {
               maxPolycount: req.maxPolycount,
               provider: req.provider,
+              allowPopularFallback: false,
             });
             if (hits.length === 0) return null;
-            // Require a reasonable relevance score for Poly Haven models so unrelated props aren't force-injected
+            // Require strict core-noun relevance for Poly Haven models so unrelated props (like Fisherman's Hat
+            // for "stovepipe hat" or Vintage Radio Transceiver for "vintage microphone") are never force-injected.
             const top = hits[0];
-            if (req.kind === "model" && top.score < 22) return null;
+            if (req.kind === "model" && !isRelevantPreFetchModelHit(req.query, top)) return null;
             const bundle = await this.resolve({
               id: top.id,
               query: req.query,

@@ -1,6 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 
+export type VisionCriticProvider =
+  | "auto"
+  | "none"
+  | "gemini"
+  | "openai"
+  | "anthropic"
+  | "openai-compatible";
+
+export interface VisionCriticConfig {
+  provider: VisionCriticProvider;
+  resolvedProvider: "none" | "gemini" | "openai" | "anthropic" | "openai-compatible";
+  apiKey: string;
+  baseUrl?: string;
+  model: string;
+}
+
 export interface TornusConfig {
   baseUrl: string;
   apiKey: string;
@@ -11,6 +27,7 @@ export interface TornusConfig {
   reasoningEffort: "low" | "high" | "max";
   maxTokens: number;
   targetMaxContextTokens: number;
+  visionCritic?: VisionCriticConfig;
 }
 
 function loadDotEnv(filePath: string): Record<string, string> {
@@ -58,6 +75,55 @@ export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
     Number(get("TORNUS_TARGET_CONTEXT_TOKENS", "1850000")) || 1_850_000
   );
 
+  const rawVisionProvider = get("TORNUS_VISION_PROVIDER", "auto").toLowerCase();
+  const visionProvider: VisionCriticProvider =
+    rawVisionProvider === "none" ||
+    rawVisionProvider === "gemini" ||
+    rawVisionProvider === "openai" ||
+    rawVisionProvider === "anthropic" ||
+    rawVisionProvider === "openai-compatible"
+      ? rawVisionProvider
+      : "auto";
+  const explicitVisionKey = get("TORNUS_VISION_API_KEY");
+  const explicitVisionUrl = get("TORNUS_VISION_BASE_URL").replace(/\/+$/, "") || undefined;
+  const explicitVisionModel = get("TORNUS_VISION_MODEL");
+  const geminiKey = get("GEMINI_API_KEY") || get("GOOGLE_API_KEY");
+  const openaiKey = get("OPENAI_API_KEY");
+  const anthropicKey = get("ANTHROPIC_API_KEY");
+
+  let resolvedVisionProvider: VisionCriticConfig["resolvedProvider"] = "none";
+  let resolvedVisionKey = "";
+  let resolvedVisionModel = explicitVisionModel;
+
+  if (visionProvider === "none") {
+    resolvedVisionProvider = "none";
+  } else if (visionProvider === "openai-compatible" || (visionProvider === "auto" && explicitVisionUrl)) {
+    resolvedVisionProvider = "openai-compatible";
+    resolvedVisionKey = explicitVisionKey || openaiKey;
+    resolvedVisionModel = explicitVisionModel || "gpt-4o-mini";
+  } else if (visionProvider === "gemini" || (visionProvider === "auto" && geminiKey)) {
+    const key = explicitVisionKey || geminiKey;
+    if (key) {
+      resolvedVisionProvider = "gemini";
+      resolvedVisionKey = key;
+      resolvedVisionModel = explicitVisionModel || "gemini-2.5-flash";
+    }
+  } else if (visionProvider === "openai" || (visionProvider === "auto" && openaiKey)) {
+    const key = explicitVisionKey || openaiKey;
+    if (key) {
+      resolvedVisionProvider = "openai";
+      resolvedVisionKey = key;
+      resolvedVisionModel = explicitVisionModel || "gpt-4o-mini";
+    }
+  } else if (visionProvider === "anthropic" || (visionProvider === "auto" && anthropicKey)) {
+    const key = explicitVisionKey || anthropicKey;
+    if (key) {
+      resolvedVisionProvider = "anthropic";
+      resolvedVisionKey = key;
+      resolvedVisionModel = explicitVisionModel || "claude-sonnet-4-20250514";
+    }
+  }
+
   return {
     baseUrl: get("SUBQ_BASE_URL", "https://api.subq.ai").replace(/\/+$/, ""),
     apiKey: get("SUBQ_API_KEY", ""),
@@ -68,6 +134,13 @@ export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
     reasoningEffort,
     maxTokens,
     targetMaxContextTokens,
+    visionCritic: {
+      provider: visionProvider,
+      resolvedProvider: resolvedVisionProvider,
+      apiKey: resolvedVisionKey,
+      ...(explicitVisionUrl ? { baseUrl: explicitVisionUrl } : {}),
+      model: resolvedVisionModel || "",
+    },
   };
 }
 

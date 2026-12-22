@@ -78,11 +78,18 @@ export type {
   FirstPersonWeaponOptions,
   FirstPersonWeaponUpdateState,
   HumanoidAnimationMode,
+  HumanoidAppearanceOptions,
   HumanoidEquipmentKind,
+  HumanoidFaceMorphs,
+  HumanoidFacialHairStyle,
+  HumanoidGarmentPreset,
+  HumanoidHairStyle,
   HumanoidHandle,
   HumanoidHeadgear,
+  HumanoidMotionSet,
   HumanoidOptions,
   HumanoidUpdateState,
+  HumanoidVoiceOptions,
 } from "./humanoid";
 
 export interface KnowledgeDigest {
@@ -134,9 +141,15 @@ export interface TornusGeoBridge {
   fetchPlace(query: string, radiusMeters?: number): Promise<GeoPlaceSnapshot>;
 }
 
-export type AssetKind = "texture" | "hdri" | "model" | "image";
+export type AssetKind = "texture" | "hdri" | "model" | "image" | "motion";
 export type AssetResolution = "1k" | "2k";
-export type AssetProviderId = "polyhaven" | "ambientcg" | "paintedworlds" | "wikimedia";
+export type AssetProviderId =
+  | "polyhaven"
+  | "ambientcg"
+  | "paintedworlds"
+  | "wikimedia"
+  | "cmu-mocap"
+  | "makehuman";
 
 export interface AssetSearchHit {
   id: string;
@@ -174,6 +187,7 @@ export interface AssetBundle {
     hdri?: string;
     gltf?: string;
     image?: string;
+    bvh?: string;
   };
   files: string[];
   totalBytes: number;
@@ -1033,12 +1047,53 @@ export interface StereoAudioSpectrumMetrics {
   octaveBandsDbFs: Record<number, number>;
 }
 
+export interface VoiceBlendSpec {
+  voice: string;
+  weight: number;
+}
+
+/** Real-time speech amplitude and coarse vowel viseme weights emitted during neural or fallback speech playback. */
+export interface SpeechEnvelopeFrame {
+  /** Normalized speech energy (`0..1`). */
+  amplitude: number;
+  /** Jaw aperture weight (`0..1`). */
+  jawOpen: number;
+  /** Open low vowel (`/ɑ/`, e.g. "father", `0..1`). */
+  aa: number;
+  /** Spread front vowel (`/i/`, e.g. "see", `0..1`). */
+  ee: number;
+  /** Rounded mid vowel (`/o/`, e.g. "go", `0..1`). */
+  oh: number;
+  /** Tight rounded vowel (`/u/`, e.g. "you", `0..1`). */
+  ou: number;
+  /** True while the speaker is actively voicing audio. */
+  speaking: boolean;
+}
+
 export interface SpeakOptions {
   pitch?: number;
   rate?: number;
+  /** Named Kokoro neural voice ID (e.g. `"am_michael"`, `"am_puck"`, `"bm_george"`, `"af_heart"`). */
+  voice?: string;
+  /** Optional multi-voice style vector blend (e.g. `[{ voice: "am_michael", weight: 0.6 }, { voice: "bm_george", weight: 0.4 }]`). */
+  voiceBlend?: VoiceBlendSpec[];
+  /** Natural-language vocal style hint used for automatic voice casting (e.g. `"deep resonant elder baritone"`). */
+  voiceStyle?: string;
+  /** Character name/role hint for automatic distinct voice casting (e.g. `"Abraham Lincoln"`, `"stand-up comedian"`). */
+  character?: string;
+  /** Attach 3D HRTF spatial audio directly to this moving Object3D (tracks its live world position each frame). */
+  sourceObject?: THREE.Object3D;
+  /** Static 3D world position for HRTF spatial audio when no `sourceObject` is given. */
+  position?: Vec3Input;
+  /** Optional `HumanoidHandle` to receive live lip-sync viseme envelopes automatically during speech (and anchor 3D HRTF audio at its head!). */
+  humanoid?: HumanoidHandle;
+  /** Force legacy browser Web Speech API instead of server-side Kokoro-82M neural TTS. */
+  preferBrowserSpeech?: boolean;
   /** Cancel any currently playing speech immediately before starting this utterance. */
   interrupt?: boolean;
-  /** Fired when actual browser speech playback begins. */
+  /** Fired each animation frame during speech with live amplitude and viseme weights for lip-sync. */
+  onEnvelope?: (frame: SpeechEnvelopeFrame) => void;
+  /** Fired when actual speech playback begins. */
   onStart?: () => void;
   /** Fired once when playback finishes, errors, or is cancelled. */
   onEnd?: () => void;
@@ -1057,9 +1112,11 @@ export interface TornusAudio {
   /** Synthesize physical contact foley (`strike`, `loaded_damping`, `slip`, `release`) coupled to surface speed, load, distance & occlusion. */
   playContactFoley(opts: ContactFoleyOptions): void;
   playChime(notes?: string[]): void;
-  /** Speak aloud via Web Speech API with real onStart/onEnd lifecycle callbacks and completion Promise. */
+  /** Speak aloud via local neural TTS (`/api/npc/tts`, Kokoro-82M) with 3D HRTF spatialization, live lip-sync envelope, and automatic Web Speech fallback. */
   speak(text: string, opts?: SpeakOptions): Promise<void>;
-  /** True while browser speech synthesis is actively speaking. */
+  /** Synchronize the Web Audio 3D HRTF `AudioListener` pose with the active camera (called automatically each frame by `TornusCore`). */
+  updateListener(camera: THREE.Camera): void;
+  /** True while neural or browser speech synthesis is actively speaking. */
   isSpeaking(): boolean;
   /** Immediately cancel any queued or active speech playback. */
   cancelSpeech(): void;

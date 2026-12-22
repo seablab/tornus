@@ -307,6 +307,12 @@ export function formatGroundingForExpander(
     );
   }
 
+  if (mode === "world") {
+    parts.push(
+      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear.`
+    );
+  }
+
   if (bundle.assets.length > 0) {
     const assetLines = bundle.assets.map(
       (a) => `- [${a.kind.toUpperCase()}] "${a.name}" (id="${a.id}", provider=${a.provider}, purpose: ${a.purpose})`
@@ -398,10 +404,10 @@ export function formatGroundingForExecutor(
     );
   }
 
-  if (mode === "world" && bundle.sceneIntent === "replace_world") {
+  if (mode === "world") {
     parts.push(
       `ARTICULATED CHARACTER & FIRST-PERSON FIDELITY RULE:\n` +
-        `- Whenever the scene has soldiers, guards, enemies, knights, civilians, or human NPCs, ALWAYS build them via Layer-1 \`runtime.createHumanoid({ uniformColor, pantsColor, bootColor, headgear, epauletteColor, weapon, scale })\` (and call \`humanoid.update(dt, { mode, speed, aimTarget, triggerFire })\` every frame!). NEVER use floating capsules, pills, cylinders, or cones for people!\n` +
+        `- Whenever the scene has soldiers, guards, historical figures, comedians, knights, civilians, or human NPCs, ALWAYS build them via Layer-1 \`runtime.createHumanoid({ name, uniformColor, pantsColor, bootColor, headgear, appearance, voice, motionSet })\` (and call \`humanoid.update(dt, { mode, speed, talking, seated, aimTarget, triggerFire })\` every frame!). NEVER use floating capsules, pills, cylinders, or cones for people, and NEVER glue unrelated Poly Haven hat models over native \`headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka'\`!\n` +
         `- Whenever the scene has a first-person held weapon/tool (silenced pistol, rifle, sniper rifle, flashlight, sword), use Layer-1 \`runtime.createFirstPersonWeapon({ kind })\` attached cleanly to the camera with real walk-bob, recoil, muzzle flash, and reload animations!`
     );
   }
@@ -412,6 +418,12 @@ export function formatGroundingForExecutor(
       .join("\n\n");
     parts.push(
       `PRE-BUILD VERIFIED REFERENCE BLUEPRINTS (follow real geography, zone-by-zone map progression, iconic silhouettes, enemy uniforms, weapons, and specifications closely):\n${refText}`
+    );
+  }
+
+  if (mode === "world") {
+    parts.push(
+      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear.`
     );
   }
 
@@ -517,7 +529,7 @@ export class PreBuildGrounder {
     const stylizedArt = isStylizedArtDirection(clean);
 
     const assetHint = supports3dAssets
-      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets when visuals matter: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" (real game-ready props like "barrel", "crate", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). Use simple 1-3 word descriptive search terms that exist in an open asset library (NEVER search proprietary IP names!).` +
+      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets ONLY when genuinely needed: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" ONLY for static environment props that exist in a generic CC0 library (e.g. "barrel", "crate", "bench", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). NEVER request "model" assets for human characters, clothing, hats (like stovepipe/top hats), hairstyles, microphones, or small handheld props—Layer-1 runtime.createHumanoid already builds full humans and headgear natively! Return [] if the prompt only adds characters/NPCs/dialogue/UI onto the existing courtyard.` +
         (stylizedArt
           ? ` Stylized/fantasy art direction detected: "texture" queries will search Painted Worlds (500 hand-painted 1K PBR surfaces across magic/crystal caverns, lantern market, castle walls, timber, shingles, foliage, sci-fi starship, and alien spores — e.g. "gold veined azurite crystal", "painted cedar shingles", "mossy temple floor", "alien hull spores"); keep "hdri" and "model" as simple Poly Haven CC0 terms.`
           : "")
@@ -671,18 +683,32 @@ export class PreBuildGrounder {
     const [references, assets] = await Promise.all([refsPromise, assetsPromise]);
     const elapsedMs = Math.round(performance.now() - t0);
 
-    // Aggregate reference screenshots and measured visual palette from fetched wiki blueprints
+    // Aggregate reference screenshots and (for replace_world ONLY) measured visual palette from fetched wiki blueprints
     const referenceImages: ReferenceImagePreview[] = [];
-    const seenImg = new Set<string>();
+    const seenImgUrl = new Set<string>();
+    const seenImgStem = new Set<string>();
     let visualPalette: VisualPaletteSample | undefined;
     for (const r of references) {
-      if (r.visualPalette && (!visualPalette || r.visualPalette.sampledImages > visualPalette.sampledImages)) {
+      if (
+        probe.sceneIntent === "replace_world" &&
+        r.visualPalette &&
+        (!visualPalette || r.visualPalette.sampledImages > visualPalette.sampledImages)
+      ) {
         visualPalette = r.visualPalette;
       }
       if (r.referenceImages) {
         for (const img of r.referenceImages) {
-          if (seenImg.has(img.localUrl)) continue;
-          seenImg.add(img.localUrl);
+          const normStem = (img.title || "")
+            .toLowerCase()
+            .replace(/\b\d+px\b/g, "")
+            .replace(/\.[a-z0-9]{2,5}$/i, "")
+            .replace(/[^a-z0-9]+/g, "")
+            .slice(0, 42);
+          if (seenImgUrl.has(img.localUrl) || (normStem.length >= 6 && seenImgStem.has(normStem))) {
+            continue;
+          }
+          seenImgUrl.add(img.localUrl);
+          if (normStem.length >= 6) seenImgStem.add(normStem);
           referenceImages.push(img);
         }
       }

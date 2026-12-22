@@ -17,14 +17,26 @@ export interface SpxfBankConfig {
  * textures, polycount-safe GLTF models, GPU instancing, and real-world DEM/GIS grounding for 3D apps).
  */
 export interface TornusCapabilities {
-  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom";
+  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom" | "blender" | "unreal";
   pbrTextures?: boolean;
   gltfModels?: boolean;
   gpuInstancing?: boolean;
   foliageScatter?: boolean;
   realTerrainDem?: boolean;
+  /** True when the host runtime can render an unbiased path-traced reference oracle (WebGPUPathTracer, Cycles, Unreal Path Tracer). */
+  pathTracing?: boolean;
   /** Short target-specific API hint shown to Savant when pre-fetched PBR/GLTF assets are handed off. */
   assetApiHint?: string;
+}
+
+export interface TornusLookDevManifestConfig {
+  maxPasses?: number;
+  targetScore?: number;
+  usePathTraceOracle?: boolean;
+  referenceSamples?: number;
+  maxUsd?: number;
+  visionProvider?: "auto" | "none" | "gemini" | "openai" | "anthropic" | "openai-compatible";
+  visionModel?: string;
 }
 
 export interface TornusManifest {
@@ -56,6 +68,8 @@ export interface TornusManifest {
   };
   /** Optional renderer & asset capability contract (auto-inferred when omitted). */
   capabilities?: TornusCapabilities;
+  /** Optional closed-loop Look-Dev defaults (passes, target quality score, path-tracer oracle, budget). */
+  lookdev?: TornusLookDevManifestConfig;
   /** Optional language-agnostic pre-commit verification command (e.g. "python3 -m py_compile", "cargo check"). */
   verify?: {
     command: string;
@@ -66,6 +80,7 @@ export interface TornusManifest {
     type: "vite" | "proxy" | "http" | "noop";
     stateUrl?: string;
     reloadUrl?: string;
+    probeUrl?: string;
     targetUrl?: string;
     devCommand?: string;
     devCwd?: string;
@@ -251,6 +266,7 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       type: t === "http" || t === "noop" || t === "proxy" ? t : "vite",
       stateUrl: typeof a.stateUrl === "string" && a.stateUrl.trim() ? a.stateUrl.trim() : undefined,
       reloadUrl: typeof a.reloadUrl === "string" && a.reloadUrl.trim() ? a.reloadUrl.trim() : undefined,
+      probeUrl: typeof a.probeUrl === "string" && a.probeUrl.trim() ? a.probeUrl.trim() : undefined,
       targetUrl: typeof a.targetUrl === "string" && a.targetUrl.trim() ? a.targetUrl.trim() : undefined,
       devCommand: typeof a.devCommand === "string" && a.devCommand.trim() ? a.devCommand.trim() : undefined,
       devCwd: typeof a.devCwd === "string" && a.devCwd.trim() ? a.devCwd.trim() : undefined,
@@ -282,7 +298,13 @@ export function loadManifest(rootDir: string): TornusManifest | null {
     const c = obj.capabilities as Record<string, unknown>;
     const rawR = typeof c.renderer === "string" ? c.renderer.trim().toLowerCase() : undefined;
     const renderer: TornusCapabilities["renderer"] =
-      rawR === "threejs" || rawR === "webgpu-custom" || rawR === "webgl-custom" || rawR === "canvas2d" || rawR === "dom"
+      rawR === "threejs" ||
+      rawR === "webgpu-custom" ||
+      rawR === "webgl-custom" ||
+      rawR === "canvas2d" ||
+      rawR === "dom" ||
+      rawR === "blender" ||
+      rawR === "unreal"
         ? rawR
         : undefined;
     capabilities = {
@@ -292,7 +314,36 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       ...(typeof c.gpuInstancing === "boolean" ? { gpuInstancing: c.gpuInstancing } : {}),
       ...(typeof c.foliageScatter === "boolean" ? { foliageScatter: c.foliageScatter } : {}),
       ...(typeof c.realTerrainDem === "boolean" ? { realTerrainDem: c.realTerrainDem } : {}),
+      ...(typeof c.pathTracing === "boolean" ? { pathTracing: c.pathTracing } : {}),
       ...(typeof c.assetApiHint === "string" && c.assetApiHint.trim() ? { assetApiHint: c.assetApiHint.trim() } : {}),
+    };
+  }
+
+  let lookdev: TornusLookDevManifestConfig | undefined;
+  if (obj.lookdev && typeof obj.lookdev === "object" && !Array.isArray(obj.lookdev)) {
+    const ld = obj.lookdev as Record<string, unknown>;
+    const rawProv = typeof ld.visionProvider === "string" ? ld.visionProvider.trim().toLowerCase() : undefined;
+    const visionProvider: TornusLookDevManifestConfig["visionProvider"] =
+      rawProv === "auto" ||
+      rawProv === "none" ||
+      rawProv === "gemini" ||
+      rawProv === "openai" ||
+      rawProv === "anthropic" ||
+      rawProv === "openai-compatible"
+        ? rawProv
+        : undefined;
+    lookdev = {
+      ...(typeof ld.maxPasses === "number" && ld.maxPasses >= 1 ? { maxPasses: Math.min(30, Math.round(ld.maxPasses)) } : {}),
+      ...(typeof ld.targetScore === "number" && ld.targetScore >= 1 && ld.targetScore <= 100
+        ? { targetScore: Math.round(ld.targetScore) }
+        : {}),
+      ...(typeof ld.usePathTraceOracle === "boolean" ? { usePathTraceOracle: ld.usePathTraceOracle } : {}),
+      ...(typeof ld.referenceSamples === "number" && ld.referenceSamples >= 4
+        ? { referenceSamples: Math.min(1024, Math.round(ld.referenceSamples)) }
+        : {}),
+      ...(typeof ld.maxUsd === "number" && ld.maxUsd > 0 ? { maxUsd: Number(ld.maxUsd.toFixed(4)) } : {}),
+      ...(visionProvider ? { visionProvider } : {}),
+      ...(typeof ld.visionModel === "string" && ld.visionModel.trim() ? { visionModel: ld.visionModel.trim() } : {}),
     };
   }
 
@@ -310,6 +361,7 @@ export function loadManifest(rootDir: string): TornusManifest | null {
     knowledge: asStringArray(obj.knowledge),
     ...(spxf ? { spxf } : {}),
     ...(capabilities ? { capabilities } : {}),
+    ...(lookdev ? { lookdev } : {}),
     verify,
     adapter,
   };
@@ -332,6 +384,7 @@ export function resolveAppCapabilities(
       gpuInstancing: true,
       foliageScatter: false,
       realTerrainDem: false,
+      pathTracing: true,
       ...manifest?.capabilities,
     };
   }

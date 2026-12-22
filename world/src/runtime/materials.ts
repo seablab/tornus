@@ -41,10 +41,12 @@ import {
   time,
   transformNormalByViewMatrix,
   transformNormalToView,
+  uniform,
   uv,
   vec2,
   vec3,
   vec4,
+  vertexColor,
   viewportDepthTexture,
   viewportLinearDepth,
   viewportSharedTexture,
@@ -466,6 +468,34 @@ export function bakeRgbMaskTexture(opts?: RgbMaskBakeOptions): THREE.DataTexture
   return tex;
 }
 
+export interface SkinMaterialOptions {
+  /** Base skin tone color (default warm medium tone `#d5a484`). */
+  skinColor?: THREE.ColorRepresentation;
+  /** Warm hemoglobin subsurface sheen tint (default `#c65a42`). */
+  subsurfaceTint?: THREE.ColorRepresentation;
+  /** Subtle age/micro-texture intensity `0..1` (default `0.35`). */
+  age?: number;
+  /** Base surface roughness `0.32..0.72` (default `0.50`). */
+  roughness?: number;
+  /** Multiply by anatomical vertex-color tint (lips, eye-socket crease depth, mouth interior). */
+  useVertexColor?: boolean;
+}
+
+export type GarmentFabricKind = "wool" | "linen" | "cotton" | "leather" | "velvet" | "metal";
+
+export interface GarmentMaterialOptions {
+  color?: THREE.ColorRepresentation;
+  fabric?: GarmentFabricKind;
+  roughness?: number;
+  /** Optional photographed CC0 diffuse/normal/roughness PBR maps from AssetBridge. */
+  albedoMap?: THREE.Texture | null;
+  normalMap?: THREE.Texture | null;
+  roughnessMap?: THREE.Texture | null;
+  weaveScale?: number;
+  /** Render side (`THREE.FrontSide` or `THREE.DoubleSide` for open coat lapels/hems). */
+  side?: THREE.Side;
+}
+
 export interface TornusMaterialsKit {
   createSdfTileMaterial(opts?: SdfTileMaterialOptions): MeshPhysicalNodeMaterial;
   createPouredConcreteMaterial(opts?: PouredConcreteMaterialOptions): MeshPhysicalNodeMaterial;
@@ -473,11 +503,61 @@ export interface TornusMaterialsKit {
   createStochasticTerrainMaterial(opts?: StochasticTerrainMaterialOptions): MeshPhysicalNodeMaterial;
   createPhysicalWaterMaterial(opts?: PhysicalWaterMaterialOptions): MeshPhysicalNodeMaterial;
   createWeatheredEnamelMaterial(opts?: WeatheredEnamelMaterialOptions): MeshPhysicalNodeMaterial;
+  /** WebGPU TSL anatomical skin shader with warm subsurface sheen, dual-lobe specular, and micro-pore variation. */
+  createSkinMaterial(opts?: SkinMaterialOptions): MeshPhysicalNodeMaterial;
+  /** WebGPU TSL garment shader for wool, linen, cotton, leather, velvet, or metallic trim with microfiber sheen. */
+  createGarmentMaterial(opts?: GarmentMaterialOptions): MeshPhysicalNodeMaterial;
   /** Audit a material's linear albedo, wet/dry roughness, metalness, and mesh world-space UV tile scale against physical surface envelopes. */
   auditMaterial(material: THREE.Material, opts?: MaterialAuditOptions): MaterialAuditReport;
   /** Pack 3 procedural 2D `[0..1]` masks into the R, G, B channels of a single WebGPU-ready `THREE.DataTexture`. */
   bakeRgbMaskTexture(opts?: RgbMaskBakeOptions): THREE.DataTexture;
 }
+
+// Module-level shared TSL node functions for skin & garments so Three.js WebGPU compiles
+// ONE WGSL pipeline shared across ALL characters regardless of skin tone, cloth color, or count!
+const skinColorBaseFn = Fn(
+  ([baseCol, sssTint, ageAmt]: [Node<"vec3">, Node<"vec3">, Node<"float">]) => {
+    const macroMottle = fbm2(mul(uv(), 10.0));
+    const mottle = sub(macroMottle, 0.5);
+    const warmFlush = mul(sssTint, add(0.035, mul(macroMottle, 0.045)));
+    const shade = add(baseCol, add(mul(baseCol, mul(mottle, add(0.04, mul(ageAmt, 0.03)))), warmFlush));
+    return clamp(shade, 0.015, 0.96);
+  }
+);
+
+const skinColorVColFn = Fn(
+  ([baseCol, sssTint, ageAmt]: [Node<"vec3">, Node<"vec3">, Node<"float">]) => {
+    const macroMottle = fbm2(mul(uv(), 10.0));
+    const mottle = sub(macroMottle, 0.5);
+    const warmFlush = mul(sssTint, add(0.035, mul(macroMottle, 0.045)));
+    const shade = add(baseCol, add(mul(baseCol, mul(mottle, add(0.04, mul(ageAmt, 0.03)))), warmFlush));
+    return clamp(mul(shade, vertexColor().rgb), 0.015, 0.96);
+  }
+);
+
+const skinRoughnessFn = Fn(([baseRough, ageAmt]: [Node<"float">, Node<"float">]) => {
+  const finePores = valueNoise2(mul(uv(), 92.0));
+  const poreDelta = mul(sub(finePores, 0.5), add(0.06, mul(ageAmt, 0.045)));
+  return clamp(add(baseRough, poreDelta), 0.34, 0.82);
+});
+
+const garmentColorProcFn = Fn(([baseCol, weaveScale]: [Node<"vec3">, Node<"float">]) => {
+  const pUv = mul(uv(), weaveScale);
+  const warp = sin(mul(pUv.x, 6.28318));
+  const weft = sin(mul(pUv.y, 6.28318));
+  const weave = mul(add(mul(warp, weft), 1.0), 0.5);
+  const macroCrease = fbm2(mul(uv(), 9.0));
+  const grain = add(0.88, add(mul(weave, 0.07), mul(macroCrease, 0.12)));
+  return clamp(mul(baseCol, grain), 0.015, 0.98);
+});
+
+const garmentRoughnessProcFn = Fn(([targetRough, weaveScale]: [Node<"float">, Node<"float">]) => {
+  const pUv = mul(uv(), weaveScale);
+  const warp = sin(mul(pUv.x, 6.28318));
+  const weft = sin(mul(pUv.y, 6.28318));
+  const weave = mul(add(mul(warp, weft), 1.0), 0.5);
+  return clamp(add(targetRough, mul(sub(weave, 0.5), 0.08)), 0.08, 0.96);
+});
 
 export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
   /**
@@ -1269,6 +1349,85 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     return mat;
   }
 
+  /**
+   * 7. Anatomical Subsurface Skin Material (TSL WebGPU).
+   * Combines warm hemoglobin subsurface sheen, subtle grazing rim scatter, micro-pore roughness breakup,
+   * and organic chromatic tone shift so skinned human faces & hands never look flat or plastic.
+   */
+  function createSkinMaterial(opts?: SkinMaterialOptions): MeshPhysicalNodeMaterial {
+    const mat = new MeshPhysicalNodeMaterial();
+    const baseC = new THREE.Color(opts?.skinColor ?? "#d5a484");
+    const sssC = new THREE.Color(opts?.subsurfaceTint ?? "#c65a42");
+    const uBase = uniform(new THREE.Vector3(baseC.r, baseC.g, baseC.b));
+    const uSss = uniform(new THREE.Vector3(sssC.r, sssC.g, sssC.b));
+    const uAge = uniform(THREE.MathUtils.clamp(opts?.age ?? 0.35, 0, 1));
+    const uRough = uniform(THREE.MathUtils.clamp(opts?.roughness ?? 0.52, 0.32, 0.78));
+
+    mat.colorNode = opts?.useVertexColor
+      ? skinColorVColFn(uBase, uSss, uAge)
+      : skinColorBaseFn(uBase, uSss, uAge);
+    mat.roughnessNode = skinRoughnessFn(uRough, uAge);
+
+    mat.metalness = 0.0;
+    mat.sheen = 0.3;
+    mat.sheenRoughness = 0.65;
+    mat.sheenColor = new THREE.Color(opts?.subsurfaceTint ?? "#c96a52");
+    mat.clearcoat = 0.05;
+    mat.clearcoatRoughness = 0.44;
+    return mat;
+  }
+
+  /**
+   * 8. Anatomical Garment Material (TSL WebGPU).
+   * Renders tailored wool, linen, cotton, velvet, leather, or metallic accents with woven micro-grain
+   * and physical microfiber sheen (plus optional CC0 PBR textures from AssetBridge).
+   */
+  function createGarmentMaterial(opts?: GarmentMaterialOptions): MeshPhysicalNodeMaterial {
+    const mat = new MeshPhysicalNodeMaterial();
+    const fabric: GarmentFabricKind = opts?.fabric ?? "wool";
+    const baseColorObj = new THREE.Color(opts?.color ?? "#2a2b32");
+    const weaveScale = opts?.weaveScale ?? (fabric === "linen" ? 95 : fabric === "wool" ? 72 : 110);
+
+    const defaults: Record<GarmentFabricKind, { rough: number; metal: number; sheen: number; sheenRough: number; coat: number }> = {
+      wool: { rough: 0.88, metal: 0.0, sheen: 0.65, sheenRough: 0.78, coat: 0.0 },
+      linen: { rough: 0.84, metal: 0.0, sheen: 0.45, sheenRough: 0.72, coat: 0.0 },
+      cotton: { rough: 0.82, metal: 0.0, sheen: 0.38, sheenRough: 0.7, coat: 0.0 },
+      velvet: { rough: 0.76, metal: 0.0, sheen: 0.95, sheenRough: 0.42, coat: 0.0 },
+      leather: { rough: 0.46, metal: 0.04, sheen: 0.12, sheenRough: 0.55, coat: 0.18 },
+      metal: { rough: 0.28, metal: 0.88, sheen: 0.0, sheenRough: 0.5, coat: 0.12 },
+    };
+    const d = defaults[fabric];
+    const targetRough = THREE.MathUtils.clamp(opts?.roughness ?? d.rough, 0.08, 0.96);
+
+    const uBase = uniform(new THREE.Vector3(baseColorObj.r, baseColorObj.g, baseColorObj.b));
+    const uWeave = uniform(weaveScale);
+    const uRough = uniform(targetRough);
+
+    if (opts?.albedoMap) {
+      const macroCrease = fbm2(mul(uv(), 9.0));
+      mat.colorNode = clamp(mul(mul(texture(opts.albedoMap, mul(uv(), 4.0)).rgb, uBase), add(0.86, mul(macroCrease, 0.22))), 0.015, 0.98);
+    } else {
+      mat.colorNode = garmentColorProcFn(uBase, uWeave);
+    }
+
+    if (opts?.roughnessMap) {
+      mat.roughnessNode = clamp(mul(texture(opts.roughnessMap, mul(uv(), 4.0)).r, targetRough * 1.1), 0.08, 0.96);
+    } else {
+      mat.roughnessNode = garmentRoughnessProcFn(uRough, uWeave);
+    }
+
+    mat.metalness = d.metal;
+    mat.sheen = d.sheen;
+    mat.sheenRoughness = d.sheenRough;
+    mat.sheenColor = baseColorObj.clone().lerp(new THREE.Color("#e8e4dc"), 0.35);
+    mat.clearcoat = d.coat;
+    mat.clearcoatRoughness = 0.32;
+    if (opts?.side !== undefined) {
+      mat.side = opts.side;
+    }
+    return mat;
+  }
+
   return {
     createSdfTileMaterial,
     createPouredConcreteMaterial,
@@ -1276,6 +1435,8 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     createStochasticTerrainMaterial,
     createPhysicalWaterMaterial,
     createWeatheredEnamelMaterial,
+    createSkinMaterial,
+    createGarmentMaterial,
     auditMaterial: auditMaterialPhysicalBounds,
     bakeRgbMaskTexture,
   };

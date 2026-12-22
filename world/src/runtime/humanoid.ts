@@ -1,14 +1,45 @@
 import * as THREE from "three";
+import {
+  buildSmoothProceduralHumanRig,
+  compileParametricMakeHuman,
+  type CompiledHumanoidRig,
+  type HumanoidAppearanceOptions,
+  type HumanoidFaceMorphs,
+  type HumanoidFacialHairStyle,
+  type HumanoidGarmentPreset,
+  type HumanoidHairStyle,
+  type HumanoidHeadgear,
+} from "./humanCompiler";
+import type { TornusMaterialsKit } from "./materials";
+import {
+  applyTerrainFootPlantIk,
+  fetchCmuBvhClipText,
+  retargetBvhToHumanoidClip,
+  type RetargetedMotionClip,
+} from "./motionRetarget";
+import type { SpeechEnvelopeFrame, VoiceBlendSpec } from "./types";
 
-export type HumanoidHeadgear =
-  | "ushanka"
-  | "garrison_cap"
-  | "helmet"
-  | "beret"
-  | "cap"
-  | "hood"
-  | "visor"
-  | "none";
+export type {
+  HumanoidAppearanceOptions,
+  HumanoidFaceMorphs,
+  HumanoidFacialHairStyle,
+  HumanoidGarmentPreset,
+  HumanoidHairStyle,
+  HumanoidHeadgear,
+};
+
+export type HumanoidMotionSet = "auto" | "courtyard_conversational" | "patrol" | "procedural";
+
+export interface HumanoidVoiceOptions {
+  /** Named Kokoro neural voice ID (e.g. `"am_michael"`, `"am_puck"`, `"bm_george"`, `"af_heart"`). */
+  preset?: string;
+  /** Multi-voice style blend weights interpolated on the fly. */
+  blend?: VoiceBlendSpec[];
+  /** Natural-language vocal style hint for automatic casting. */
+  style?: string;
+  /** Default speech playback rate (`0.7..1.4`). */
+  rate?: number;
+}
 
 export type HumanoidEquipmentKind =
   | "rifle"
@@ -51,37 +82,59 @@ export interface HumanoidOptions {
   headgearColor?: THREE.ColorRepresentation;
   /** Held weapon or equipment mounted cleanly in the character's articulated hands. */
   weapon?: HumanoidEquipmentKind;
-  /** Uniform scale multiplier (1.0 = ~1.80m tall adult with feet flush at y = 0). */
+  /** Uniform scale multiplier (1.0 = ~1.78m tall adult with feet flush at y = 0). */
   scale?: number;
-  /** Optional debug/semantic name attached to the root group. */
+  /** Optional debug/semantic name attached to the root group (also used for automatic voice casting). */
   name?: string;
+  /** Parametric anatomical appearance (height, age, weight, face structure, hair, beard, fabric/garment). */
+  appearance?: HumanoidAppearanceOptions;
+  /** Default neural voice profile attached to this character. */
+  voice?: HumanoidVoiceOptions;
+  /** Motion capture behavior: `"auto"` / `"courtyard_conversational"` streams & retargets CMU `.bvh` clips; `"procedural"` uses pure procedural kinematics. */
+  motionSet?: HumanoidMotionSet;
+  /** Force the fast smooth procedural skinned rig without fetching upstream MakeHuman CC0 data. */
+  useProceduralOnly?: boolean;
 }
 
 export interface HumanoidUpdateState {
   mode?: HumanoidAnimationMode;
-  /** Horizontal movement speed in m/s (drives stride cadence cleanly). */
+  /** Horizontal movement speed in m/s (drives stride cadence orthogonally—never blocked by `mode: "talk"`!). */
   speed?: number;
-  /** Optional world-space point for head/torso/weapon aiming. */
+  /** Explicit orthogonal talking flag (layers conversational gestures + gaze on top of walking or standing). */
+  talking?: boolean;
+  /** Explicit seated posture flag (folds hips/knees cleanly for benches/chairs while keeping torso/head expressive). */
+  seated?: boolean;
+  /** Optional world-space point for eye/head/torso/weapon aiming. */
   aimTarget?: THREE.Vector3 | null;
+  /** Live audio lip-sync envelope frame (can also be fed automatically via `setSpeechEnvelope`). */
+  speechEnvelope?: SpeechEnvelopeFrame | null;
   /** Set true on frames when firing to trigger recoil kick + 3D muzzle flash. */
   triggerFire?: boolean;
 }
 
 export interface HumanoidHandle {
   readonly group: THREE.Group;
-  readonly hips: THREE.Group;
-  readonly torso: THREE.Group;
-  readonly head: THREE.Group;
+  readonly hips: THREE.Object3D;
+  readonly torso: THREE.Object3D;
+  readonly head: THREE.Object3D;
   readonly weaponGroup: THREE.Group | null;
-  /** Advance skeletal walk/run/aim/recoil/crouch/death kinematics cleanly each frame. */
+  /** Default neural voice specification configured for this character (pass straight into `runtime.audio.speak`). */
+  readonly voice: HumanoidVoiceOptions | undefined;
+  /** Advance skeletal mo-cap / procedural locomotion, layered talk gestures, gaze, blink, terrain IK & lip-sync cleanly each frame. */
   update(dt: number, state?: HumanoidUpdateState): void;
+  /** Feed live speech amplitude & vowel viseme weights (called automatically by `runtime.audio.speak(..., { humanoid })`). */
+  setSpeechEnvelope(frame: SpeechEnvelopeFrame): void;
+  /** Stream, retarget, and play any CMU MoCap `.bvh` clip by semantic slot (`"walk"`, `"stroll"`, `"run"`, `"talk"`, `"laugh"`, `"sit"`) or CMU ID (`"18_08"`). */
+  playMotion(slotOrId: string, opts?: { upperBodyOnly?: boolean; loop?: boolean }): Promise<void>;
+  /** Inspect active rig source (`"makehuman-cc0"` vs `"procedural-skinned"`), loaded motions, and bone names. */
+  getRigInfo(): { source: "makehuman-cc0" | "procedural-skinned"; activeMotions: string[]; boneNames: string[] };
   /** World position of the weapon barrel muzzle (for accurate tracers/projectiles). */
   getMuzzleWorldPosition(target?: THREE.Vector3): THREE.Vector3;
-  /** World position of the character's head center (~1.72m above feet; mount floating labels at `headPos.y + 0.55`, NOT `+ 2.3`). */
+  /** World position of the character's head center (~1.68m above feet; mount floating labels at `headPos.y + 0.45`). */
   getHeadWorldPosition(target?: THREE.Vector3): THREE.Vector3;
   /** World position of the character's upper torso center. */
   getTorsoWorldPosition(target?: THREE.Vector3): THREE.Vector3;
-  /** Dispose all geometries and materials owned by this humanoid. */
+  /** Dispose all geometries, materials, and animation mixers owned by this humanoid. */
   dispose(): void;
 }
 
@@ -288,273 +341,320 @@ function buildEquipmentMesh(kind: HumanoidEquipmentKind): {
 
 /**
  * Layer-1 Generalizable Articulated Humanoid Rig.
- * Builds a properly proportioned ~1.80m human character (boots flush at y=0, hips, articulated knees/elbows,
- * coat/tunic, tactical belt/webbing, face, headgear, and realistic held weapons/equipment) with procedural
- * bipedal walk/sprint gait, two-handed aiming + recoil + muzzle flash, crouching, and collapse death animations.
+ *
+ * Builds an immediately visible smooth GPU-skinned anatomical character (`THREE.SkinnedMesh` on the
+ * canonical MakeHuman `game_engine` skeleton) and seamlessly upgrades in-place to a bespoke morphed
+ * MakeHuman CC0 1.0 13.4k-vertex human with TSL subsurface skin, conformal skinned garments, glossy eyes,
+ * facial blink/viseme morph targets, and retargeted CMU `.bvh` motion capture layered cleanly over
+ * orthogonal walk + talk + gaze + terrain foot-plant IK.
  */
-export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
+// Serialize MakeHuman async compilation & GPU swap so spawning crowds (e.g. Dam guards)
+// yields past the host scene's heavy first-frame GPU compile and never stalls a single frame!
+let makeHumanUpgradeTail: Promise<void> = Promise.resolve();
+function enqueueMakeHumanUpgrade(task: () => Promise<void>): void {
+  makeHumanUpgradeTail = makeHumanUpgradeTail
+    .then(async () => {
+      await new Promise<void>((r) => setTimeout(r, 180));
+      await task();
+      await new Promise<void>((r) => setTimeout(r, 110));
+    })
+    .catch(() => {
+      // Keep queue alive if one upgrade fails
+    });
+}
+
+export function createHumanoid(
+  opts: HumanoidOptions = {},
+  runtimeCtx?: {
+    materials?: TornusMaterialsKit;
+    getTerrainHeight?: (x: number, z: number) => number;
+  }
+): HumanoidHandle {
   const root = new THREE.Group();
   root.name = opts.name || "tornus_humanoid";
 
-  const uniformCol = new THREE.Color(opts.uniformColor ?? 0x4b563b);
+  const weaponKind: HumanoidEquipmentKind = opts.weapon ?? "none";
+  const headgearKind: HumanoidHeadgear = opts.headgear ?? (weaponKind !== "none" ? "helmet" : "none");
+  const scaleMult = opts.scale ?? 1.0;
+  const baseHeight = opts.appearance?.heightMeters ?? 1.78 * scaleMult;
+  const motionSet: HumanoidMotionSet = opts.motionSet ?? "auto";
+
+  const uniformCol = new THREE.Color(opts.uniformColor ?? 0x363d4a);
   const pantsCol = opts.pantsColor
     ? new THREE.Color(opts.pantsColor)
-    : uniformCol.clone().multiplyScalar(0.86);
-  const bootCol = new THREE.Color(opts.bootColor ?? 0x201915);
-  const skinCol = new THREE.Color(opts.skinColor ?? 0xd5a988);
-  const beltCol = new THREE.Color(opts.beltColor ?? 0x29211a);
-  const headgearKind: HumanoidHeadgear = opts.headgear ?? "helmet";
+    : uniformCol.clone().multiplyScalar(0.84);
+  const bootCol = new THREE.Color(opts.bootColor ?? 0x1d1714);
+  const skinCol = new THREE.Color(opts.appearance?.skinColor ?? opts.skinColor ?? 0xd5a484);
   const headgearCol = opts.headgearColor
     ? new THREE.Color(opts.headgearColor)
     : headgearKind === "ushanka"
       ? new THREE.Color(0x52575e)
-      : uniformCol.clone().multiplyScalar(0.92);
-  const weaponKind: HumanoidEquipmentKind = opts.weapon ?? "rifle";
+      : uniformCol.clone().multiplyScalar(0.9);
 
-  const uniformMat = makeMat(uniformCol, 0.84, 0.05);
-  const coatDarkMat = makeMat(uniformCol.clone().multiplyScalar(0.76), 0.86, 0.05);
-  const pantsMat = makeMat(pantsCol, 0.86, 0.04);
-  const bootMat = makeMat(bootCol, 0.55, 0.14);
-  const skinMat = makeMat(skinCol, 0.72, 0.02);
-  const beltMat = makeMat(beltCol, 0.52, 0.15);
-  const buckleMat = makeMat(0x9f8b55, 0.35, 0.75);
-  const hairMat = makeMat(0x342419, 0.85, 0.05);
-  const eyeMat = makeMat(0x181a1f, 0.3, 0.1);
-  const headgearMat = makeMat(headgearCol, 0.82, 0.08);
+  // 1. Immediately mount the smooth GPU-skinned procedural human on the exact `game_engine` skeleton
+  let activeRig: CompiledHumanoidRig = buildSmoothProceduralHumanRig({
+    name: `${root.name}_rig`,
+    heightMeters: baseHeight,
+    uniformColor: uniformCol,
+    pantsColor: pantsCol,
+    bootColor: bootCol,
+    skinColor: skinCol,
+    headgear: headgearKind,
+    headgearColor: headgearCol,
+    appearance: opts.appearance,
+    materials: runtimeCtx?.materials,
+  });
+  root.add(activeRig.root);
 
-  // Hips / Pelvis pivot at y = 0.94m (feet sit flush at y = 0.0)
-  const hips = new THREE.Group();
-  hips.position.set(0, 0.94, 0);
-  root.add(hips);
-
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.21), pantsMat);
-  pelvis.position.y = -0.02;
-  hips.add(pelvis);
-
-  // Torso (upper coat/tunic + waist belt + shoulder webbing + coat hem)
-  const torso = new THREE.Group();
-  torso.position.set(0, 0.05, 0);
-  hips.add(torso);
-
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.44, 0.23), uniformMat);
-  chest.position.y = 0.24;
-  torso.add(chest);
-
-  const coatSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.215, 0.2, 8), coatDarkMat);
-  coatSkirt.scale.set(1.06, 1, 0.68);
-  coatSkirt.position.y = -0.02;
-  torso.add(coatSkirt);
-
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.395, 0.055, 0.245), beltMat);
-  belt.position.y = 0.04;
-  torso.add(belt);
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.05, 0.02), buckleMat);
-  buckle.position.set(0, 0.04, 0.125);
-  torso.add(buckle);
-
-  // Tactical harness / Y-straps
-  for (const sx of [-0.1, 0.1]) {
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.42, 0.244), beltMat);
-    strap.position.set(sx, 0.25, 0);
-    torso.add(strap);
-  }
-
-  // Collar + optional shoulder epaulettes
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 0.07, 8), coatDarkMat);
-  collar.position.y = 0.47;
-  torso.add(collar);
-
-  if (opts.epauletteColor !== undefined) {
-    const epMat = makeMat(opts.epauletteColor, 0.65, 0.15);
-    for (const sx of [-0.165, 0.165]) {
-      const ep = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.024, 0.075), epMat);
-      ep.position.set(sx, 0.465, 0);
-      torso.add(ep);
-    }
-  }
-
-  // Neck & Head
-  const head = new THREE.Group();
-  head.position.set(0, 0.51, 0);
-  torso.add(head);
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.066, 0.08, 8), skinMat);
-  neck.position.y = 0.03;
-  head.add(neck);
-
-  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.23, 0.21), skinMat);
-  skull.position.y = 0.165;
-  head.add(skull);
-
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.048, 0.038), skinMat);
-  nose.position.set(0, 0.155, 0.112);
-  head.add(nose);
-
-  for (const ex of [-0.045, 0.045]) {
-    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.016, 0.012), eyeMat);
-    eye.position.set(ex, 0.185, 0.105);
-    head.add(eye);
-  }
-
-  const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.196, 0.11, 0.14), hairMat);
-  hairBack.position.set(0, 0.22, -0.04);
-  head.add(hairBack);
-
-  // Headgear variations
-  if (headgearKind === "ushanka") {
-    const crown = new THREE.Mesh(new THREE.BoxGeometry(0.225, 0.13, 0.235), headgearMat);
-    crown.position.set(0, 0.275, -0.005);
-    head.add(crown);
-    const frontFlap = new THREE.Mesh(new THREE.BoxGeometry(0.232, 0.105, 0.055), headgearMat);
-    frontFlap.position.set(0, 0.27, 0.108);
-    head.add(frontFlap);
-    const badge = new THREE.Mesh(new THREE.OctahedronGeometry(0.018, 0), makeMat(0xb82828, 0.4, 0.6));
-    badge.position.set(0, 0.275, 0.14);
-    head.add(badge);
-    for (const sx of [-0.118, 0.118]) {
-      const earFlap = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.15, 0.11), headgearMat);
-      earFlap.position.set(sx, 0.2, -0.01);
-      head.add(earFlap);
-    }
-  } else if (headgearKind === "garrison_cap") {
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.105, 0.24), headgearMat);
-    cap.position.set(0.01, 0.285, 0.005);
-    cap.rotation.z = -0.14;
-    head.add(cap);
-    const pip = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.015), makeMat(0xc02a2a, 0.4, 0.5));
-    pip.position.set(0, 0.28, 0.128);
-    head.add(pip);
-  } else if (headgearKind === "helmet") {
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.135, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      makeMat(headgearCol, 0.48, 0.42)
-    );
-    dome.position.set(0, 0.215, -0.005);
-    head.add(dome);
-  } else if (headgearKind === "beret") {
-    const beret = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.115, 0.065, 10), headgearMat);
-    beret.position.set(0.025, 0.28, -0.005);
-    beret.rotation.z = -0.22;
-    head.add(beret);
-  } else if (headgearKind === "cap") {
-    const dome = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.112, 0.085, 10), headgearMat);
-    dome.position.set(0, 0.275, 0);
-    head.add(dome);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.016, 0.11), headgearMat);
-    brim.position.set(0, 0.24, 0.115);
-    head.add(brim);
-  } else if (headgearKind === "visor") {
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), headgearMat);
-    helm.position.set(0, 0.18, 0);
-    head.add(helm);
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.085, 0.06), makeMat(0x28a4d8, 0.15, 0.85));
-    glass.position.set(0, 0.185, 0.105);
-    head.add(glass);
-  } else if (headgearKind === "hood") {
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 0.25), headgearMat);
-    hood.position.set(0, 0.19, -0.02);
-    head.add(hood);
-  }
-
-  // Helper to build articulated leg (thigh -> knee -> shin -> boot; total length = 0.94m)
-  function buildLeg(xOffset: number) {
-    const hipPivot = new THREE.Group();
-    hipPivot.position.set(xOffset, -0.04, 0);
-    hips.add(hipPivot);
-
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.058, 0.44, 8), pantsMat);
-    thigh.position.y = -0.22;
-    hipPivot.add(thigh);
-
-    const kneePivot = new THREE.Group();
-    kneePivot.position.set(0, -0.44, 0);
-    hipPivot.add(kneePivot);
-
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.34, 8), bootMat);
-    shin.position.y = -0.17;
-    kneePivot.add(shin);
-
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.102, 0.11, 0.22), bootMat);
-    foot.position.set(0, -0.405, 0.042);
-    kneePivot.add(foot);
-
-    return { hipPivot, kneePivot };
-  }
-
-  const leftLeg = buildLeg(-0.105);
-  const rightLeg = buildLeg(0.105);
-
-  // Helper to build articulated arm (shoulder -> upperArm -> elbow -> forearm -> hand)
-  function buildArm(xOffset: number) {
-    const shoulder = new THREE.Group();
-    shoulder.position.set(xOffset, 0.41, 0);
-    torso.add(shoulder);
-
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.046, 0.3, 8), uniformMat);
-    upper.position.y = -0.15;
-    shoulder.add(upper);
-
-    const elbow = new THREE.Group();
-    elbow.position.set(0, -0.3, 0);
-    shoulder.add(elbow);
-
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.27, 8), uniformMat);
-    forearm.position.y = -0.135;
-    elbow.add(forearm);
-
-    const hand = new THREE.Group();
-    hand.position.set(0, -0.28, 0);
-    elbow.add(hand);
-
-    const handMesh = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.078, 0.072), skinMat);
-    hand.add(handMesh);
-
-    return { shoulder, elbow, hand };
-  }
-
-  const leftArm = buildArm(-0.235);
-  const rightArm = buildArm(0.235);
-
-  // Attach held weapon/equipment to right hand socket.
-  // Wrap in a mount rotated +PI/2 on X so when the arm bends forward (totalX = -PI/2),
-  // the weapon's +Z barrel axis points DEAD HORIZONTAL FORWARD (+Z), never straight up at the sky!
+  // Attach held weapon/equipment cleanly to the active right-hand bone socket
   const equip = buildEquipmentMesh(weaponKind);
   const weaponMount = new THREE.Group();
+  weaponMount.name = "humanoid_weapon_socket";
   weaponMount.rotation.x = Math.PI / 2;
-  weaponMount.position.set(-0.02, -0.04, 0.02);
-  rightArm.hand.add(weaponMount);
+  weaponMount.position.set(0, -0.04, 0.03);
   if (equip) {
     weaponMount.add(equip.group);
   }
+  const attachEquipmentToRig = (rig: CompiledHumanoidRig) => {
+    const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
+    handR.add(weaponMount);
+  };
+  attachEquipmentToRig(activeRig);
 
-  const scale = opts.scale ?? 1.0;
-  if (scale !== 1.0) {
-    root.scale.setScalar(scale);
+  // AnimationMixer + retargeted CMU BVH motion slots bound to `activeRig`
+  let mixer: THREE.AnimationMixer = new THREE.AnimationMixer(activeRig.root);
+  const retargetedSlots = new Map<string, RetargetedMotionClip>();
+  let activeBaseKey: string | null = null;
+  let activeBaseAction: THREE.AnimationAction | null = null;
+  let activeUpperSlot: string | null = null;
+  let activeUpperAction: THREE.AnimationAction | null = null;
+  let oneShotAction: THREE.AnimationAction | null = null;
+  let disposed = false;
+
+  const loadedBvhTexts = new Map<string, string>();
+
+  const attachMixerListeners = (m: THREE.AnimationMixer) => {
+    m.addEventListener("finished", (ev: { action?: THREE.AnimationAction }) => {
+      if (ev.action && ev.action === oneShotAction) {
+        oneShotAction.stop();
+        oneShotAction = null;
+      }
+    });
+  };
+  attachMixerListeners(mixer);
+
+  const bindCachedMotionsToRig = (rig: CompiledHumanoidRig) => {
+    mixer.stopAllAction();
+    mixer = new THREE.AnimationMixer(rig.root);
+    attachMixerListeners(mixer);
+    retargetedSlots.clear();
+    activeBaseKey = null;
+    activeBaseAction = null;
+    activeUpperSlot = null;
+    activeUpperAction = null;
+    oneShotAction = null;
+
+    for (const [slot, bvhText] of loadedBvhTexts.entries()) {
+      try {
+        const retargeted = retargetBvhToHumanoidClip(bvhText, rig.skeleton, { clipName: `cmu_${slot}` });
+        if (retargeted.mappedBoneCount >= 6) {
+          retargetedSlots.set(slot, retargeted);
+        }
+      } catch {
+        // Skip malformed BVH clip gracefully
+      }
+    }
+  };
+
+  const ensureMotionLoaded = async (slotOrId: string): Promise<RetargetedMotionClip | null> => {
+    const key = slotOrId.trim().toLowerCase();
+    if (retargetedSlots.has(key)) return retargetedSlots.get(key)!;
+    const bvhText = loadedBvhTexts.get(key) ?? (await fetchCmuBvhClipText(key));
+    if (!bvhText || disposed) return null;
+    loadedBvhTexts.set(key, bvhText);
+    try {
+      const retargeted = retargetBvhToHumanoidClip(bvhText, activeRig.skeleton, { clipName: `cmu_${key}` });
+      if (retargeted.mappedBoneCount >= 6) {
+        retargetedSlots.set(key, retargeted);
+        return retargeted;
+      }
+    } catch {
+      // Ignore retarget errors and remain on smooth procedural kinematics
+    }
+    return null;
+  };
+
+  // 2. In live Tornus server mode (not standalone/offline/procedural-only), asynchronously upgrade
+  //    in-place to the full 13.4k-vertex CC0 MakeHuman parametric human + stream CMU BVH mo-cap clips!
+  const canFetchUpstream =
+    typeof window !== "undefined" &&
+    typeof fetch === "function" &&
+    !window.__TORNUS_STANDALONE__;
+
+  if (canFetchUpstream && !opts.useProceduralOnly) {
+    enqueueMakeHumanUpgrade(async () => {
+      if (disposed) return;
+      try {
+        const mhRig = await compileParametricMakeHuman({
+          name: `${root.name}_mh`,
+          heightMeters: baseHeight,
+          uniformColor: uniformCol,
+          pantsColor: pantsCol,
+          bootColor: bootCol,
+          skinColor: skinCol,
+          headgear: headgearKind,
+          headgearColor: headgearCol,
+          appearance: opts.appearance,
+          materials: runtimeCtx?.materials,
+          includeFacialMorphs: weaponKind === "none" || Boolean(opts.voice) || Boolean(opts.appearance?.face),
+        });
+        if (disposed) {
+          mhRig.dispose();
+          return;
+        }
+        const prevRig = activeRig;
+        root.remove(prevRig.root);
+        activeRig = mhRig;
+        root.add(activeRig.root);
+        attachEquipmentToRig(activeRig);
+        bindCachedMotionsToRig(activeRig);
+        prevRig.dispose();
+      } catch {
+        // Keep the smooth procedural skinned rig silently if offline or upstream is unreachable
+      }
+    });
   }
 
-  root.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+  if (canFetchUpstream && motionSet !== "procedural") {
+    const initialSlots = motionSet === "patrol" ? ["walk", "run"] : ["stroll", "walk", "talk"];
+    for (const s of initialSlots) {
+      void ensureMotionLoaded(s);
     }
-  });
+  }
 
-  // Procedural skeletal animation state
+  // Procedural + unified pose-blend state
   let walkPhase = Math.random() * Math.PI * 2;
   let idleTime = Math.random() * 10;
   let recoil = 0;
   let flashTimer = 0;
   let crouchBlend = 0;
+  let sitBlend = 0;
   let aimBlend = 0;
+  let talkBlend = 0;
+  let mocapBlend = 0;
+  let smoothedHeadYaw = 0;
+  let smoothedHeadPitch = 0;
   let deadProgress = 0;
+  const savedProcQuats = new Map<string, THREE.Quaternion>();
+
+  // Eye blink & live speech lip-sync state
+  let blinkTimer = 1.6 + Math.random() * 3.0;
+  let blinkPulse = 0;
+  const speechState: SpeechEnvelopeFrame = {
+    amplitude: 0,
+    jawOpen: 0,
+    aa: 0,
+    ee: 0,
+    oh: 0,
+    ou: 0,
+    speaking: false,
+  };
+  let smoothedJaw = 0;
+  let smoothedAa = 0;
+  let smoothedEe = 0;
+  let smoothedOh = 0;
+  let smoothedOu = 0;
+
   const hasTwoHanded = weaponKind === "rifle" || weaponKind === "sniper_rifle";
-  const tmpTarget = new THREE.Vector3();
   const tmpLocal = new THREE.Vector3();
+  const tmpFootL = new THREE.Vector3();
+  const tmpFootR = new THREE.Vector3();
+  const tmpEuler = new THREE.Euler();
+  const tmpAdditiveQ = new THREE.Quaternion();
+
+  const applyBonePose = (
+    name: string,
+    rx: number,
+    ry: number,
+    rz: number,
+    lerpAlpha: number
+  ) => {
+    const bone = activeRig.bones.get(name);
+    if (!bone) return;
+    const baseQ = activeRig.naturalRestLocalRotations.get(name) ?? activeRig.bindLocalRotations.get(name);
+    tmpEuler.set(rx, ry, rz, "XYZ");
+    tmpAdditiveQ.setFromEuler(tmpEuler);
+    if (baseQ) tmpAdditiveQ.premultiply(baseQ);
+    bone.quaternion.slerp(tmpAdditiveQ, Math.min(1, lerpAlpha));
+  };
+
+  const addPostMixerEuler = (name: string, rx: number, ry: number, rz: number) => {
+    const bone = activeRig.bones.get(name);
+    if (!bone) return;
+    tmpEuler.set(rx, ry, rz, "YXZ");
+    tmpAdditiveQ.setFromEuler(tmpEuler);
+    bone.quaternion.multiply(tmpAdditiveQ);
+  };
+
+  const setMorph = (key: string, value: number) => {
+    const idx = activeRig.morphIndices.get(key);
+    if (idx === undefined) return;
+    const clamped = THREE.MathUtils.clamp(value, 0, 1);
+    for (const m of activeRig.morphMeshes) {
+      const inf = m.morphTargetInfluences;
+      if (inf && idx < inf.length) {
+        inf[idx] = clamped;
+      }
+    }
+  };
+
+  function setSpeechEnvelope(frame: SpeechEnvelopeFrame): void {
+    speechState.amplitude = Number.isFinite(frame.amplitude) ? Math.max(0, Math.min(1, frame.amplitude)) : 0;
+    speechState.jawOpen = Number.isFinite(frame.jawOpen) ? Math.max(0, Math.min(1, frame.jawOpen)) : 0;
+    speechState.aa = Number.isFinite(frame.aa) ? Math.max(0, Math.min(1, frame.aa)) : 0;
+    speechState.ee = Number.isFinite(frame.ee) ? Math.max(0, Math.min(1, frame.ee)) : 0;
+    speechState.oh = Number.isFinite(frame.oh) ? Math.max(0, Math.min(1, frame.oh)) : 0;
+    speechState.ou = Number.isFinite(frame.ou) ? Math.max(0, Math.min(1, frame.ou)) : 0;
+    speechState.speaking = Boolean(frame.speaking);
+  }
+
+  async function playMotion(
+    slotOrId: string,
+    mOpts?: { upperBodyOnly?: boolean; loop?: boolean }
+  ): Promise<void> {
+    const retargeted = await ensureMotionLoaded(slotOrId);
+    if (!retargeted || disposed) return;
+    const clip = mOpts?.upperBodyOnly ? retargeted.upperBodyClip : retargeted.clip;
+    const action = mixer.clipAction(clip);
+    action.reset();
+    action.setLoop(mOpts?.loop ? THREE.LoopRepeat : THREE.LoopOnce, mOpts?.loop ? Infinity : 1);
+    action.clampWhenFinished = false;
+    action.setEffectiveWeight(1.0);
+    action.fadeIn(0.22);
+    action.play();
+    if (!mOpts?.loop) {
+      if (oneShotAction && oneShotAction !== action) oneShotAction.fadeOut(0.18);
+      oneShotAction = action;
+    } else if (mOpts.upperBodyOnly) {
+      if (activeUpperAction && activeUpperAction !== action) activeUpperAction.fadeOut(0.25);
+      activeUpperAction = action;
+      activeUpperSlot = slotOrId;
+    } else {
+      if (activeBaseAction && activeBaseAction !== action) activeBaseAction.fadeOut(0.25);
+      activeBaseAction = action;
+      activeBaseKey = `${slotOrId}:full`;
+    }
+  }
 
   function update(dt: number, state: HumanoidUpdateState = {}): void {
+    if (disposed) return;
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     const mode: HumanoidAnimationMode = state.mode ?? "idle";
     idleTime += safeDt;
+
+    if (state.speechEnvelope) {
+      setSpeechEnvelope(state.speechEnvelope);
+    }
 
     if (state.triggerFire) {
       recoil = 1.0;
@@ -564,152 +664,386 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
     flashTimer = Math.max(0, flashTimer - safeDt);
     if (equip) {
       equip.flash.visible = flashTimer > 0;
-      if (equip.flash.visible) {
-        equip.flash.rotation.z += safeDt * 40;
+      if (equip.flash.visible) equip.flash.rotation.z += safeDt * 40;
+    }
+
+    const pelvis = activeRig.bones.get("pelvis");
+    const pelvisBindPos = activeRig.bindLocalPositions.get("pelvis") ?? new THREE.Vector3(0, 0.94, 0);
+
+    // Death collapse pose
+    if (mode === "dead") {
+      mixer.stopAllAction();
+      deadProgress = Math.min(1, deadProgress + safeDt * 2.4);
+      const ease = 1 - Math.pow(1 - deadProgress, 3);
+      if (pelvis) {
+        pelvis.position.set(pelvisBindPos.x, THREE.MathUtils.lerp(pelvisBindPos.y, 0.16, ease), pelvisBindPos.z);
+      }
+      applyBonePose("pelvis", -Math.PI * 0.48 * ease, 0, 0.22 * ease, 1);
+      applyBonePose("spine_01", 0.1 * ease, 0, 0, 1);
+      applyBonePose("thigh_l", 0.15 * ease, 0, -0.18 * ease, 1);
+      applyBonePose("calf_l", 0.4 * ease, 0, 0, 1);
+      applyBonePose("thigh_r", -0.1 * ease, 0, 0.22 * ease, 1);
+      applyBonePose("calf_r", 0.25 * ease, 0, 0, 1);
+      applyBonePose("upperarm_l", -0.35 * ease, 0, -0.85 * ease, 1);
+      applyBonePose("upperarm_r", -0.25 * ease, 0, 0.72 * ease, 1);
+      return;
+    }
+    deadProgress = 0;
+
+    // ORTHOGONAL STATE RESOLUTION (fixes frozen-legs bug when talking while walking!):
+    // Locomotion is driven purely by ground speed (unless explicitly seated), NEVER suppressed by `mode: "talk"`.
+    const isSeated = Boolean(state.seated);
+    const groundSpeed = isSeated
+      ? 0
+      : state.speed !== undefined
+        ? Math.max(0, state.speed)
+        : mode === "run"
+          ? 4.2
+          : mode === "walk"
+            ? 1.85
+            : 0;
+    const isMoving = !isSeated && (mode === "walk" || mode === "run" || groundSpeed > 0.08);
+    const isTalking = Boolean(state.talking) || mode === "talk" || speechState.speaking;
+    const isAiming = weaponKind !== "none" && (mode === "aim" || mode === "fire" || mode === "alert");
+    const isCrouching = !isSeated && mode === "crouch";
+
+    crouchBlend = THREE.MathUtils.lerp(crouchBlend, isCrouching ? 1 : 0, safeDt * 9);
+    sitBlend = THREE.MathUtils.lerp(sitBlend, isSeated ? 1 : 0, safeDt * 9);
+    aimBlend = THREE.MathUtils.lerp(aimBlend, isAiming ? 1 : 0, safeDt * 10);
+    talkBlend = THREE.MathUtils.lerp(talkBlend, isTalking ? 1 : 0, safeDt * 7);
+
+    // UNIFIED WHOLE-BODY MO-CAP + PROCEDURAL COMPOSER (zero dual-writer fighting, zero A-pose bleed!):
+    // - Walking silently -> full-body cyclic CMU clip (1.0 weight, single unified actor).
+    // - Walking + talking -> strictly disjoint `lowerBodyClip` (pelvis+legs, 1.0) + `upperBodyClip` (spine+arms+head, 1.0) -> ZERO bone overlap!
+    // - Standing / talking while standing / seated -> clean unified procedural rig anchored to the standing pelvis!
+    const desiredBaseSlot =
+      !isSeated && !isAiming && !isCrouching && isMoving && groundSpeed > 0.14
+        ? groundSpeed > 2.8 && retargetedSlots.has("run")
+          ? "run"
+          : groundSpeed < 1.35 && retargetedSlots.has("stroll")
+            ? "stroll"
+            : retargetedSlots.has("walk")
+              ? "walk"
+              : retargetedSlots.has("stroll")
+                ? "stroll"
+                : null
+        : null;
+
+    const wantDisjointUpperTalk = Boolean(
+      desiredBaseSlot &&
+        isTalking &&
+        !isAiming &&
+        weaponKind === "none" &&
+        retargetedSlots.has("talk")
+    );
+    const desiredBaseKey = desiredBaseSlot
+      ? `${desiredBaseSlot}:${wantDisjointUpperTalk ? "lower" : "full"}`
+      : null;
+
+    const targetMocapBlend = desiredBaseKey !== null || oneShotAction !== null ? 1 : 0;
+    mocapBlend = THREE.MathUtils.lerp(mocapBlend, targetMocapBlend, Math.min(1, safeDt * 6.5));
+    if (targetMocapBlend === 0 && mocapBlend < 0.015) mocapBlend = 0;
+
+    if (desiredBaseKey !== activeBaseKey) {
+      const prevSlot = activeBaseKey ? activeBaseKey.split(":")[0] : null;
+      const prevPhaseTime = activeBaseAction ? activeBaseAction.time : 0;
+      if (activeBaseAction) {
+        activeBaseAction.fadeOut(0.22);
+        activeBaseAction = null;
+      }
+      activeBaseKey = desiredBaseKey;
+      if (desiredBaseSlot) {
+        const ret = retargetedSlots.get(desiredBaseSlot)!;
+        const clipToPlay = wantDisjointUpperTalk ? ret.lowerBodyClip : ret.clip;
+        const act = mixer.clipAction(clipToPlay);
+        act.reset();
+        // Preserve exact stride phase when toggling upper-body speech on/off during the same walk clip!
+        if (prevSlot === desiredBaseSlot && clipToPlay.duration > 0.05) {
+          act.time = prevPhaseTime % clipToPlay.duration;
+        }
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        act.setEffectiveWeight(1.0);
+        act.fadeIn(0.22);
+        act.play();
+        activeBaseAction = act;
       }
     }
 
-    if (mode === "dead") {
-      deadProgress = Math.min(1, deadProgress + safeDt * 2.4);
-      const ease = 1 - Math.pow(1 - deadProgress, 3);
-      hips.position.y = THREE.MathUtils.lerp(0.94, 0.16, ease);
-      hips.rotation.x = THREE.MathUtils.lerp(0, -Math.PI * 0.48, ease);
-      hips.rotation.z = THREE.MathUtils.lerp(0, 0.22, ease);
-      torso.rotation.set(0.1 * ease, 0, 0);
-      leftLeg.hipPivot.rotation.set(0.15 * ease, 0, -0.18 * ease);
-      leftLeg.kneePivot.rotation.set(0.4 * ease, 0, 0);
-      rightLeg.hipPivot.rotation.set(-0.1 * ease, 0, 0.22 * ease);
-      rightLeg.kneePivot.rotation.set(0.25 * ease, 0, 0);
-      leftArm.shoulder.rotation.set(-0.35 * ease, 0, -0.85 * ease);
-      leftArm.elbow.rotation.set(-0.3 * ease, 0, 0);
-      rightArm.shoulder.rotation.set(-0.25 * ease, 0, 0.72 * ease);
-      rightArm.elbow.rotation.set(-0.25 * ease, 0, 0);
-      return;
+    if (activeBaseAction && desiredBaseSlot) {
+      const ret = retargetedSlots.get(desiredBaseSlot)!;
+      const speedWarp = THREE.MathUtils.clamp(groundSpeed / Math.max(0.35, ret.nominalSpeedMps), 0.52, 2.1);
+      activeBaseAction.timeScale = speedWarp;
     }
 
-    // Recover smoothly if revived
-    deadProgress = 0;
-    hips.rotation.x = THREE.MathUtils.lerp(hips.rotation.x, 0, safeDt * 8);
-    hips.rotation.z = THREE.MathUtils.lerp(hips.rotation.z, 0, safeDt * 8);
-
-    const isMoving = mode === "walk" || mode === "run" || (mode !== "idle" && mode !== "talk" && (state.speed ?? 0) > 0.25);
-    const moveSpeed = state.speed ?? (mode === "run" ? 4.4 : mode === "walk" ? 2.1 : 0);
-    const isTalking = mode === "talk" || (mode === "alert" && weaponKind === "none");
-    const isAiming = weaponKind !== "none" && (mode === "aim" || mode === "fire" || mode === "alert");
-    const isCrouching = mode === "crouch";
-
-    crouchBlend = THREE.MathUtils.lerp(crouchBlend, isCrouching ? 1 : 0, safeDt * 9);
-    aimBlend = THREE.MathUtils.lerp(aimBlend, isAiming ? 1 : 0, safeDt * 10);
-
-    // 1. Bipedal leg gait cycle
-    if (isMoving && moveSpeed > 0.08) {
-      const freq = THREE.MathUtils.clamp(moveSpeed * 2.55, 3.2, 11.5);
-      walkPhase += safeDt * freq;
-      const strideAmp = THREE.MathUtils.clamp(moveSpeed * 0.22, 0.28, 0.72) * (1 - crouchBlend * 0.35);
-      const sL = Math.sin(walkPhase);
-      const sR = Math.sin(walkPhase + Math.PI);
-
-      // Hip swing (negative X rotates leg forward in Three.js)
-      leftLeg.hipPivot.rotation.set(-sL * strideAmp - crouchBlend * 0.55, 0, 0);
-      rightLeg.hipPivot.rotation.set(-sR * strideAmp - crouchBlend * 0.55, 0, 0);
-      // Realistic knee bend during leg recovery/lift phase
-      const kneeL = Math.max(0, Math.cos(walkPhase)) * strideAmp * 1.15 + crouchBlend * 0.95;
-      const kneeR = Math.max(0, Math.cos(walkPhase + Math.PI)) * strideAmp * 1.15 + crouchBlend * 0.95;
-      leftLeg.kneePivot.rotation.set(kneeL, 0, 0);
-      rightLeg.kneePivot.rotation.set(kneeR, 0, 0);
-
-      // Natural double-frequency pelvis bob & slight lateral weight shift
-      const bob = Math.abs(Math.sin(walkPhase)) * 0.048 * (strideAmp / 0.55);
-      hips.position.y = 0.94 - crouchBlend * 0.3 + bob;
-      hips.rotation.y = Math.sin(walkPhase) * 0.08;
-    } else {
-      const breath = Math.sin(idleTime * 2.1) * 0.008;
-      hips.position.y = THREE.MathUtils.lerp(hips.position.y, 0.94 - crouchBlend * 0.3 + breath, safeDt * 8);
-      hips.rotation.y = THREE.MathUtils.lerp(hips.rotation.y, 0, safeDt * 6);
-      leftLeg.hipPivot.rotation.x = THREE.MathUtils.lerp(leftLeg.hipPivot.rotation.x, -crouchBlend * 0.58, safeDt * 8);
-      rightLeg.hipPivot.rotation.x = THREE.MathUtils.lerp(rightLeg.hipPivot.rotation.x, -crouchBlend * 0.58, safeDt * 8);
-      leftLeg.kneePivot.rotation.x = THREE.MathUtils.lerp(leftLeg.kneePivot.rotation.x, crouchBlend * 1.05, safeDt * 8);
-      rightLeg.kneePivot.rotation.x = THREE.MathUtils.lerp(rightLeg.kneePivot.rotation.x, crouchBlend * 1.05, safeDt * 8);
+    const desiredUpperSlot = wantDisjointUpperTalk ? "talk" : null;
+    if (desiredUpperSlot !== activeUpperSlot) {
+      if (activeUpperAction) {
+        activeUpperAction.fadeOut(0.24);
+        activeUpperAction = null;
+      }
+      activeUpperSlot = desiredUpperSlot;
+      if (desiredUpperSlot) {
+        const ret = retargetedSlots.get(desiredUpperSlot)!;
+        const act = mixer.clipAction(ret.upperBodyClip);
+        act.reset();
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        // Full 1.0 weight prevents Three.js AnimationMixer from blending 25% raw MakeHuman A-pose into arms!
+        act.setEffectiveWeight(1.0);
+        act.fadeIn(0.24);
+        act.play();
+        activeUpperAction = act;
+      }
     }
 
-    // 2. Torso pitch/yaw & head tracking
+    // Step 1: Compute coherent procedural pose when needed (`mocapBlend < 0.99`)
+    const lerpFast = Math.min(1, safeDt * 10);
+    let procPelvisX = pelvisBindPos.x;
+    let procPelvisY = pelvisBindPos.y;
+    let procPelvisZ = pelvisBindPos.z;
+
+    if (mocapBlend < 0.99) {
+      if (sitBlend > 0.02) {
+        procPelvisY = THREE.MathUtils.lerp(pelvisBindPos.y, pelvisBindPos.y * 0.56, sitBlend);
+        if (pelvis) pelvis.position.set(procPelvisX, procPelvisY, procPelvisZ);
+        applyBonePose("pelvis", 0.05 * sitBlend, 0, 0, lerpFast);
+        applyBonePose("thigh_l", -1.48 * sitBlend, 0.06 * sitBlend, 0.04 * sitBlend, lerpFast);
+        applyBonePose("thigh_r", -1.48 * sitBlend, -0.06 * sitBlend, -0.04 * sitBlend, lerpFast);
+        applyBonePose("calf_l", 1.52 * sitBlend, 0, 0, lerpFast);
+        applyBonePose("calf_r", 1.52 * sitBlend, 0, 0, lerpFast);
+        applyBonePose("foot_l", -0.06 * sitBlend, 0, 0, lerpFast);
+        applyBonePose("foot_r", -0.06 * sitBlend, 0, 0, lerpFast);
+      } else if (isMoving) {
+        const freq = THREE.MathUtils.clamp(groundSpeed * 2.75, 3.0, 11.2);
+        walkPhase += safeDt * freq;
+        const strideAmp = THREE.MathUtils.clamp(groundSpeed * 0.24, 0.28, 0.72) * (1 - crouchBlend * 0.32);
+        const sL = Math.sin(walkPhase);
+        const sR = Math.sin(walkPhase + Math.PI);
+        const cL = Math.cos(walkPhase);
+        const cR = Math.cos(walkPhase + Math.PI);
+
+        const bob = Math.abs(Math.sin(walkPhase)) * 0.044 * (strideAmp / 0.52);
+        const lateralSway = Math.cos(walkPhase) * 0.018;
+        procPelvisX = pelvisBindPos.x + lateralSway;
+        procPelvisY = pelvisBindPos.y - crouchBlend * 0.26 + bob;
+        if (pelvis) pelvis.position.set(procPelvisX, procPelvisY, procPelvisZ);
+        applyBonePose("pelvis", crouchBlend * 0.14, sL * 0.09, Math.cos(walkPhase) * 0.04, lerpFast);
+        applyBonePose("thigh_l", -sL * strideAmp - crouchBlend * 0.52, 0, 0.02, lerpFast);
+        applyBonePose("thigh_r", -sR * strideAmp - crouchBlend * 0.52, 0, -0.02, lerpFast);
+        applyBonePose("calf_l", Math.max(0, cL) * strideAmp * 1.18 + crouchBlend * 0.92 + 0.06, 0, 0, lerpFast);
+        applyBonePose("calf_r", Math.max(0, cR) * strideAmp * 1.18 + crouchBlend * 0.92 + 0.06, 0, 0, lerpFast);
+        applyBonePose("foot_l", -Math.max(0, -cL) * 0.22 + Math.max(0, cL) * 0.16, 0, 0, lerpFast);
+        applyBonePose("foot_r", -Math.max(0, -cR) * 0.22 + Math.max(0, cR) * 0.16, 0, 0, lerpFast);
+      } else {
+        // Natural standing idle breathing & subtle contrapposto weight shift
+        const breath = Math.sin(idleTime * 1.9) * 0.006;
+        const weightShift = Math.sin(idleTime * 0.55) * 0.012;
+        procPelvisX = pelvisBindPos.x + weightShift;
+        procPelvisY = pelvisBindPos.y - crouchBlend * 0.26 + breath;
+        if (pelvis) pelvis.position.set(procPelvisX, procPelvisY, procPelvisZ);
+        applyBonePose("pelvis", crouchBlend * 0.12, Math.sin(idleTime * 0.4) * 0.025, weightShift * 1.1, safeDt * 6);
+        applyBonePose("thigh_l", -crouchBlend * 0.54, 0.02, 0.015, safeDt * 7);
+        applyBonePose("thigh_r", -crouchBlend * 0.54, -0.02, -0.015, safeDt * 7);
+        applyBonePose("calf_l", crouchBlend * 0.98 + 0.02, 0, 0, safeDt * 7);
+        applyBonePose("calf_r", crouchBlend * 0.98 + 0.02, 0, 0, safeDt * 7);
+        applyBonePose("foot_l", 0, 0.03, 0, safeDt * 7);
+        applyBonePose("foot_r", 0, -0.03, 0, safeDt * 7);
+      }
+
+      // Synchronized spine counter-twist + breathing + subtle conversational lean
+      const counterYaw = isMoving && !isAiming ? -Math.sin(walkPhase) * 0.075 : Math.sin(idleTime * 0.65) * 0.02;
+      const spineLean = crouchBlend * 0.12 + (isMoving ? 0.04 : 0) + sitBlend * 0.04 + talkBlend * 0.03 - recoil * 0.05;
+      applyBonePose("spine_01", spineLean * 0.45, counterYaw * 0.4, 0, lerpFast);
+      applyBonePose("spine_02", spineLean * 0.35 + Math.sin(idleTime * 1.9) * 0.012, counterYaw * 0.6, 0, lerpFast);
+      applyBonePose("spine_03", spineLean * 0.2, aimBlend * (hasTwoHanded ? -0.2 : -0.08), 0, lerpFast);
+      applyBonePose("clavicle_l", 0, 0, 0, lerpFast);
+      applyBonePose("clavicle_r", 0, 0, 0, lerpFast);
+      applyBonePose("hand_l", 0, 0, 0, lerpFast);
+      applyBonePose("hand_r", 0, 0, 0, lerpFast);
+
+      // Coherent procedural arms: weapons, natural conversational gestures (kept clear of coat), or walk swing
+      if (hasTwoHanded) {
+        applyBonePose(
+          "upperarm_r",
+          THREE.MathUtils.lerp(-0.42, -1.16, aimBlend) - recoil * 0.12,
+          THREE.MathUtils.lerp(-0.18, -0.06, aimBlend),
+          THREE.MathUtils.lerp(-0.08, -0.04, aimBlend),
+          lerpFast
+        );
+        applyBonePose("lowerarm_r", THREE.MathUtils.lerp(-0.92, -0.38, aimBlend) + recoil * 0.1, 0, 0, lerpFast);
+        applyBonePose(
+          "upperarm_l",
+          THREE.MathUtils.lerp(-0.56, -1.1, aimBlend) - recoil * 0.08,
+          THREE.MathUtils.lerp(0.45, 0.35, aimBlend),
+          THREE.MathUtils.lerp(0.22, 0.15, aimBlend),
+          lerpFast
+        );
+        applyBonePose("lowerarm_l", THREE.MathUtils.lerp(-0.82, -0.44, aimBlend), 0, 0, lerpFast);
+        if (equip) {
+          equip.group.rotation.set(
+            THREE.MathUtils.lerp(0.18, 0, aimBlend),
+            THREE.MathUtils.lerp(-0.46, -0.04, aimBlend),
+            0
+          );
+        }
+      } else if (weaponKind !== "none") {
+        const swing = isMoving ? Math.sin(walkPhase) * 0.32 * (1 - aimBlend) : 0;
+        applyBonePose("upperarm_r", THREE.MathUtils.lerp(-0.3 + swing, -1.32, aimBlend) - recoil * 0.18, 0, -0.05, lerpFast);
+        applyBonePose("lowerarm_r", THREE.MathUtils.lerp(-0.62, -0.22, aimBlend), 0, 0, lerpFast);
+        applyBonePose("upperarm_l", -swing - aimBlend * 0.32, aimBlend * 0.18, 0.08, lerpFast);
+        applyBonePose("lowerarm_l", -0.22 - aimBlend * 0.42, 0, 0, lerpFast);
+      } else {
+        const walkSwing = isMoving ? Math.sin(walkPhase) * 0.36 : 0;
+        const speechDrive = 0.55 + speechState.amplitude * 0.65;
+        const gA = Math.sin(idleTime * 2.4) * 0.14 * speechDrive;
+        const gB = Math.cos(idleTime * 1.9) * 0.11 * speechDrive;
+        const sitArmX = sitBlend * -0.42;
+        const sitElbowX = sitBlend * -0.38;
+        // Keep elbows close to torso while flexing forearms naturally IN FRONT during conversation (never flared A-pose!).
+        const rArmX = THREE.MathUtils.lerp(walkSwing + sitArmX, -0.24 + gA, talkBlend * 0.88);
+        const lArmX = THREE.MathUtils.lerp(-walkSwing + sitArmX, -0.18 + gB, talkBlend * 0.88);
+        const rElbowX = THREE.MathUtils.lerp(-Math.max(0, -walkSwing) * 0.36 - 0.1 + sitElbowX, -0.82 + gA * 0.45, talkBlend * 0.88);
+        const lElbowX = THREE.MathUtils.lerp(-Math.max(0, walkSwing) * 0.36 - 0.1 + sitElbowX, -0.72 - gB * 0.4, talkBlend * 0.88);
+        applyBonePose("upperarm_r", rArmX, talkBlend * 0.12, -0.02, lerpFast);
+        applyBonePose("lowerarm_r", rElbowX, talkBlend * 0.14, 0, lerpFast);
+        applyBonePose("upperarm_l", lArmX, -talkBlend * 0.12, 0.02, lerpFast);
+        applyBonePose("lowerarm_l", lElbowX, -talkBlend * 0.14, 0, lerpFast);
+      }
+
+      // Snapshot procedural pose before advancing mixer so cross-fades never fight or pop!
+      if (mocapBlend > 0.001) {
+        for (const [bName, bone] of activeRig.bones.entries()) {
+          let q = savedProcQuats.get(bName);
+          if (!q) {
+            q = new THREE.Quaternion();
+            savedProcQuats.set(bName, q);
+          }
+          q.copy(bone.quaternion);
+        }
+      }
+    }
+
+    // Step 2: Advance CMU Mo-Cap mixer cleanly and slerp smoothly by `mocapBlend`
+    const hasLiveMixer = Boolean(activeBaseAction || activeUpperAction || oneShotAction);
+    if (mocapBlend > 0.001 && hasLiveMixer) {
+      mixer.update(safeDt);
+      if (mocapBlend < 0.99) {
+        for (const [bName, bone] of activeRig.bones.entries()) {
+          const procQ = savedProcQuats.get(bName);
+          if (procQ) {
+            bone.quaternion.slerpQuaternions(procQ, bone.quaternion, mocapBlend);
+          }
+        }
+        if (pelvis) {
+          pelvis.position.set(
+            THREE.MathUtils.lerp(procPelvisX, pelvis.position.x, mocapBlend),
+            THREE.MathUtils.lerp(procPelvisY, pelvis.position.y, mocapBlend),
+            THREE.MathUtils.lerp(procPelvisZ, pelvis.position.z, mocapBlend)
+          );
+        }
+      }
+    } else if (mocapBlend === 0 && !hasLiveMixer) {
+      // Stop any faded-out mixer actions completely so zero stale weights linger
+      mixer.stopAllAction();
+    }
+
+    // 3. Natural field-of-view gaze tracking (eyes -> head -> neck) + smooth damping + natural eye blinks
+    // CRITICAL: Never crank head sideways/backward toward an `aimTarget` behind the character!
     let targetPitch = 0;
-    let headYaw = isMoving ? Math.sin(idleTime * 0.9) * 0.14 : Math.sin(idleTime * 0.7) * 0.24;
+    let targetHeadYaw = isMoving ? Math.sin(idleTime * 0.75) * 0.06 : Math.sin(idleTime * 0.55) * 0.1;
     if (state.aimTarget) {
       tmpLocal.copy(state.aimTarget);
       root.worldToLocal(tmpLocal);
-      const horiz = Math.max(0.5, Math.hypot(tmpLocal.x, tmpLocal.z));
-      targetPitch = THREE.MathUtils.clamp(Math.atan2(tmpLocal.y - 1.45, horiz), -0.45, 0.45);
-      headYaw = THREE.MathUtils.clamp(Math.atan2(tmpLocal.x, Math.max(0.25, tmpLocal.z)), -0.65, 0.65);
+      const horiz = Math.hypot(tmpLocal.x, tmpLocal.z);
+      if (horiz > 0.25) {
+        const fullAngle = Math.atan2(tmpLocal.x, tmpLocal.z);
+        // Only turn head toward targets inside natural forward field of view (~±70°); otherwise look ahead naturally
+        if (Math.abs(fullAngle) < 1.22) {
+          const maxYaw = isMoving ? 0.42 : 0.54;
+          targetHeadYaw = THREE.MathUtils.clamp(fullAngle, -maxYaw, maxYaw);
+          targetPitch = THREE.MathUtils.clamp(
+            Math.atan2(tmpLocal.y - activeRig.heightMeters * 0.88, horiz),
+            -0.32,
+            0.32
+          );
+        }
+      }
+    }
+    const gazeAlpha = Math.min(1, safeDt * 5.5);
+    smoothedHeadYaw = THREE.MathUtils.lerp(smoothedHeadYaw, targetHeadYaw, gazeAlpha);
+    smoothedHeadPitch = THREE.MathUtils.lerp(smoothedHeadPitch, targetPitch, gazeAlpha);
+    const speechNod = speechState.speaking ? Math.sin(idleTime * 7.2) * 0.04 * speechState.amplitude : 0;
+
+    if (mocapBlend > 0.01 && hasLiveMixer) {
+      addPostMixerEuler("neck_01", -smoothedHeadPitch * 0.2, smoothedHeadYaw * 0.3, 0);
+      addPostMixerEuler("head", -smoothedHeadPitch * 0.34 + speechNod, smoothedHeadYaw * 0.48, 0);
+    } else {
+      applyBonePose("neck_01", -smoothedHeadPitch * 0.2, smoothedHeadYaw * 0.3, 0, safeDt * 7);
+      applyBonePose("head", -smoothedHeadPitch * 0.34 + speechNod, smoothedHeadYaw * 0.48, 0, safeDt * 7);
     }
 
-    torso.rotation.x = THREE.MathUtils.lerp(
-      torso.rotation.x,
-      crouchBlend * 0.22 + (isMoving ? 0.06 : 0) - recoil * 0.06,
-      safeDt * 9
-    );
-    torso.rotation.y = THREE.MathUtils.lerp(
-      torso.rotation.y,
-      aimBlend * (hasTwoHanded ? -0.22 : -0.1) + (isMoving && !isAiming ? -Math.sin(walkPhase) * 0.08 : 0),
-      safeDt * 8
-    );
-    head.rotation.y = THREE.MathUtils.lerp(head.rotation.y, headYaw * 0.7, safeDt * 7);
-    head.rotation.x = THREE.MathUtils.lerp(head.rotation.x, -targetPitch * 0.4, safeDt * 7);
+    // Eye saccades + natural blinking
+    const saccadeX = Math.sin(idleTime * 1.7) * 0.035 + smoothedHeadYaw * 0.22;
+    const saccadeY = Math.cos(idleTime * 1.1) * 0.02 - smoothedHeadPitch * 0.18;
+    if (activeRig.leftEye) {
+      activeRig.leftEye.rotation.set(saccadeY, saccadeX, 0);
+    }
+    if (activeRig.rightEye) {
+      activeRig.rightEye.rotation.set(saccadeY, saccadeX, 0);
+    }
 
-    // 3. Articulated arms & two-handed weapon stance
-    // Coordinate reminder: leftArm is at x = -0.235, rightArm is at x = +0.235.
-    // Negative X rotation swings arm forward (+Z). With weaponMount.rotation.x = +PI/2,
-    // shoulder.x + elbow.x = -PI/2 (-1.57) points the rifle DEAD HORIZONTAL FORWARD (+Z)!
-    // For leftArm (x < 0), POSITIVE Z (+0.35) & POSITIVE Y (+0.45) pull the arm INWARD across the chest to support the handguard.
-    if (hasTwoHanded) {
-      // Relaxed two-handed patrol carry angled slightly downward/across chest vs level shoulder-aim firing pose
-      const rShoulderX = THREE.MathUtils.lerp(-0.42, -1.18 - targetPitch, aimBlend) - recoil * 0.14;
-      const rShoulderY = THREE.MathUtils.lerp(-0.18, -0.06, aimBlend);
-      const rShoulderZ = THREE.MathUtils.lerp(-0.08, -0.04, aimBlend);
-      const rElbowX = THREE.MathUtils.lerp(-0.92, -0.38, aimBlend) + recoil * 0.1;
+    blinkTimer -= safeDt;
+    if (blinkTimer <= 0) {
+      blinkPulse = 1.0;
+      blinkTimer = 2.6 + Math.random() * 3.4;
+    }
+    blinkPulse = Math.max(0, blinkPulse - safeDt * 7.5);
+    const blinkWeight = blinkPulse > 0 ? Math.sin(blinkPulse * Math.PI) : 0;
+    setMorph("blink_l", blinkWeight);
+    setMorph("blink_r", blinkWeight);
 
-      const lShoulderX = THREE.MathUtils.lerp(-0.56, -1.12 - targetPitch, aimBlend) - recoil * 0.1;
-      const lShoulderY = THREE.MathUtils.lerp(0.46, 0.36, aimBlend);
-      const lShoulderZ = THREE.MathUtils.lerp(0.24, 0.16, aimBlend);
-      const lElbowX = THREE.MathUtils.lerp(-0.82, -0.44, aimBlend);
+    // 4. Live audio-driven viseme lip-sync (MakeHuman facial morph targets + procedural jaw bone)
+    const lipAlpha = Math.min(1, safeDt * 18);
+    const targetJaw = speechState.speaking ? speechState.jawOpen : 0;
+    const targetAa = speechState.speaking ? speechState.aa : 0;
+    const targetEe = speechState.speaking ? speechState.ee : 0;
+    const targetOh = speechState.speaking ? speechState.oh : 0;
+    const targetOu = speechState.speaking ? speechState.ou : 0;
 
-      rightArm.shoulder.rotation.set(rShoulderX, rShoulderY, rShoulderZ);
-      rightArm.elbow.rotation.set(rElbowX, 0, 0);
-      leftArm.shoulder.rotation.set(lShoulderX, lShoulderY, lShoulderZ);
-      leftArm.elbow.rotation.set(lElbowX, 0, 0);
-      if (equip) {
-        // Patrol: angled slightly across chest (-0.42 Y, slight down pitch); Aim: straight forward at target!
-        equip.group.rotation.set(
-          THREE.MathUtils.lerp(0.18, 0.0, aimBlend),
-          THREE.MathUtils.lerp(-0.48, -0.04, aimBlend),
-          0
-        );
+    smoothedJaw = THREE.MathUtils.lerp(smoothedJaw, targetJaw, lipAlpha);
+    smoothedAa = THREE.MathUtils.lerp(smoothedAa, targetAa, lipAlpha);
+    smoothedEe = THREE.MathUtils.lerp(smoothedEe, targetEe, lipAlpha);
+    smoothedOh = THREE.MathUtils.lerp(smoothedOh, targetOh, lipAlpha);
+    smoothedOu = THREE.MathUtils.lerp(smoothedOu, targetOu, lipAlpha);
+
+    setMorph("mouth_open", Math.min(1, smoothedJaw * 0.72 + smoothedAa * 0.42));
+    setMorph("mouth_purse", Math.min(1, smoothedOh * 0.55 + smoothedOu * 0.75));
+    setMorph("mouth_smile", Math.min(0.85, smoothedEe * 0.55 + (isTalking ? 0.14 : 0.06)));
+    setMorph("brow_up_l", Math.min(0.6, smoothedJaw * 0.38));
+    setMorph("brow_up_r", Math.min(0.6, smoothedJaw * 0.38));
+
+    if (activeRig.jawBone) {
+      activeRig.jawBone.rotation.x = smoothedJaw * 0.28;
+    }
+    if (activeRig.beardPivot) {
+      activeRig.beardPivot.position.y = -(smoothedJaw * 0.011 + smoothedAa * 0.005);
+      activeRig.beardPivot.rotation.x = smoothedJaw * 0.06;
+    }
+
+    // 5. Terrain foot-plant 2-bone analytical IK (adjusts knees when ground slopes under feet)
+    if (runtimeCtx?.getTerrainHeight && !isSeated) {
+      root.updateMatrixWorld(true);
+      const baseGroundY = runtimeCtx.getTerrainHeight(root.position.x, root.position.z);
+      const footL = activeRig.bones.get("foot_l");
+      const footR = activeRig.bones.get("foot_r");
+      if (footL) {
+        footL.getWorldPosition(tmpFootL);
+        const deltaL = runtimeCtx.getTerrainHeight(tmpFootL.x, tmpFootL.z) - baseGroundY;
+        applyTerrainFootPlantIk(activeRig.bones.get("thigh_l"), activeRig.bones.get("calf_l"), deltaL);
       }
-    } else if (weaponKind !== "none") {
-      // One-handed pistol/flashlight/sword carry + raised horizontal aim
-      const swing = isMoving ? Math.sin(walkPhase) * 0.32 * (1 - aimBlend) : 0;
-      rightArm.shoulder.rotation.set(
-        THREE.MathUtils.lerp(-0.3 + swing, -1.35 - targetPitch, aimBlend) - recoil * 0.2,
-        0,
-        -0.04
-      );
-      rightArm.elbow.rotation.set(THREE.MathUtils.lerp(-0.65, -0.22, aimBlend), 0, 0);
-      leftArm.shoulder.rotation.set(-swing - aimBlend * 0.35, aimBlend * 0.2, aimBlend * 0.12);
-      leftArm.elbow.rotation.set(-0.25 - aimBlend * 0.45, 0, 0);
-    } else {
-      const swing = isMoving ? Math.sin(walkPhase) * 0.45 : 0;
-      if (isTalking && !isMoving) {
-        const gesture = Math.sin(idleTime * 3.4) * 0.18;
-        const gestureAlt = Math.cos(idleTime * 2.7) * 0.14;
-        rightArm.shoulder.rotation.set(-0.32 + gesture, 0.12, 0.12);
-        rightArm.elbow.rotation.set(-0.62 + gesture * 0.5, 0, 0);
-        leftArm.shoulder.rotation.set(-0.22 + gestureAlt, -0.1, -0.1);
-        leftArm.elbow.rotation.set(-0.48 - gestureAlt * 0.4, 0, 0);
-      } else {
-        rightArm.shoulder.rotation.set(swing, 0, 0.06);
-        rightArm.elbow.rotation.set(-Math.max(0, -swing) * 0.5 - 0.15, 0, 0);
-        leftArm.shoulder.rotation.set(-swing, 0, -0.06);
-        leftArm.elbow.rotation.set(-Math.max(0, swing) * 0.5 - 0.15, 0, 0);
+      if (footR) {
+        footR.getWorldPosition(tmpFootR);
+        const deltaR = runtimeCtx.getTerrainHeight(tmpFootR.x, tmpFootR.z) - baseGroundY;
+        applyTerrainFootPlantIk(activeRig.bones.get("thigh_r"), activeRig.bones.get("calf_r"), deltaR);
       }
     }
   }
@@ -719,46 +1053,79 @@ export function createHumanoid(opts: HumanoidOptions = {}): HumanoidHandle {
     if (equip) {
       return equip.muzzle.getWorldPosition(target);
     }
-    return rightArm.hand.getWorldPosition(target);
+    const handR = activeRig.bones.get("hand_r") ?? activeRig.root;
+    return handR.getWorldPosition(target);
   }
 
   function getHeadWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
     root.updateMatrixWorld(true);
-    tmpTarget.set(0, 0.17, 0);
-    return head.localToWorld(target.copy(tmpTarget));
+    const headBone = activeRig.bones.get("head");
+    if (headBone) {
+      headBone.getWorldPosition(target);
+      target.y += 0.11;
+      return target;
+    }
+    return root.getWorldPosition(target).add(new THREE.Vector3(0, activeRig.heightMeters * 0.9, 0));
   }
 
   function getTorsoWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
     root.updateMatrixWorld(true);
-    tmpTarget.set(0, 0.26, 0);
-    return torso.localToWorld(target.copy(tmpTarget));
+    const spine = activeRig.bones.get("spine_02") ?? activeRig.bones.get("spine_01");
+    if (spine) {
+      return spine.getWorldPosition(target);
+    }
+    return root.getWorldPosition(target).add(new THREE.Vector3(0, activeRig.heightMeters * 0.65, 0));
+  }
+
+  function getRigInfo(): {
+    source: "makehuman-cc0" | "procedural-skinned";
+    activeMotions: string[];
+    boneNames: string[];
+  } {
+    return {
+      source: activeRig.source,
+      activeMotions: Array.from(retargetedSlots.keys()),
+      boneNames: Array.from(activeRig.bones.keys()),
+    };
   }
 
   function dispose(): void {
-    const geos = new Set<THREE.BufferGeometry>();
-    const mats = new Set<THREE.Material>();
-    root.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (m.isMesh) {
-        if (m.geometry) geos.add(m.geometry);
-        if (Array.isArray(m.material)) m.material.forEach((mm) => mats.add(mm));
-        else if (m.material) mats.add(m.material);
-      }
-    });
-    geos.forEach((g) => g.dispose());
-    mats.forEach((m) => m.dispose());
+    if (disposed) return;
+    disposed = true;
+    mixer.stopAllAction();
+    activeRig.dispose();
+    if (equip) {
+      equip.group.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh) {
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
+          else m.material?.dispose();
+        }
+      });
+    }
   }
 
-  // Initialize into a clean natural standing stance immediately
+  // Initialize cleanly into a standing pose immediately
   update(0.016, { mode: "idle" });
 
   return {
     group: root,
-    hips,
-    torso,
-    head,
+    get hips() {
+      return activeRig.bones.get("pelvis") ?? activeRig.root;
+    },
+    get torso() {
+      return activeRig.bones.get("spine_02") ?? activeRig.bones.get("spine_01") ?? activeRig.root;
+    },
+    get head() {
+      return activeRig.bones.get("head") ?? activeRig.root;
+    },
     weaponGroup: equip?.group ?? null,
+    voice: opts.voice,
     update,
+    setSpeechEnvelope,
+    playMotion,
+    getRigInfo,
     getMuzzleWorldPosition,
     getHeadWorldPosition,
     getTorsoWorldPosition,

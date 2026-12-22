@@ -53,6 +53,7 @@ export interface MutationTurnRecord {
   elapsedMs: number;
   selfRepaired: boolean;
   autoHealed?: boolean;
+  lookDevPass?: boolean;
   hudThemeChanged?: boolean;
   snapRoute?: SnapRouteDecision;
   specExpanded?: { title: string; brief: string; totalStages?: number; elapsedMs: number; usd: number };
@@ -190,7 +191,7 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "     * `const line = await runtime.ai.npcSpeak({ npcId, name, persona, knowledge: digest.summary, situation, recentDialogue })` for genuinely live in-character dialogue;",
       "     * Wire audible `await runtime.audio.speak(line, { pitch, rate })` whenever the user asks for spoken/audible dialogue or voices (respecting `runtime.audio.isMuted()`); keep text-only bubbles clean when the user only asked for text.",
       "     * `createFloatingLabel(...)` mounted just above the NPC's head (`headPos.y + 0.55`, since `getHeadWorldPosition()` already returns world head height ~1.75m!) displaying their name, live `SNAP: <choice> (<conf>%)` badge, and current speech bubble!",
-      "     * NATURAL NPC PACING & LOCOMOTION: Always track module-local time (`let modTime = 0; modTime += dt;`) instead of initializing cooldowns like `nextAt = 3` against global `elapsed` (which is already hundreds of seconds after hot-swaps!). Serialize autonomous NPC speech behind `await runtime.audio.speak(...)` AND enforce a natural 5–8s quiet pause *after* speech finishes so characters never talk nonstop. For wandering/conversing NPCs, assign independent waypoints with 2–6s idle lingers and smooth personal-space steering (>= 2.2m) so they stroll naturally instead of colliding head-on.",
+      "     * NATURAL NPC PACING & LOCOMOTION: Always track module-local time (`let modTime = 0; modTime += dt;`) instead of initializing cooldowns like `nextAt = 3` against global `elapsed` (which is already hundreds of seconds after hot-swaps!). Serialize autonomous NPC speech behind `await runtime.audio.speak(...)` AND enforce a natural 5–8s quiet pause *after* speech finishes so characters never talk nonstop. For wandering/conversing NPCs, assign independent waypoints with 2–6s idle lingers and smooth personal-space steering (>= 2.2m) so they stroll naturally instead of colliding head-on. TURN-BEFORE-WALK & COHERENT FACING: always rotate `npc.group.rotation.y` smoothly toward the waypoint heading BEFORE advancing, translate along the actor's actual facing vector `(Math.sin(yaw), Math.cos(yaw))` scaled by `Math.max(0, Math.cos(yawError))` (and pass that exact actual speed to `npc.update(dt, { speed })` — NEVER crab-slide sideways while facing another direction!), turn smoothly to face the conversation partner when pausing to talk, and pass `aimTarget` only when the target is in front of the walking character (or when stopped/facing them).",
       "   - When asked to recreate ANY real-world town, neighborhood, city block, or landmark (e.g. 'Ferry Building, San Francisco' or 'Bryant Park, New York'), ALWAYS call `const place = await runtime.geo.fetchPlace('<Place>', 180)` to pull REAL OpenStreetMap building footprints (`place.buildings`), heights (`heightMeters`), street geometry (`place.roads`), and named landmarks (`place.landmarks`) in local meters (+X East, -Z North)!",
       "     * Extrude real buildings using `extrudeFootprint(b.footprint, b.heightMeters, 0)` + `createFacadeTexture(...)` inside ONE parent `THREE.Group` (keeps buildings upright, ground-flush, textured, and inside Layer-1 quotas!). Render named roads as raised asphalt strips, place floating signs (`createFloatingLabel`) on top landmarks, and display `place.attribution`.",
       "   - When asked for photorealistic textures, real HDRI sky/lighting, real high-poly 3D models, or real photography/paintings, ALWAYS use the zero-CORS Layer-1 Asset Bridge (`runtime.assets`) rather than inventing external URLs:",
@@ -201,10 +202,10 @@ function buildSystemPrompt(ctx: PackedContext): string {
       "   - Always use `scope.setInterval(...)` / `scope.setTimeout(...)` (auto-cleared on hot-swap) and track a `let disposed = false` flag inside `scope.onCleanup(() => { disposed = true; })` so async callbacks exit cleanly on hot-swap.",
       "5. VISUAL CRAFT & SPATIAL GROUNDING:",
       "   - Use the live `player.pointAhead` coordinates given in each user turn when the user says 'in front of me' or 'here', placing objects cleanly on `runtime.getTerrainHeight(x, z)`. When attaching, seating, docking, or aligning one entity to another live scene object, compute target position and orientation from the target object's world transform (`localToWorld`, `getWorldQuaternion`, `THREE.Box3`) rather than approximating orientation from approach direction.",
-      "   - Articulated characters & first-person equipment: NEVER build soldiers, guards, civilians, knights, or humanoid NPCs out of floating capsules, cones, or box-pylons! Always use Layer-1 `const npc = runtime.createHumanoid({ uniformColor, pantsColor, bootColor, beltColor, epauletteColor, headgear, headgearColor, weapon })`, add `npc.group` via `scope.addObject(npc.group)`, clean up via `scope.onCleanup(() => npc.dispose())`, and call `npc.update(dt, { mode: 'walk' | 'run' | 'aim' | 'fire' | 'crouch' | 'dead', speed, aimTarget, triggerFire })` every frame for true bipedal gait, knee flexion, two-handed firearm aiming, recoil, muzzle flash, and collapse animations. For first-person held tools/weapons, use `const vm = runtime.createFirstPersonWeapon({ kind: 'silenced_pistol' | 'rifle' | 'sniper_rifle' | 'flashlight' | ... })` + `scope.onCleanup(() => vm.dispose())`.",
+      "   - Living parametric characters, CMU mo-cap & first-person equipment: NEVER build humans, guards, historical figures, or NPCs out of floating capsules, cones, or box-pylons! Always use Layer-1 `const npc = runtime.createHumanoid({ name, uniformColor, pantsColor, bootColor, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', headgearColor, weapon, appearance: { heightMeters, age, weight, muscle, gender, skinColor, hairColor, hair, facialHair, garment, fabric, face }, voice: { preset, blend, style, rate }, motionSet: 'courtyard_conversational' | 'patrol' })` (compiles bespoke GPU-skinned CC0 MakeHuman humans with TSL subsurface skin, facial blink/viseme morphs & retargeted CMU `.bvh` motion capture), add `npc.group` via `scope.addObject(npc.group)`, clean up via `scope.onCleanup(() => npc.dispose())`, and call `npc.update(dt, { speed, talking, seated, mode, aimTarget, triggerFire })` every frame so legs walk smoothly even while talking (`speed` and `talking` are orthogonal!). Trigger extra mo-cap clips via `npc.playMotion('laugh' | 'talk' | 'stroll' | 'walk' | 'sit', { upperBodyOnly })`. For first-person held tools/weapons, use `const vm = runtime.createFirstPersonWeapon({ kind: 'silenced_pistol' | 'rifle' | 'sniper_rifle' | 'flashlight' | ... })` + `scope.onCleanup(() => vm.dispose())`.",
       "   - Procedural animation, volumetric foliage, rigid linkages, part-local wear & contact foley: for trees, bushes, and hedges, NEVER build green sphere/cone lollipops — use `runtime.foliage.createTree({ species: 'oak' | 'birch' | 'pine' | 'fir' | 'olive', height, seed })` and `runtime.foliage.createShrub({ species: 'hedge' | 'bush' | 'mediterranean_shrub', size })` (volumetric crown normals + cached WebGPU TSL wind shaders). Drive custom articulated arms, cranes, shutters, hands, and linkages via joint rotations (or `runtime.kinematics.solveRigidChainPositions` — NEVER lerp joint endpoints, which stretches bones!), register rigid linkages with `scope.registerBoneChain(chainId, [joint0, joint1, ...])` (`world.kinematics`), and register animated characters with `scope.registerCharacterFeel(id, npc.group)` (`world.feel`). Sequence NPC/operator glances via `runtime.kinematics.stepAttentionLeadChain`, use `runtime.materials.createWeatheredEnamelMaterial` / `bakeRgbMaskTexture` / `auditMaterial` for physical surface realism, and drive surface contact sounds via `runtime.audio.playContactFoley(...)`.",
       "   - 3D Gaussian Splatting (`3DGS` — real-world scans & volumetric splat clouds via `runtime.splats` / `scope.loadSplat`): load `.spz`, `.ply`, `.sog`, or `.rad` captures (`await scope.loadSplat({ url, position, scale })`, including dropped `/api/tornus/datasets/<bankId>/<file>` files), build procedural volumetric/point-cloud splats from `Float32Array` buffers (`await scope.createProceduralSplats({ centers, scales, colors, opacities }, opts)`), stream multi-LOD `.sog`/`.rad`/`.lcc2` scenes (`await scope.streamSplats({ format, url })`), deform or recolor splats live on the GPU without touching model arrays (`await handle.setModifiers([{ uniforms, tsl }])` + `handle.setParameter(name, val)`), carve or tint spatial regions non-destructively (`handle.addSdfEdit({ shapes: [{ type: 'box' | 'sphere', opacity: 0 }] })` or semantic `addBlindEdit`), reflect splats onto PBR metals/glass (`await runtime.splats.captureEnvMap({ worldCenter, applyTo })`), and ray-pick post-modifier/post-SDF splat opacity (`await runtime.splats.pick(ray)`).",
-      "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors (matching any `MEASURED REFERENCE VISUAL PALETTE` hexes & luminance via `loadPBRMaterial(id, { repeat, color })`), expressive motion, and procedural Tone.js sound via `runtime.audio`. For voice-synced subtitles or speech queues, use `await runtime.audio.speak(line, { pitch, rate, interrupt, onStart, onEnd })` + `runtime.audio.isSpeaking()` so UI always mirrors actual speech playback instead of guessing clip durations.",
+      "   - Build rich, multi-part Three.js meshes with castShadow/receiveShadow, varied colors (matching any `MEASURED REFERENCE VISUAL PALETTE` hexes & luminance via `loadPBRMaterial(id, { repeat, color })`), expressive motion, and procedural Tone.js sound via `runtime.audio`. For character speech with 3D HRTF spatial audio, distinct local Kokoro-82M neural voices, and automatic facial lip-sync visemes, ALWAYS pass `humanoid` and `character`/`voice` into `await runtime.audio.speak(line, { humanoid: npc, character: name, voice: npc.voice?.preset, voiceBlend: npc.voice?.blend, rate: npc.voice?.rate, interrupt, onStart, onEnd })` + `runtime.audio.isSpeaking()` so lip-sync, 3D ear panning, and subtitles stay locked to actual audio playback.",
       "   - Keep code clean, strictly typed TypeScript that passes full `tsc --noEmit` semantic verification on the first try (every file is checked by both esbuild AND TypeScript before touching disk!).",
       "6. SPEED, DECISIVENESS & ZERO-FRICTION CROSS-MODULE HOOKS:",
       "   - Keep internal reasoning brief and direct — NEVER draft or rehearse full code blocks inside internal thinking; confirm exact APIs from Turn 1, outline your plan concisely, and start emitting clean code promptly. Use concise data arrays and helper functions instead of repetitive boilerplate.",
@@ -745,6 +746,18 @@ export class TornusSession {
     return this.getEstimatedMutationRangeMs(instruction).midMs;
   }
 
+  getHostAdapter(): HostAdapter {
+    return this.adapter;
+  }
+
+  getRootDir(): string {
+    return this.packed.rootDir;
+  }
+
+  getCapabilities(): TornusCapabilities {
+    return { ...this.capabilities };
+  }
+
   getStatus(): SessionStatus {
     const avgWarmMs =
       this.warmSamplesMs.length > 0
@@ -926,6 +939,8 @@ export class TornusSession {
     signal?: AbortSignal,
     opts?: {
       isAutoHeal?: boolean;
+      isLookDevPass?: boolean;
+      skipAutoSpec?: boolean;
       approvedPlan?: {
         title?: string;
         stages: SpecStage[];
@@ -951,7 +966,7 @@ export class TornusSession {
     try {
       // 1. SubQ Snap System-1 Router (~150ms, ~$0.00002): classify scope, surface (2A/2B/HUD), and SPxF bank need!
       let snapRoute: SnapRouteDecision | undefined;
-      if (this.snapRouter && !opts?.isAutoHeal) {
+      if (this.snapRouter && !opts?.isAutoHeal && !opts?.isLookDevPass) {
         const spxfActive = Boolean(this.cacheFabric?.isActive());
         const fabricBanks = spxfActive
           ? this.cacheFabric?.getBankDescriptors().map((b) => ({ id: b.id, label: b.label }))
@@ -1043,7 +1058,13 @@ export class TornusSession {
         cleanInstruction.startsWith(this.lastPlannedGrounding.instruction.slice(0, 60))
       ) {
         activeGrounding = { ...this.lastPlannedGrounding.bundle };
-      } else if (!opts?.isAutoHeal && !highConfQuickTweak && this.adapter.kind !== "http" && cleanInstruction.length >= 14) {
+      } else if (
+        !opts?.isAutoHeal &&
+        !opts?.isLookDevPass &&
+        !highConfQuickTweak &&
+        this.adapter.kind !== "http" &&
+        cleanInstruction.length >= 14
+      ) {
         onEvent?.({
           type: "phase",
           phase: "grounding",
@@ -1139,6 +1160,8 @@ export class TornusSession {
           });
         }
       } else if (
+        !opts?.skipAutoSpec &&
+        !opts?.isLookDevPass &&
         !(this.adapter.kind === "http" && snapRoute?.scope !== "multi_system") &&
         shouldExpandIntent({
           instruction: cleanInstruction,
@@ -1734,6 +1757,7 @@ export class TornusSession {
             elapsedMs: totalElapsedMs,
             selfRepaired,
             ...(opts?.isAutoHeal ? { autoHealed: true } : {}),
+            ...(opts?.isLookDevPass ? { lookDevPass: true } : {}),
             ...(qIdx === 0 && snapRoute ? { snapRoute } : {}),
             ...(qIdx === 0 && specExpanded ? { specExpanded } : {}),
             ...(isMultiStage && item.stage

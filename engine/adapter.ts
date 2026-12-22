@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ViteDevServer } from "vite";
 import type { TornusManifest } from "./manifest";
+import type { ReferenceDeltaMetrics } from "./referenceMetrics";
 
 export interface LiveRuntimeSnapshot {
   adapter: string;
@@ -10,10 +11,80 @@ export interface LiveRuntimeSnapshot {
   [key: string]: unknown;
 }
 
+export type RenderProbeMode = "viewport" | "pathtrace" | "turntable";
+
+export interface RenderProbeCamera {
+  position: [number, number, number];
+  lookAt: [number, number, number];
+  fov?: number;
+}
+
+export interface RenderProbePixelStats {
+  width: number;
+  height: number;
+  meanR: number;
+  meanG: number;
+  meanB: number;
+  meanLuminance: number;
+  luminanceStdDev: number;
+  blueToRedRatio: number;
+  nonBlackPct: number;
+  clippedHighlightPct?: number;
+  crushedShadowPct?: number;
+  saturationMean?: number;
+}
+
+export interface RenderProbeRequest {
+  mode: RenderProbeMode;
+  camera?: RenderProbeCamera;
+  /** Optional Layer-2 module/recipe ID to isolate on the Asset Bench turntable. */
+  targetModule?: string;
+  /** Samples per pixel when capturing a path-traced reference oracle (WebGPUPathTracer, Cycles, Unreal Path Tracer). */
+  samples?: number;
+  maxBounces?: number;
+  resolution?: [number, number];
+  /** Capture a paired path-traced reference frame alongside the fast real-time viewport frame. */
+  includeReference?: boolean;
+  label?: string;
+}
+
+export interface RenderProbeResult {
+  ok: boolean;
+  mode: RenderProbeMode;
+  /** Absolute path on disk to the captured primary frame PNG/JPEG (populated once persisted). */
+  imagePath?: string;
+  /** Inline base64 PNG/JPEG payload (used by browser HUD / HTTP bridges before disk persistence). */
+  imageBase64?: string;
+  mimeType?: "image/png" | "image/jpeg";
+  width?: number;
+  height?: number;
+  /** Optional raw RGBA8 buffer (base64 or Uint8Array) for server-side perceptual delta & heatmap synthesis. */
+  rgbaBase64?: string;
+  renderMs: number;
+  /** Optional paired unbiased path-traced reference frame (Three.js WebGPUPathTracer, Blender Cycles, Unreal Path Tracer). */
+  referenceImagePath?: string;
+  referenceImageBase64?: string;
+  referenceRgbaBase64?: string;
+  referenceSamples?: number;
+  referenceRenderMs?: number;
+  /** Optional 3-panel Real-Time | Reference | Perceptual Delta Heatmap PNG path. */
+  comparisonStripPath?: string;
+  pixelStats?: RenderProbePixelStats;
+  referenceDelta?: ReferenceDeltaMetrics;
+  liveState?: LiveRuntimeSnapshot | Record<string, unknown> | null;
+  metadata?: Record<string, unknown>;
+  error?: string;
+}
+
+export type RenderProbeExecutor = (
+  spec: RenderProbeRequest,
+  signal?: AbortSignal
+) => Promise<RenderProbeResult>;
+
 /**
  * Runtime-agnostic Host Adapter contract.
- * Any runtime—browser (Vite HMR), Python/CLI tool, native desktop app, or game engine (Godot/Unity)—
- * plugs into Tornus by implementing these 3 lightweight operations.
+ * Any runtime—browser (Vite HMR), Python/CLI tool, Blender, Unreal, Godot, or native app—
+ * plugs into Tornus by implementing these lightweight operations.
  */
 export interface HostAdapter {
   readonly id: string;
@@ -24,6 +95,11 @@ export interface HostAdapter {
   verify?(rootDir: string, changedFiles: string[]): Promise<string[]>;
   /** Signal the live runtime to hot-reload changed Layer-2 files without resetting user state. */
   reload(changedFiles: string[]): Promise<{ reloaded: boolean; detail?: string }>;
+  /**
+   * Capture a visual render probe (real-time viewport, isolated Asset Bench turntable, and/or
+   * unbiased path-traced reference oracle) from the live host runtime.
+   */
+  renderProbe?(spec: RenderProbeRequest, signal?: AbortSignal): Promise<RenderProbeResult>;
 }
 
 /** Execute a manifest-declared verification command cleanly across macOS, Linux, and Windows with a hard timeout. */
@@ -78,8 +154,30 @@ export class ViteBrowserAdapter implements HostAdapter {
   private rootDir: string | null = null;
   private readonly recentWatcherEvents = new Map<string, number>();
   private emittingSynthetic = false;
+  private probeExecutor: RenderProbeExecutor | null = null;
 
   constructor(private readonly verifySpec?: TornusManifest["verify"]) {}
+
+  /** Bind a live browser/CDP render-probe executor so Look-Dev loops can capture WebGPU/DOM frames directly. */
+  attachProbeExecutor(executor: RenderProbeExecutor | null): void {
+    this.probeExecutor = executor;
+  }
+
+  hasProbeExecutor(): boolean {
+    return this.probeExecutor !== null;
+  }
+
+  async renderProbe(spec: RenderProbeRequest, signal?: AbortSignal): Promise<RenderProbeResult> {
+    if (!this.probeExecutor) {
+      return {
+        ok: false,
+        mode: spec.mode,
+        renderMs: 0,
+        error: "No live browser or CDP render-probe executor is attached to ViteBrowserAdapter.",
+      };
+    }
+    return this.probeExecutor(spec, signal);
+  }
 
   /** Bind the active ViteDevServer so reload() can guarantee HMR delivery when OS watchers are silent. */
   attachViteServer(server: ViteDevServer, rootDir: string): void {
@@ -187,8 +285,13 @@ export class HttpHostAdapter implements HostAdapter {
   constructor(
     private readonly stateUrl?: string,
     private readonly reloadUrl?: string,
-    private readonly verifySpec?: TornusManifest["verify"]
+    private readonly verifySpec?: TornusManifest["verify"],
+    private readonly probeUrl?: string
   ) {}
+
+  hasRenderProbe(): boolean {
+    return Boolean(this.probeUrl);
+  }
 
   async snapshot(): Promise<LiveRuntimeSnapshot | null> {
     if (!this.stateUrl) return null;
@@ -246,6 +349,85 @@ export class HttpHostAdapter implements HostAdapter {
       clearTimeout(timer);
     }
   }
+
+  async renderProbe(spec: RenderProbeRequest, signal?: AbortSignal): Promise<RenderProbeResult> {
+    if (!this.probeUrl) {
+      return {
+        ok: false,
+        mode: spec.mode,
+        renderMs: 0,
+        error: "No probeUrl configured in tornus.json (expected adapter.probeUrl for POST /render-probe).",
+      };
+    }
+    const timeoutMs = spec.mode === "pathtrace" || spec.includeReference ? 120_000 : 25_000;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    const onAbort = () => ac.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(this.probeUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(spec),
+        signal: ac.signal,
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        return {
+          ok: false,
+          mode: spec.mode,
+          renderMs: elapsed,
+          error: `HTTP ${resp.status} from ${this.probeUrl}: ${text.slice(0, 240)}`,
+        };
+      }
+      const data = (await resp.json()) as Record<string, unknown>;
+      return {
+        ok: data.ok !== false,
+        mode: spec.mode,
+        imagePath: typeof data.imagePath === "string" ? data.imagePath : undefined,
+        imageBase64: typeof data.imageBase64 === "string" ? data.imageBase64 : undefined,
+        mimeType: data.mimeType === "image/jpeg" ? "image/jpeg" : "image/png",
+        width: typeof data.width === "number" ? data.width : undefined,
+        height: typeof data.height === "number" ? data.height : undefined,
+        rgbaBase64: typeof data.rgbaBase64 === "string" ? data.rgbaBase64 : undefined,
+        renderMs: typeof data.renderMs === "number" ? data.renderMs : elapsed,
+        referenceImagePath: typeof data.referenceImagePath === "string" ? data.referenceImagePath : undefined,
+        referenceImageBase64: typeof data.referenceImageBase64 === "string" ? data.referenceImageBase64 : undefined,
+        referenceRgbaBase64: typeof data.referenceRgbaBase64 === "string" ? data.referenceRgbaBase64 : undefined,
+        referenceSamples: typeof data.referenceSamples === "number" ? data.referenceSamples : undefined,
+        referenceRenderMs: typeof data.referenceRenderMs === "number" ? data.referenceRenderMs : undefined,
+        pixelStats:
+          data.pixelStats && typeof data.pixelStats === "object"
+            ? (data.pixelStats as RenderProbePixelStats)
+            : undefined,
+        referenceDelta:
+          data.referenceDelta && typeof data.referenceDelta === "object"
+            ? (data.referenceDelta as ReferenceDeltaMetrics)
+            : undefined,
+        liveState:
+          data.liveState && typeof data.liveState === "object"
+            ? (data.liveState as Record<string, unknown>)
+            : null,
+        metadata:
+          data.metadata && typeof data.metadata === "object"
+            ? (data.metadata as Record<string, unknown>)
+            : undefined,
+        error: typeof data.error === "string" ? data.error : undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: spec.mode,
+        renderMs: Math.round(performance.now() - t0),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 /** Offline / test no-op host adapter. */
@@ -273,7 +455,12 @@ export class NoopHostAdapter implements HostAdapter {
 export function createHostAdapter(manifest: TornusManifest | null | undefined): HostAdapter {
   const kind = manifest?.adapter?.type ?? "vite";
   if (kind === "http") {
-    return new HttpHostAdapter(manifest?.adapter?.stateUrl, manifest?.adapter?.reloadUrl, manifest?.verify);
+    return new HttpHostAdapter(
+      manifest?.adapter?.stateUrl,
+      manifest?.adapter?.reloadUrl,
+      manifest?.verify,
+      manifest?.adapter?.probeUrl
+    );
   }
   if (kind === "noop") {
     return new NoopHostAdapter(manifest?.verify);

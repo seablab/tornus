@@ -13,6 +13,7 @@
     "wrap": "tsx cli/tornus.ts wrap",
     "connect": "tsx cli/tornus.ts connect",
     "inspect": "tsx cli/tornus.ts inspect",
+    "lookdev": "tsx cli/tornus.ts lookdev",
     "bench": "tsx cli/tornus.ts bench",
     "playtest": "tsx cli/playtest.ts",
     "check:visual": "tsx cli/visualCheck.ts",
@@ -24,6 +25,7 @@
   "dependencies": {
     "cannon-es": "^0.20.0",
     "gaussian-splat-lite": "2.0.0",
+    "kokoro-js": "^1.2.1",
     "three": "^0.188.0",
     "three-gpu-pathtracer": "0.0.31",
     "three-mesh-bvh": "0.10.1",

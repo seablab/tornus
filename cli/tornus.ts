@@ -4,17 +4,20 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { createHostAdapter } from "../engine/adapter";
+import { createHostAdapter, ViteBrowserAdapter } from "../engine/adapter";
 import { KvCacheFabric, type FabricBankSpec } from "../engine/cacheFabric";
+import { startHeadlessCdpProbe } from "../engine/cdpProbe";
 import { estimateSavantUsd, loadTornusConfig } from "../engine/config";
 import { exportStandaloneWorldHtml } from "../engine/htmlExporter";
 import { KnowledgePipeline } from "../engine/knowledgePipeline";
+import { LookDevRunner, type LookDevStreamEvent } from "../engine/lookDevLoop";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { loadManifest, type MalleabilityTier } from "../engine/manifest";
 import { startProxyWrapServer } from "../engine/proxyWrap";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
 import { SnapRouter } from "../engine/snapRouter";
+import { VisionCriticClient } from "../engine/visionCritic";
 import { tornusVitePlugin } from "../engine/vitePlugin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,8 +81,12 @@ Usage:
       Launch Mode 2: Wrap ANY existing Vite/web codebase (or proxy any framework dev server) so you can talk live features directly into it.
       Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
 
-  tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--once "<prompt>"]
-      Launch Mode 3: Connect Tornus to ANY non-browser runtime (Python, TUI, Godot, desktop, local service) speaking tornus.json + HttpHostAdapter!
+  tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--once "<prompt>"] [--lookdev <passes>] [--goal "<art direction>"] [--pathtrace] [--dry-run]
+      Launch Mode 3: Connect Tornus to ANY non-browser runtime (Python, Blender, Unreal, TUI, local service) speaking tornus.json + HttpHostAdapter!
+
+  tornus lookdev [target-app-dir] [--passes 3] [--target-score 88] [--goal "<art direction>"] [--pathtrace] [--samples 32] [--target-module <name>] [--scenario courtyard|dam] [--max-usd 0.50] [--dry-run]
+      Run the engine-agnostic closed-loop Look-Dev Refiner (renderProbe + deterministic/VLM Vision Critic + Keep-Best checkpoint rollback).
+      Without a target directory, boots Mode 1 Three.js on real-GPU headless Chrome over CDP; with a directory, drives its HttpHostAdapter (adapter.probeUrl).
 
   tornus inspect [target-app-dir] [--knowledge <dir1,dir2>] [--max-tokens 1850000]
       Print the Stratified Context & tornus.json Manifest breakdown (Layer 0, Layer 1 Frozen, Layer 2B Systems, Layer 2A Content).
@@ -206,7 +213,7 @@ async function runWrap(args: string[]): Promise<void> {
  */
 async function runConnect(args: string[]): Promise<void> {
   const flagValues = new Set([
-    ...["--max-tokens", "--knowledge", "--tier", "--once"]
+    ...["--max-tokens", "--knowledge", "--tier", "--once", "--lookdev", "--goal", "--samples", "--target-module", "--max-usd"]
       .map((f) => parseFlag(args, f))
       .filter((v): v is string => Boolean(v)),
     ...parseAllFlags(args, "--specialist"),
@@ -224,12 +231,21 @@ async function runConnect(args: string[]): Promise<void> {
   const specialistBanks = parseSpecialistBanks(args);
   const initialTier = parseTierFlag(args);
   const onceInstruction = parseFlag(args, "--once");
+  const lookdevPassesFlag = parseFlag(args, "--lookdev");
+  const lookdevGoalFlag = parseFlag(args, "--goal");
+  const lookdevPathtrace = args.includes("--pathtrace");
+  const lookdevDryRun = args.includes("--dry-run");
+  const lookdevSamples = Number(parseFlag(args, "--samples") ?? 32) || 32;
+  const lookdevTargetMod = parseFlag(args, "--target-module");
+  const lookdevMaxUsd = Number(parseFlag(args, "--max-usd") ?? 0.5) || 0.5;
 
   const packed = packWrappedAppContext(targetDir, maxTokens, knowledgePaths);
   const adapter = createHostAdapter(packed.manifest);
   const snapRouter = new SnapRouter(new SnapClient(cfg));
   const cacheFabric = specialistBanks.length > 0 ? new KvCacheFabric(cfg, specialistBanks) : null;
   const session = new TornusSession(cfg, packed, { adapter, snapRouter, cacheFabric });
+  const visionCritic = new VisionCriticClient(cfg.visionCritic);
+  const lookDevRunner = new LookDevRunner(session, visionCritic);
   if (initialTier) session.setTier(initialTier);
 
   console.log(
@@ -298,7 +314,55 @@ async function runConnect(args: string[]): Promise<void> {
     return;
   }
 
-  console.log("Commands: type any plain-English change, or /tier content | /tier systems | /state | /undo | /save | /quit\n");
+  const logLookDevEvent = (evt: LookDevStreamEvent) => {
+    if (evt.type === "lookdev_start") {
+      console.log(
+        `[Look-Dev] Starting ${evt.dryRun ? "1-shot dry-run audit" : `up to ${evt.maxPasses} pass(es)`} (mode=${evt.mode}, oracle=${evt.includeReference ? "pathtrace" : "viewport"}, critic=${evt.visionProvider})`
+      );
+    } else if (evt.type === "probe_done") {
+      const refStr = evt.referenceDelta
+        ? ` | RMSE=${evt.referenceDelta.rmse.toFixed(3)} SSIM=${evt.referenceDelta.ssim.toFixed(3)}`
+        : "";
+      console.log(
+        `  [probe pass ${evt.pass}] ${evt.ok ? "ok" : "FAIL"} (${evt.renderMs}ms${refStr})${evt.error ? ` — ${evt.error}` : ""}`
+      );
+    } else if (evt.type === "critique") {
+      console.log(
+        `  [critique pass ${evt.pass}] score=${evt.ticket.score}/100 (det=${evt.ticket.deterministicScore}${evt.ticket.visualScore !== null ? `, vlm=${evt.ticket.visualScore}` : ""}) — ${evt.ticket.summary}`
+      );
+    } else if (evt.type === "pass_kept") {
+      console.log(`  ✔ [pass ${evt.pass} KEPT] ${evt.record.reason} (best=${evt.bestScore}/100)`);
+    } else if (evt.type === "pass_reverted") {
+      console.log(
+        `  ↺ [pass ${evt.pass} REVERTED] ${evt.record.reason} (reverted: ${evt.revertedFiles.join(", ") || "none"})`
+      );
+    } else if (evt.type === "lookdev_done") {
+      console.log(
+        `[Look-Dev] Done: ${evt.report.baselineScore} -> ${evt.report.bestScore}/100 (${evt.report.passesKept} kept, ${evt.report.passesReverted} reverted, $${evt.report.totalUsd.toFixed(4)}) · stop=${evt.report.stopReason} · report=${path.join(evt.report.outDir, "report.json")}`
+      );
+    }
+  };
+
+  if (lookdevPassesFlag !== undefined || lookdevDryRun) {
+    await lookDevRunner.run(
+      {
+        maxPasses: lookdevDryRun ? 0 : Math.max(1, Number(lookdevPassesFlag) || 3),
+        goal: lookdevGoalFlag,
+        includeReference: lookdevPathtrace,
+        referenceSamples: lookdevSamples,
+        targetModule: lookdevTargetMod,
+        maxUsd: lookdevMaxUsd,
+        dryRun: lookdevDryRun,
+      },
+      logLookDevEvent
+    );
+    session.destroy();
+    return;
+  }
+
+  console.log(
+    "Commands: type any plain-English change, or /tier content | /tier systems | /state | /audit | /lookdev [passes] [goal] | /undo | /save | /quit\n"
+  );
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: "tornus> " });
   rl.prompt();
   for await (const rawLine of rl) {
@@ -311,6 +375,17 @@ async function runConnect(args: string[]): Promise<void> {
       if (line === "/quit" || line === "/exit") break;
       if (line === "/state") {
         console.log(JSON.stringify(await adapter.snapshot(), null, 2));
+      } else if (line === "/audit") {
+        await lookDevRunner.run({ dryRun: true, includeReference: lookdevPathtrace }, logLookDevEvent);
+      } else if (line.startsWith("/lookdev")) {
+        const rest = line.slice("/lookdev".length).trim();
+        const m = /^(\d+)(?:\s+(.*))?$/.exec(rest);
+        const passes = m ? Math.max(1, Math.min(20, Number(m[1]))) : 3;
+        const goal = m ? (m[2] ?? "").trim() : rest;
+        await lookDevRunner.run(
+          { maxPasses: passes, goal: goal || undefined, includeReference: lookdevPathtrace },
+          logLookDevEvent
+        );
       } else if (line === "/tier content" || line === "/tier systems") {
         const t = line.endsWith("content") ? "content" : "systems";
         session.setTier(t);
@@ -530,6 +605,150 @@ async function runExportHtml(args: string[]): Promise<void> {
   );
 }
 
+async function runLookDev(args: string[]): Promise<void> {
+  const flagValues = new Set(
+    [
+      "--passes",
+      "--target-score",
+      "--goal",
+      "--samples",
+      "--target-module",
+      "--scenario",
+      "--max-usd",
+      "--max-tokens",
+    ]
+      .map((f) => parseFlag(args, f))
+      .filter((v): v is string => Boolean(v))
+  );
+  const positional = args.filter((a) => !a.startsWith("-") && !flagValues.has(a));
+  const rawTarget = positional[0];
+  const maxPasses = Math.max(0, Math.min(20, Number(parseFlag(args, "--passes") ?? 3) || 3));
+  const targetScore = Math.max(1, Math.min(100, Number(parseFlag(args, "--target-score") ?? 88) || 88));
+  const goal = parseFlag(args, "--goal") ?? "";
+  const includeReference = args.includes("--pathtrace");
+  const dryRun = args.includes("--dry-run");
+  const referenceSamples = Math.max(4, Math.min(512, Number(parseFlag(args, "--samples") ?? 32) || 32));
+  const targetModule = parseFlag(args, "--target-module");
+  const maxUsd = Math.max(0.01, Number(parseFlag(args, "--max-usd") ?? 0.5) || 0.5);
+  const scenario: "courtyard" | "dam" =
+    (parseFlag(args, "--scenario") ?? "courtyard").toLowerCase() === "dam" ? "dam" : "courtyard";
+
+  const cfg = loadTornusConfig(repoRoot);
+  const visionCritic = new VisionCriticClient(cfg.visionCritic);
+
+  const printEvt = (evt: LookDevStreamEvent) => {
+    if (evt.type === "lookdev_start") {
+      console.log(
+        `\n[Tornus Look-Dev] run=${evt.runId} | mode=${evt.mode} | oracle=${evt.includeReference ? "pathtrace" : "viewport"} | critic=${evt.visionProvider}${evt.dryRun ? " | DRY-RUN ($0)" : ` | maxPasses=${evt.maxPasses}`}`
+      );
+    } else if (evt.type === "probe_done") {
+      const refStr = evt.referenceDelta
+        ? ` | RMSE=${evt.referenceDelta.rmse.toFixed(4)} SSIM=${evt.referenceDelta.ssim.toFixed(4)}`
+        : "";
+      console.log(
+        `  [probe #${evt.pass}] ${evt.ok ? "OK" : "FAIL"} (${evt.renderMs}ms${refStr})${evt.comparisonStripFile ? ` · strip=${evt.comparisonStripFile}` : ""}${evt.error ? ` — ${evt.error}` : ""}`
+      );
+    } else if (evt.type === "critique") {
+      console.log(
+        `  [critique #${evt.pass}] score=${evt.ticket.score}/100 (det=${evt.ticket.deterministicScore}${evt.ticket.visualScore !== null ? `, vlm=${evt.ticket.visualScore}` : ""}) · ${evt.ticket.summary}`
+      );
+    } else if (evt.type === "pass_kept") {
+      console.log(
+        `  ✔ [pass #${evt.pass} KEPT] ${evt.record.reason} | files=${evt.record.mutation?.filesChanged.join(", ") || "none"} | cache=${evt.record.mutation?.cachePct ?? 0}% | $${(evt.record.mutation?.usd ?? 0).toFixed(4)}`
+      );
+    } else if (evt.type === "pass_reverted") {
+      console.log(
+        `  ↺ [pass #${evt.pass} REVERTED] ${evt.record.reason} | restored=${evt.revertedFiles.join(", ") || "none"}`
+      );
+    } else if (evt.type === "lookdev_done") {
+      console.log(
+        `\n[Tornus Look-Dev Complete] ${evt.report.baselineScore} -> ${evt.report.bestScore}/100 (best=pass #${evt.report.bestPass}, kept=${evt.report.passesKept}, reverted=${evt.report.passesReverted}, $${evt.report.totalUsd.toFixed(4)}, ${(evt.report.totalElapsedMs / 1000).toFixed(1)}s)\n  stopReason: ${evt.report.stopReason}\n  artifacts : ${evt.report.outDir}\n`
+      );
+    }
+  };
+
+  if (rawTarget) {
+    const targetDir = path.resolve(process.cwd(), rawTarget);
+    const maxTokens = parseFlag(args, "--max-tokens") ? Number(parseFlag(args, "--max-tokens")) : 3_400_000;
+    const packed = packWrappedAppContext(targetDir, maxTokens);
+    const adapter = createHostAdapter(packed.manifest);
+    const session = new TornusSession(cfg, packed, { adapter, snapRouter: new SnapRouter(new SnapClient(cfg)) });
+    const runner = new LookDevRunner(session, visionCritic);
+    try {
+      await runner.run(
+        {
+          goal,
+          maxPasses: dryRun ? 0 : maxPasses,
+          targetScore,
+          includeReference,
+          referenceSamples,
+          targetModule,
+          maxUsd,
+          dryRun,
+        },
+        printEvt
+      );
+    } finally {
+      session.destroy();
+    }
+    return;
+  }
+
+  // Headless Mode 1 Three.js real-GPU Look-Dev via local Vite server + Chrome CDP
+  const packed = packWorldContext(repoRoot, cfg.targetMaxContextTokens);
+  const adapter = new ViteBrowserAdapter(packed.manifest?.verify);
+  const server = await createServer({
+    configFile: false,
+    root: path.join(repoRoot, "world"),
+    logLevel: "error",
+    resolve: {
+      alias: [
+        {
+          find: /^three$/,
+          replacement: path.join(repoRoot, "node_modules/three/build/three.webgpu.js"),
+        },
+      ],
+    },
+    server: {
+      port: 0,
+      host: "127.0.0.1",
+      strictPort: false,
+      fs: { allow: [repoRoot] },
+    },
+    plugins: [tornusVitePlugin({ mode: "world", repoRoot })],
+  });
+  await server.listen();
+  const addr = server.httpServer?.address();
+  const port = typeof addr === "object" && addr ? addr.port : 5173;
+  const baseUrl = `http://127.0.0.1:${port}/`;
+  adapter.attachViteServer(server, repoRoot);
+
+  const cdpProbe = await startHeadlessCdpProbe({ url: baseUrl, scenario });
+  adapter.attachProbeExecutor(cdpProbe.executeProbe);
+  const session = new TornusSession(cfg, packed, { adapter, snapRouter: new SnapRouter(new SnapClient(cfg)) });
+  const runner = new LookDevRunner(session, visionCritic);
+
+  try {
+    await runner.run(
+      {
+        goal,
+        maxPasses: dryRun ? 0 : maxPasses,
+        targetScore,
+        includeReference,
+        referenceSamples,
+        targetModule,
+        maxUsd,
+        dryRun,
+      },
+      printEvt
+    );
+  } finally {
+    session.destroy();
+    await cdpProbe.close();
+    await server.close();
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd, ...args] = process.argv.slice(2);
   if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
@@ -542,6 +761,8 @@ async function main(): Promise<void> {
     await runWrap(args);
   } else if (cmd === "connect") {
     await runConnect(args);
+  } else if (cmd === "lookdev") {
+    await runLookDev(args);
   } else if (cmd === "inspect") {
     runInspect(args);
   } else if (cmd === "bench") {

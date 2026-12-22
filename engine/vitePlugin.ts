@@ -2,7 +2,7 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
-import { createHostAdapter, ViteBrowserAdapter } from "./adapter";
+import { createHostAdapter, ViteBrowserAdapter, type RenderProbeResult } from "./adapter";
 import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProviderId, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
@@ -12,12 +12,15 @@ import { buildHudScript } from "./hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore } from "./hudTheme";
 import { IntentClarifier } from "./intentClarifier";
 import { KnowledgePipeline } from "./knowledgePipeline";
+import { LookDevRunner, type LookDevRunReport } from "./lookDevLoop";
 import { resolveAppCapabilities, type MalleabilityTier } from "./manifest";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
 import { TornusSession, type GuardrailsMode } from "./session";
 import { SnapClient } from "./snapClient";
 import { SnapRouter } from "./snapRouter";
+import { TornusTtsEngine } from "./ttsEngine";
+import { VisionCriticClient } from "./visionCritic";
 import { SharedRoomHub, type SharedRoomOperation } from "../world/src/runtime/stateStore";
 
 export interface TornusPluginOptions {
@@ -193,6 +196,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
     return trimmed;
   };
   const assets = new AssetBridge(packed.rootDir);
+  const ttsEngine = new TornusTtsEngine(packed.rootDir);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
   const sharedRooms = new SharedRoomHub();
@@ -207,6 +211,89 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   if (options.initialTier) {
     session.setTier(options.initialTier);
   }
+  const baseVisionCfg = cfg.visionCritic ?? {
+    provider: "none" as const,
+    resolvedProvider: "none" as const,
+    apiKey: "",
+    model: "",
+  };
+  const visionCriticConfig = {
+    ...baseVisionCfg,
+    ...(packed.manifest?.lookdev?.visionProvider === "none"
+      ? { provider: "none" as const, resolvedProvider: "none" as const }
+      : {}),
+    ...(packed.manifest?.lookdev?.visionModel ? { model: packed.manifest.lookdev.visionModel } : {}),
+  };
+  const visionCritic = new VisionCriticClient(visionCriticConfig);
+  const lookDevRunner = new LookDevRunner(session, visionCritic);
+  const lookDevArtifactsRoot = path.join(packed.rootDir, ".tornus-cache", "lookdev");
+
+  interface ActiveLookDevStream {
+    abortController: AbortController;
+    running: boolean;
+    emit: (payload: unknown) => void;
+  }
+  let activeLookDev: ActiveLookDevStream | null = null;
+  let lastLookDevReport: LookDevRunReport | null = null;
+  const pendingProbeReplies = new Map<
+    string,
+    { resolve: (res: RenderProbeResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  if (adapter instanceof ViteBrowserAdapter) {
+    adapter.attachProbeExecutor((spec, signal) => {
+      const current = activeLookDev;
+      if (!current || !current.running) {
+        return Promise.resolve({
+          ok: false,
+          mode: spec.mode,
+          renderMs: 0,
+          error: "No active browser HUD Look-Dev stream is connected to capture a render probe.",
+        });
+      }
+      const probeId = `probe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const timeoutMs = spec.mode === "pathtrace" || spec.includeReference ? 105_000 : 25_000;
+      return new Promise<RenderProbeResult>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingProbeReplies.delete(probeId);
+          resolve({
+            ok: false,
+            mode: spec.mode,
+            renderMs: timeoutMs,
+            error: `Live browser render probe timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          });
+        }, timeoutMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          pendingProbeReplies.delete(probeId);
+          resolve({ ok: false, mode: spec.mode, renderMs: 0, error: "Render probe cancelled." });
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        pendingProbeReplies.set(probeId, {
+          timer,
+          resolve: (res) => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            resolve(res);
+          },
+        });
+        try {
+          current.emit({ type: "probe_request", probeId, spec });
+        } catch (err) {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          pendingProbeReplies.delete(probeId);
+          resolve({
+            ok: false,
+            mode: spec.mode,
+            renderMs: 0,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+    });
+  }
+
   const dialogueClient = new SavantClient(cfg);
 
   const fabricSt = cacheFabric.hasBanks() ? cacheFabric.getStatus(packed.estTokens) : null;
@@ -993,6 +1080,195 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
+        // Engine-Agnostic Closed-Loop Look-Dev API (renderProbe + Vision Critic + Keep-Best Checkpoint Rollback)
+        if (pathname === "/api/tornus/lookdev/status" && req.method === "GET") {
+          sendJson(res, 200, {
+            running: Boolean(activeLookDev?.running),
+            visionCritic: visionCritic.getStatus(),
+            capabilities: appCapabilities,
+            defaults: packed.manifest?.lookdev ?? {},
+            lastReport: lastLookDevReport,
+          });
+          return;
+        }
+        if (pathname === "/api/tornus/lookdev/cancel" && req.method === "POST") {
+          const hadActive = Boolean(activeLookDev?.running);
+          if (activeLookDev?.running) {
+            activeLookDev.abortController.abort();
+          }
+          sendJson(res, 200, { cancelled: hadActive });
+          return;
+        }
+        if (pathname === "/api/tornus/lookdev/probe-reply" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const probeId = String(body?.probeId ?? "").trim();
+            const pending = pendingProbeReplies.get(probeId);
+            if (!pending) {
+              sendJson(res, 404, { error: "Unknown or expired render probe request ID." });
+              return;
+            }
+            pendingProbeReplies.delete(probeId);
+            const rawRes = body?.result && typeof body.result === "object" ? body.result : {};
+            pending.resolve({
+              ok: rawRes.ok !== false,
+              mode:
+                rawRes.mode === "pathtrace" || rawRes.mode === "turntable" ? rawRes.mode : "viewport",
+              imageBase64: typeof rawRes.imageBase64 === "string" ? rawRes.imageBase64 : undefined,
+              rgbaBase64: typeof rawRes.rgbaBase64 === "string" ? rawRes.rgbaBase64 : undefined,
+              mimeType: rawRes.mimeType === "image/jpeg" ? "image/jpeg" : "image/png",
+              width: typeof rawRes.width === "number" ? rawRes.width : undefined,
+              height: typeof rawRes.height === "number" ? rawRes.height : undefined,
+              renderMs: typeof rawRes.renderMs === "number" ? rawRes.renderMs : 0,
+              referenceImageBase64:
+                typeof rawRes.referenceImageBase64 === "string" ? rawRes.referenceImageBase64 : undefined,
+              referenceRgbaBase64:
+                typeof rawRes.referenceRgbaBase64 === "string" ? rawRes.referenceRgbaBase64 : undefined,
+              referenceSamples:
+                typeof rawRes.referenceSamples === "number" ? rawRes.referenceSamples : undefined,
+              referenceRenderMs:
+                typeof rawRes.referenceRenderMs === "number" ? rawRes.referenceRenderMs : undefined,
+              pixelStats:
+                rawRes.pixelStats && typeof rawRes.pixelStats === "object" ? rawRes.pixelStats : undefined,
+              liveState:
+                rawRes.liveState && typeof rawRes.liveState === "object" ? rawRes.liveState : null,
+              metadata:
+                rawRes.metadata && typeof rawRes.metadata === "object" ? rawRes.metadata : undefined,
+              error: typeof rawRes.error === "string" ? rawRes.error : undefined,
+            });
+            sendJson(res, 200, { ok: true, probeId });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/lookdev/run" && req.method === "POST") {
+          const emit = beginSse(res);
+          if (activeLookDev?.running || activeMutation?.running) {
+            emit({
+              type: "lookdev_error",
+              message: "Another live mutation or Look-Dev run is already in flight.",
+            });
+            res.end();
+            return;
+          }
+          const body = await readJsonBody(req);
+          const ac = new AbortController();
+          const stream: ActiveLookDevStream = {
+            abortController: ac,
+            running: true,
+            emit,
+          };
+          activeLookDev = stream;
+          res.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
+          try {
+            const manifestLd = packed.manifest?.lookdev;
+            const report = await lookDevRunner.run(
+              {
+                goal: typeof body?.goal === "string" ? body.goal : undefined,
+                maxPasses:
+                  typeof body?.maxPasses === "number" ? body.maxPasses : manifestLd?.maxPasses ?? 3,
+                targetScore:
+                  typeof body?.targetScore === "number"
+                    ? body.targetScore
+                    : manifestLd?.targetScore ?? 88,
+                mode:
+                  body?.mode === "pathtrace" || body?.mode === "turntable" || body?.mode === "viewport"
+                    ? body.mode
+                    : undefined,
+                includeReference:
+                  typeof body?.includeReference === "boolean"
+                    ? body.includeReference
+                    : Boolean(manifestLd?.usePathTraceOracle),
+                referenceSamples:
+                  typeof body?.referenceSamples === "number"
+                    ? body.referenceSamples
+                    : manifestLd?.referenceSamples ?? 32,
+                targetModule:
+                  typeof body?.targetModule === "string" && body.targetModule.trim()
+                    ? body.targetModule.trim()
+                    : undefined,
+                camera:
+                  body?.camera && Array.isArray(body.camera.position) && Array.isArray(body.camera.lookAt)
+                    ? body.camera
+                    : undefined,
+                maxUsd: typeof body?.maxUsd === "number" ? body.maxUsd : manifestLd?.maxUsd ?? 0.5,
+                dryRun: Boolean(body?.dryRun),
+              },
+              (evt) => emit(evt),
+              ac.signal
+            );
+            lastLookDevReport = report;
+          } catch (err) {
+            if (!ac.signal.aborted) {
+              emit({
+                type: "lookdev_error",
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
+          } finally {
+            stream.running = false;
+            if (activeLookDev === stream) activeLookDev = null;
+            for (const [pid, pending] of Array.from(pendingProbeReplies.entries())) {
+              clearTimeout(pending.timer);
+              pendingProbeReplies.delete(pid);
+              pending.resolve({ ok: false, mode: "viewport", renderMs: 0, error: "Look-Dev stream ended." });
+            }
+            if (!res.writableEnded) res.end();
+          }
+          return;
+        }
+        if (
+          (pathname.startsWith("/api/tornus/lookdev/artifacts/") ||
+            rawUrl.startsWith("/api/tornus/lookdev/artifacts/")) &&
+          (req.method === "GET" || req.method === "HEAD")
+        ) {
+          const isTraversal = /(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(rawUrl);
+          if (isTraversal) {
+            sendJson(res, 400, { error: "Path traversal rejected by Look-Dev artifact server." });
+            return;
+          }
+          const rest = pathname.slice("/api/tornus/lookdev/artifacts/".length);
+          const parts = rest.split("/").filter(Boolean).map((p) => {
+            try {
+              return decodeURIComponent(p);
+            } catch {
+              return "";
+            }
+          });
+          if (parts.length !== 2 || !safeSegment(parts[0]) || !safeSegment(parts[1])) {
+            sendJson(res, 400, { error: "Invalid Look-Dev artifact path." });
+            return;
+          }
+          const fullPath = path.resolve(lookDevArtifactsRoot, parts[0], parts[1]);
+          const resolvedRoot = path.resolve(lookDevArtifactsRoot);
+          if (!fullPath.startsWith(resolvedRoot + path.sep) || !fs.existsSync(fullPath)) {
+            sendJson(res, 404, { error: "Look-Dev artifact not found." });
+            return;
+          }
+          const lower = parts[1].toLowerCase();
+          const ctype = lower.endsWith(".png")
+            ? "image/png"
+            : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+              ? "image/jpeg"
+              : lower.endsWith(".json")
+                ? "application/json; charset=utf-8"
+                : "application/octet-stream";
+          const st = fs.statSync(fullPath);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", ctype);
+          res.setHeader("Content-Length", String(st.size));
+          res.setHeader("Cache-Control", "no-store");
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          fs.createReadStream(fullPath).pipe(res);
+          return;
+        }
+
         // Stream live voice/text mutation over frozen Turn-1 + Append-Only Delta Tape
         if (pathname === "/api/tornus/mutate" && req.method === "POST") {
           const emit = beginSse(res);
@@ -1282,12 +1558,19 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const q = parsedUrl.searchParams.get("q") ?? "";
             const rawKind = (parsedUrl.searchParams.get("kind") ?? "texture").toLowerCase();
             const kind: AssetKind =
-              rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
+              rawKind === "hdri" || rawKind === "model" || rawKind === "image" || rawKind === "motion"
+                ? rawKind
+                : "texture";
             const limit = Number(parsedUrl.searchParams.get("limit") ?? 6) || 6;
             const maxPoly = Number(parsedUrl.searchParams.get("maxPolycount") ?? 0) || undefined;
             const rawProv = (parsedUrl.searchParams.get("provider") ?? "auto").toLowerCase();
             const provider: AssetProviderId | "auto" =
-              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "paintedworlds" || rawProv === "wikimedia"
+              rawProv === "polyhaven" ||
+              rawProv === "ambientcg" ||
+              rawProv === "paintedworlds" ||
+              rawProv === "wikimedia" ||
+              rawProv === "cmu-mocap" ||
+              rawProv === "makehuman"
                 ? rawProv
                 : "auto";
             const hits = await assets.search(q, kind, limit, { maxPolycount: maxPoly, provider });
@@ -1302,11 +1585,18 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const body = await readJsonBody(req);
             const rawKind = String(body?.kind ?? "texture").toLowerCase();
             const kind: AssetKind =
-              rawKind === "hdri" || rawKind === "model" || rawKind === "image" ? rawKind : "texture";
+              rawKind === "hdri" || rawKind === "model" || rawKind === "image" || rawKind === "motion"
+                ? rawKind
+                : "texture";
             const resolution: AssetResolution = body?.resolution === "2k" ? "2k" : "1k";
             const rawProv = String(body?.provider ?? "auto").toLowerCase();
             const provider: AssetProviderId | "auto" =
-              rawProv === "polyhaven" || rawProv === "ambientcg" || rawProv === "paintedworlds" || rawProv === "wikimedia"
+              rawProv === "polyhaven" ||
+              rawProv === "ambientcg" ||
+              rawProv === "paintedworlds" ||
+              rawProv === "wikimedia" ||
+              rawProv === "cmu-mocap" ||
+              rawProv === "makehuman"
                 ? rawProv
                 : "auto";
             const maxPolycount = typeof body?.maxPolycount === "number" && body.maxPolycount > 0 ? body.maxPolycount : undefined;
@@ -1318,6 +1608,17 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               provider,
               maxPolycount,
             });
+            sendJson(res, 200, bundle);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/character/bundle" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const targets = Array.isArray(body?.targets) ? body.targets.map(String) : [];
+            const bundle = await assets.resolveMakeHumanBundle(targets);
             sendJson(res, 200, bundle);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -1438,6 +1739,46 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               model: "fallback",
               error: err instanceof Error ? err.message : String(err),
             });
+          }
+          return;
+        }
+
+        // Local-first neural TTS (/api/npc/tts -> WAV audio via Kokoro-82M or optional cloud provider)
+        if (pathname === "/api/npc/voices" && req.method === "GET") {
+          sendJson(res, 200, {
+            provider: "kokoro",
+            voices: ttsEngine.listVoices(),
+          });
+          return;
+        }
+
+        if (pathname === "/api/npc/tts" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const text = String(body.text ?? "").trim();
+            if (!text) {
+              sendJson(res, 400, { error: "Provide non-empty `text` for neural TTS synthesis." });
+              return;
+            }
+            const synth = await ttsEngine.synthesize({
+              text,
+              voice: typeof body.voice === "string" ? body.voice : undefined,
+              voiceBlend: Array.isArray(body.voiceBlend) ? body.voiceBlend : undefined,
+              voiceStyle: typeof body.voiceStyle === "string" ? body.voiceStyle : undefined,
+              character: typeof body.character === "string" ? body.character : undefined,
+              rate: typeof body.rate === "number" ? body.rate : undefined,
+            });
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "audio/wav");
+            res.setHeader("Content-Length", String(synth.wavBuffer.length));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("X-Tornus-Tts-Provider", synth.provider);
+            res.setHeader("X-Tornus-Tts-Voice", synth.voiceLabel);
+            res.setHeader("X-Tornus-Tts-Cached", synth.cached ? "1" : "0");
+            res.setHeader("X-Tornus-Tts-Latency-Ms", String(synth.latencyMs));
+            res.end(synth.wavBuffer);
+          } catch (err) {
+            sendJson(res, 503, { error: err instanceof Error ? err.message : String(err) });
           }
           return;
         }

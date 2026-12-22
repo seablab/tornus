@@ -1021,6 +1021,66 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         background: rgba(56, 189, 248, 0.28);
         color: #ffffff;
       }
+      .lookdev-card {
+        position: fixed;
+        top: 66px;
+        right: 16px;
+        width: min(500px, calc(100vw - 32px));
+        max-height: calc(100vh - 180px);
+        overflow-y: auto;
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+        padding: 13px 15px;
+        border-radius: 16px;
+        background: rgba(11, 15, 23, 0.94);
+        backdrop-filter: blur(18px);
+        border: 1px solid rgba(52, 211, 153, 0.42);
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
+        z-index: 2147483015;
+      }
+      .lookdev-card.open { display: flex; }
+      .lookdev-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .lookdev-select {
+        background: rgba(15, 23, 42, 0.85);
+        color: #e2e8f0;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        border-radius: 8px;
+        padding: 4px 8px;
+        font-size: 11px;
+        outline: none;
+      }
+      .lookdev-log {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        max-height: 280px;
+        overflow-y: auto;
+      }
+      .lookdev-pass {
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        font-size: 11.5px;
+        line-height: 1.4;
+      }
+      .lookdev-pass.kept { border-color: rgba(52, 211, 153, 0.55); }
+      .lookdev-pass.reverted { border-color: rgba(251, 191, 36, 0.55); }
+      .lookdev-thumb {
+        width: 100%;
+        max-height: 120px;
+        object-fit: cover;
+        border-radius: 7px;
+        margin-top: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        cursor: pointer;
+      }
     </style>
     <style id="hud-theme-override"></style>
 
@@ -1033,6 +1093,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="mute-btn" class="btn-sm" title="Mute/unmute world audio and NPC speech">Audio: On</button>
       <button id="tier-btn" class="btn-sm" title="Toggle Malleability Tier: Layer 2A (Content Only) vs Layer 2A+2B (Full Systems) without busting cache">Tier: 2A+2B</button>
       <button id="spxf-btn" class="btn-sm spxf-btn" style="display:none;" title="Staged Prefix Fusion (SPxF) — expand live Staged Context Set across disjoint prefix banks">SPxF</button>
+      <button id="lookdev-btn" class="btn-sm" style="border-color:rgba(52,211,153,0.45);color:#a7f3d0;" title="Open Closed-Loop Look-Dev Refiner (live render probe, optional path-tracer oracle, Vision Critic &amp; Keep-Best rollback)">Look-Dev</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
       <button id="undo-btn" class="btn-sm" disabled title="Revert last live mutation">Undo</button>
       <button id="export-html-btn" class="btn-sm" style="${mode === "world" ? "" : "display:none;"}" title="Package the entire live 3D WebGPU world + cached assets into a single <12MB zero-server .html file">Export HTML</button>
@@ -1092,6 +1153,50 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         <div id="spxf-dataset-links" class="spxf-dataset-links" style="display:none;"></div>
       </div>
       <div id="spxf-footer" class="spxf-footer mono"></div>
+    </div>
+
+    <div id="lookdev-card" class="lookdev-card interactive">
+      <div id="lookdev-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:#a7f3d0;">Look-Dev Loop</strong>
+          <span id="lookdev-critic-pill" class="pill" style="font-size:10.5px;color:#a7f3d0;background:rgba(16,185,129,0.16);border:1px solid rgba(52,211,153,0.35);">$0 Deterministic</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="lookdev-cancel-btn" class="btn-sm" style="display:none;border-color:rgba(252,129,129,0.55);color:#feb2b2;">Cancel</button>
+          <button id="lookdev-close-btn" class="btn-sm" title="Hide Look-Dev panel">×</button>
+        </div>
+      </div>
+      <input id="lookdev-goal-input" class="plan-input" type="text" placeholder="Optional art direction (e.g., match sunlit bounce, richer material depth, cleaner framing)..." />
+      <div class="lookdev-controls">
+        <label style="font-size:11px;color:#cbd5e1;display:flex;align-items:center;gap:4px;">
+          Passes
+          <select id="lookdev-passes-select" class="lookdev-select">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+            <option value="5">5</option>
+            <option value="8">8</option>
+          </select>
+        </label>
+        <label style="font-size:11px;color:#cbd5e1;display:flex;align-items:center;gap:4px;">
+          Target
+          <select id="lookdev-module-select" class="lookdev-select" title="Whole scene viewport or isolate one module on the Asset Bench turntable">
+            <option value="">Whole Scene</option>
+          </select>
+        </label>
+        <label id="lookdev-pt-wrap" style="font-size:11px;color:#cbd5e1;display:${mode === "world" ? "flex" : "none"};align-items:center;gap:4px;cursor:pointer;" title="Capture a paired unbiased WebGPUPathTracer reference frame to measure real-time RMSE/SSIM lighting alignment">
+          <input id="lookdev-pt-checkbox" type="checkbox" />
+          Path-Trace Oracle
+        </label>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="lookdev-status-text" style="font-size:11px;color:rgba(203,213,225,0.78);">Ready · Keep-Best auto-undo guards every pass.</span>
+        <div style="display:flex;gap:6px;">
+          <button id="lookdev-audit-btn" type="button" class="btn-sm" title="Capture 1 baseline probe &amp; score with zero Savant edits ($0)">1-Shot Audit ($0)</button>
+          <button id="lookdev-run-btn" type="button" class="send-btn" style="padding:6px 12px;font-size:11.5px;">Run Polish</button>
+        </div>
+      </div>
+      <div id="lookdev-log" class="lookdev-log"></div>
     </div>
 
     <div id="err-toast" class="err-toast interactive">
@@ -1238,6 +1343,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const spxfBrowseBtn = $("spxf-browse-btn");
   const spxfDatasetLinksEl = $("spxf-dataset-links");
   const spxfFooterEl = $("spxf-footer");
+  const lookdevBtn = $("lookdev-btn");
+  const lookdevCard = $("lookdev-card");
+  const lookdevHdr = $("lookdev-hdr");
+  const lookdevCriticPill = $("lookdev-critic-pill");
+  const lookdevCancelBtn = $("lookdev-cancel-btn");
+  const lookdevCloseBtn = $("lookdev-close-btn");
+  const lookdevGoalInput = $("lookdev-goal-input");
+  const lookdevPassesSelect = $("lookdev-passes-select");
+  const lookdevModuleSelect = $("lookdev-module-select");
+  const lookdevPtCheckbox = $("lookdev-pt-checkbox");
+  const lookdevStatusText = $("lookdev-status-text");
+  const lookdevAuditBtn = $("lookdev-audit-btn");
+  const lookdevRunBtn = $("lookdev-run-btn");
+  const lookdevLogEl = $("lookdev-log");
   const drawerHdr = $("drawer-hdr");
   const drawerCloseBtn = $("drawer-close-btn");
   const planHdr = $("plan-hdr");
@@ -4280,6 +4399,305 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     progressCard.classList.remove("active");
     syncSpxfStack();
   });
+
+  // Closed-Loop Look-Dev Panel & Live Browser Render Probe Executor
+  makePanelDraggable(lookdevCard, lookdevHdr);
+  let lookdevRunning = false;
+  let lookdevAbortController = null;
+  let lookdevCurrentRunId = "";
+
+  function refreshLookDevModulesList() {
+    if (!lookdevModuleSelect) return;
+    const prev = lookdevModuleSelect.value;
+    const mods =
+      window.__TORNUS_CORE__ && typeof window.__TORNUS_CORE__.getMountedModules === "function"
+        ? window.__TORNUS_CORE__.getMountedModules()
+        : [];
+    lookdevModuleSelect.innerHTML =
+      '<option value="">Whole Scene</option>' +
+      mods
+        .map((m) => '<option value="' + escapeHtml(m) + '">Asset Bench: ' + escapeHtml(m) + "</option>")
+        .join("");
+    if (prev && mods.includes(prev)) lookdevModuleSelect.value = prev;
+  }
+
+  async function refreshLookDevStatus() {
+    try {
+      const r = await fetch("/api/tornus/lookdev/status");
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.visionCritic && lookdevCriticPill) {
+        lookdevCriticPill.textContent = data.visionCritic.multimodalEnabled
+          ? data.visionCritic.provider + " VLM"
+          : "$0 Deterministic";
+      }
+    } catch {}
+  }
+
+  async function executeBrowserRenderProbe(spec) {
+    const core = window.__TORNUS_CORE__;
+    if (core && typeof core.captureRenderProbe === "function") {
+      return await core.captureRenderProbe(spec || {});
+    }
+    // Generic Mode 2 fallback: capture largest visible canvas + DOM/runtime snapshot
+    const t0 = performance.now();
+    try {
+      const canvases = Array.from(document.querySelectorAll("canvas")).filter((c) => {
+        const rect = c.getBoundingClientRect();
+        return rect.width >= 64 && rect.height >= 48 && c.width > 0 && c.height > 0;
+      });
+      canvases.sort((a, b) => b.width * b.height - a.width * a.height);
+      const src = canvases[0];
+      const w = Math.max(160, Math.min(640, Math.round((spec && spec.resolution && spec.resolution[0]) || 480)));
+      const h = Math.max(100, Math.min(360, Math.round((spec && spec.resolution && spec.resolution[1]) || 270)));
+      let imageBase64 = "";
+      let rgbaBase64 = "";
+      if (src) {
+        const off = document.createElement("canvas");
+        off.width = w;
+        off.height = h;
+        const ctx = off.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(src, 0, 0, w, h);
+          const dataUrl = off.toDataURL("image/png");
+          imageBase64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+          const bytes = ctx.getImageData(0, 0, w, h).data;
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+          }
+          rgbaBase64 = btoa(bin);
+        }
+      }
+      return {
+        ok: true,
+        mode: (spec && spec.mode) || "viewport",
+        width: w,
+        height: h,
+        imageBase64,
+        rgbaBase64,
+        mimeType: "image/png",
+        renderMs: Math.round(performance.now() - t0),
+        liveState: collectLiveSnapshot(),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: (spec && spec.mode) || "viewport",
+        renderMs: Math.round(performance.now() - t0),
+        liveState: collectLiveSnapshot(),
+        error: err && err.message ? err.message : String(err),
+      };
+    }
+  }
+
+  function appendLookDevLogCard(html, cls) {
+    if (!lookdevLogEl) return;
+    const div = document.createElement("div");
+    div.className = "lookdev-pass" + (cls ? " " + cls : "");
+    div.innerHTML = html;
+    lookdevLogEl.prepend(div);
+  }
+
+  async function startLookDevLoop(dryRun) {
+    if (lookdevRunning || busy) return;
+    lookdevRunning = true;
+    lookdevAbortController = new AbortController();
+    lookdevRunBtn.disabled = true;
+    lookdevAuditBtn.disabled = true;
+    lookdevCancelBtn.style.display = "";
+    lookdevLogEl.innerHTML = "";
+    lookdevCurrentRunId = "";
+    const targetMod = (lookdevModuleSelect && lookdevModuleSelect.value) || "";
+    const includeRef = Boolean(lookdevPtCheckbox && lookdevPtCheckbox.checked);
+    const maxPasses = dryRun ? 0 : Math.max(1, Number(lookdevPassesSelect && lookdevPassesSelect.value) || 3);
+    const goal = (lookdevGoalInput && lookdevGoalInput.value.trim()) || "";
+    lookdevStatusText.textContent = dryRun
+      ? "Capturing baseline probe & running deterministic/VLM audit..."
+      : "Running Look-Dev loop (" + maxPasses + " passes max)...";
+
+    try {
+      const resp = await fetch("/api/tornus/lookdev/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          goal,
+          maxPasses,
+          mode: targetMod ? "turntable" : includeRef ? "pathtrace" : "viewport",
+          includeReference: includeRef,
+          targetModule: targetMod || undefined,
+          dryRun: Boolean(dryRun),
+        }),
+        signal: lookdevAbortController.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        throw new Error("Look-Dev HTTP " + resp.status);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const chunks = buf.split("\\n\\n");
+        buf = chunks.pop() || "";
+        for (const chunk of chunks) {
+          const dataLine = chunk
+            .split("\\n")
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5).trim())
+            .join("");
+          if (!dataLine) continue;
+          let evt;
+          try {
+            evt = JSON.parse(dataLine);
+          } catch {
+            continue;
+          }
+          if (evt.type === "lookdev_start") {
+            lookdevCurrentRunId = evt.runId || "";
+            if (lookdevCriticPill) {
+              lookdevCriticPill.textContent =
+                evt.visionProvider === "deterministic-only" ? "$0 Deterministic" : evt.visionProvider + " VLM";
+            }
+          } else if (evt.type === "probe_request") {
+            lookdevStatusText.textContent = "Capturing live GPU render probe...";
+            const probeResult = await executeBrowserRenderProbe(evt.spec);
+            await fetch("/api/tornus/lookdev/probe-reply", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ probeId: evt.probeId, result: probeResult }),
+            }).catch(() => {});
+          } else if (evt.type === "probe_done") {
+            const imgFile = evt.comparisonStripFile || evt.imageFile || "";
+            const refTag = evt.referenceDelta
+              ? " · SSIM " + evt.referenceDelta.ssim.toFixed(3) + " · RMSE " + evt.referenceDelta.rmse.toFixed(3)
+              : "";
+            lookdevStatusText.textContent = "Pass " + evt.pass + " probe captured (" + evt.renderMs + "ms" + refTag + ")";
+            if (imgFile && lookdevCurrentRunId) {
+              const url =
+                "/api/tornus/lookdev/artifacts/" +
+                encodeURIComponent(lookdevCurrentRunId) +
+                "/" +
+                encodeURIComponent(imgFile);
+              appendLookDevLogCard(
+                '<div style="display:flex;justify-content:space-between;color:#93c5fd;"><strong>Pass ' +
+                  evt.pass +
+                  " Probe</strong><span>" +
+                  evt.renderMs +
+                  "ms" +
+                  escapeHtml(refTag) +
+                  '</span></div><img class="lookdev-thumb" src="' +
+                  url +
+                  '" alt="Look-Dev Probe" />'
+              );
+            }
+          } else if (evt.type === "critique" && evt.ticket) {
+            const t = evt.ticket;
+            appendLookDevLogCard(
+              '<div style="display:flex;justify-content:space-between;"><strong>Pass ' +
+                evt.pass +
+                ' Critique</strong><span style="color:#6ee7b7;font-weight:700;">' +
+                t.score +
+                "/100</span></div><div style='color:#cbd5e1;margin-top:3px;'>" +
+                escapeHtml(t.summary || "") +
+                "</div>"
+            );
+          } else if (evt.type === "pass_start") {
+            lookdevStatusText.textContent = "Pass " + evt.pass + "/" + evt.maxPasses + ": Savant patching on warm cache...";
+          } else if (evt.type === "pass_kept") {
+            appendLookDevLogCard(
+              '<strong style="color:#6ee7b7;">✔ Pass ' +
+                evt.pass +
+                " Kept (Best " +
+                evt.bestScore +
+                '/100)</strong><div style="color:#cbd5e1;margin-top:2px;">' +
+                escapeHtml(evt.record && evt.record.reason ? evt.record.reason : "") +
+                "</div>",
+              "kept"
+            );
+          } else if (evt.type === "pass_reverted") {
+            appendLookDevLogCard(
+              '<strong style="color:#fcd34d;">↺ Pass ' +
+                evt.pass +
+                " Reverted (Kept Best " +
+                evt.bestScore +
+                '/100)</strong><div style="color:#cbd5e1;margin-top:2px;">' +
+                escapeHtml(evt.record && evt.record.reason ? evt.record.reason : "") +
+                "</div>",
+              "reverted"
+            );
+          } else if (evt.type === "lookdev_done" && evt.report) {
+            const rep = evt.report;
+            lookdevStatusText.textContent =
+              "Done: " +
+              rep.baselineScore +
+              " → " +
+              rep.bestScore +
+              "/100 (" +
+              rep.passesKept +
+              " kept, " +
+              rep.passesReverted +
+              " reverted · $" +
+              Number(rep.totalUsd || 0).toFixed(4) +
+              ")";
+            if (evt.status) renderStatus(evt.status);
+          } else if (evt.type === "lookdev_error") {
+            lookdevStatusText.textContent = "Error: " + (evt.message || "Look-Dev failed");
+          }
+        }
+      }
+    } catch (err) {
+      if (!lookdevAbortController || !lookdevAbortController.signal.aborted) {
+        lookdevStatusText.textContent = "Error: " + (err && err.message ? err.message : String(err));
+      } else {
+        lookdevStatusText.textContent = "Look-Dev cancelled.";
+      }
+    } finally {
+      lookdevRunning = false;
+      lookdevAbortController = null;
+      lookdevRunBtn.disabled = false;
+      lookdevAuditBtn.disabled = false;
+      lookdevCancelBtn.style.display = "none";
+      void refreshStatus();
+    }
+  }
+
+  if (lookdevBtn && lookdevCard) {
+    lookdevBtn.addEventListener("click", () => {
+      const opening = !lookdevCard.classList.contains("open");
+      lookdevCard.classList.toggle("open", opening);
+      if (opening) {
+        lookdevCard.style.zIndex = String(++topPanelZ);
+        refreshLookDevModulesList();
+        void refreshLookDevStatus();
+      }
+    });
+  }
+  if (lookdevLogEl) {
+    lookdevLogEl.addEventListener("click", (e) => {
+      const target = e.target;
+      if (target && target.classList && target.classList.contains("lookdev-thumb") && target.src) {
+        window.open(target.src, "_blank");
+      }
+    });
+  }
+  if (lookdevCloseBtn) {
+    lookdevCloseBtn.addEventListener("click", () => lookdevCard.classList.remove("open"));
+  }
+  if (lookdevAuditBtn) {
+    lookdevAuditBtn.addEventListener("click", () => void startLookDevLoop(true));
+  }
+  if (lookdevRunBtn) {
+    lookdevRunBtn.addEventListener("click", () => void startLookDevLoop(false));
+  }
+  if (lookdevCancelBtn) {
+    lookdevCancelBtn.addEventListener("click", () => {
+      void fetch("/api/tornus/lookdev/cancel", { method: "POST" }).catch(() => {});
+      if (lookdevAbortController) lookdevAbortController.abort();
+    });
+  }
 
   void refreshStatus();
 })();
