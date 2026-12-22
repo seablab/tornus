@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2838%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2856%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -461,7 +461,7 @@ All costs below are computed from published SubQ API rates (`subq-savant-1.4`: `
 2. **Pre-Build Grounding & CC0 Asset Bridge (`engine/preBuildGrounding.ts`, `engine/knowledgePipeline.ts`, `engine/assetBridge.ts`):** Classifies `replace_world` vs `replace_feature` vs `additive`, pulls deep structural MediaWiki sections across allowlisted wikis, and pre-fetches CC0 Poly Haven (PBR materials, HDRIs, GLTF models) and Wikimedia Commons images into a local same-origin zero-CORS disk cache (`1.0–4.5ms` warm hits).
 3. **Interactive Stage Plan Review & Rebased Companion Fork (`engine/hudInject.ts`, `engine/session.ts`):** Surfaces editable 1–3 stage plans with voice dictation on every text surface, `Replace Starter (Undo restores)` toggling, and an ephemeral Co-Creation Chat fork rebased off Brain A's warm prefix that carries design context cleanly into builds without polluting the Execution Tail.
 4. **Three-Layer Pre-Commit Gate, Surgical Repair & Post-HMR Auto-Heal (`engine/patcher.ts`, `engine/adapter.ts`):** Validates syntax, relative imports, static canvas self-blits, and cached in-memory TypeScript semantics (or custom `verify.command`) before touching disk. Failed candidates stay in memory so Savant emits tiny `<<<REPLACE>>>` patches instead of re-streaming entire files. A post-HMR watch window catches live browser exceptions and visual occlusions and self-heals automatically.
-5. **Managed Layer-1 World Runtime (`world/src/runtime/core.ts`, `audio.ts`, `humanoid.ts`):** Provides auto-disposed `scope.*` hooks (`onUpdate`, `addObject`, `addBody`, `addOverlay`, `onKeyDown`, `onPointer*`, `setInterval`, `replaceStarterScene`), Shadow-DOM keyboard isolation, articulated `createHumanoid` / `createFirstPersonWeapon` rigs, and live performance telemetry (`Guardrails: Auto / Lax`).
+5. **Managed Layer-1 World Runtime (`world/src/runtime/core.ts`, `foliage.ts`, `stateStore.ts`, `aiBridge.ts`, `graphics.ts`, `feelDiagnostics.ts`, `engine/domCritic.ts`):** Provides auto-disposed `scope.*` hooks (`onUpdate`, `addObject`, `addBody`, `addOverlay`, `addWorldLabel`, `useState`, `useSharedState`, `createSnapMind`, `registerAction`, `createRenderSurface`, `registerCharacterFeel`, `replaceStarterScene`), HMR-surviving live runtime state + deterministic fixed-`dt` `runtime.step()`, calibrated SubQ Snap crowd minds, volumetric TSL wind foliage + RGB motif mask bakers, offscreen `ViewCamera` minimap/monitor/mirror targets, adaptive mobile touch controls + closed-loop DRS, and multi-channel spatial/character-feel/audio/DOM critics.
 
 </details>
 
@@ -479,7 +479,7 @@ tornus/
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
 │   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
 ├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
-├── tests/                # 38 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, urban layout)
+├── tests/                # 56 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, urban, live systems)
 ├── tornus.json           # Mode 1 stratified layer & SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
 ```
@@ -491,7 +491,7 @@ npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
 
 # Verify everything locally:
-npm test              # 38/38 unit tests (offline, ~3s)
+npm test              # 56/56 unit tests (offline, ~4s)
 npm run typecheck     # 0 TypeScript errors
 
 # Optional live API verification benchmarks (uses your SUBQ_API_KEY):

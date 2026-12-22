@@ -18,6 +18,7 @@ import { SavantClient } from "./savantClient";
 import { TornusSession, type GuardrailsMode } from "./session";
 import { SnapClient } from "./snapClient";
 import { SnapRouter } from "./snapRouter";
+import { SharedRoomHub, type SharedRoomOperation } from "../world/src/runtime/stateStore";
 
 export interface TornusPluginOptions {
   mode: "world" | "wrap";
@@ -157,6 +158,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   const assets = new AssetBridge(packed.rootDir);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
+  const sharedRooms = new SharedRoomHub();
   const session = new TornusSession(cfg, packed, {
     adapter,
     snapRouter,
@@ -891,6 +893,78 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             res.on("finish", resolve);
             void runPromise.finally(resolve);
           });
+          return;
+        }
+
+        // Multi-tab / local-LAN synchronized room state (`scope.useSharedState`: SSE stream + commutative `add` / `set` ops)
+        if (pathname === "/api/tornus/room/events" && req.method === "GET") {
+          const room = (parsedUrl.searchParams.get("room") ?? "main").trim() || "main";
+          const clientId = (parsedUrl.searchParams.get("clientId") ?? "").trim();
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+          });
+          const initialSnap = sharedRooms.getSnapshot(room, clientId || undefined);
+          res.write(`event: snapshot\ndata: ${JSON.stringify(initialSnap)}\n\n`);
+
+          const unsubscribe = sharedRooms.subscribe(room, clientId, (op, peerCount) => {
+            try {
+              res.write(`event: op\ndata: ${JSON.stringify({ op, peerCount })}\n\n`);
+            } catch {
+              // Ignore closed socket
+            }
+          });
+          const keepAlive = setInterval(() => {
+            try {
+              sharedRooms.touchClient(room, clientId);
+              res.write(": keepalive\n\n");
+            } catch {
+              // Ignore
+            }
+          }, 18_000);
+          keepAlive.unref?.();
+
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearInterval(keepAlive);
+              unsubscribe();
+              resolve();
+            };
+            req.on("close", done);
+            res.on("close", done);
+            res.on("finish", done);
+          });
+          return;
+        }
+
+        if (pathname === "/api/tornus/room/op" && req.method === "POST") {
+          try {
+            const body = (await readJsonBody(req)) as Partial<SharedRoomOperation>;
+            const room = String(body?.room ?? "main").trim() || "main";
+            const stateKey = String(body?.stateKey ?? "").trim();
+            const field = String(body?.field ?? "").trim();
+            const opId = String(body?.opId ?? `${Date.now()}_${Math.random()}`);
+            if (!stateKey || !field) {
+              sendJson(res, 400, { error: "Shared room op requires non-empty `stateKey` and `field`." });
+              return;
+            }
+            const out = sharedRooms.applyOperation({
+              opId,
+              room,
+              stateKey,
+              kind: body?.kind === "add" ? "add" : "set",
+              field,
+              value: body?.value,
+              delta: typeof body?.delta === "number" ? body.delta : 0,
+              clientId: String(body?.clientId ?? ""),
+              timestamp: typeof body?.timestamp === "number" ? body.timestamp : Date.now(),
+            });
+            sendJson(res, 200, { ok: true, ...out });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
           return;
         }
 

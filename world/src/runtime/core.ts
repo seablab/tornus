@@ -3,23 +3,50 @@ import { WebGPURenderer } from "three/webgpu";
 import * as CANNON from "cannon-es";
 import {
   LAYER1_QUOTAS,
+  type AudioFeelTelemetry,
   type BoneChainRegistrationOptions,
+  type CharacterFeelRegistrationOptions,
   type ControlSpec,
+  type FeelSceneReport,
   type GuardrailsMode,
   type KinematicsSceneReport,
   type ModuleScope,
+  type PerformanceWhyReport,
   type PlayerSnapshot,
+  type RenderSurfaceHandle,
+  type RenderSurfaceOptions,
   type ReplaceStarterSceneOptions,
+  type SharedStateHandle,
+  type SharedStateOptions,
+  type SnapMindHandle,
+  type SnapMindOptions,
   type SpatialInspectOptions,
   type SpatialSceneReport,
+  type StepSimulationOptions,
   type TornusAssetBridge,
+  type TornusFoliageKit,
   type TornusKinematicsKit,
   type TornusRuntime,
+  type TouchActionBinding,
+  type TouchControlsMode,
+  type TouchControlsSurfacePlan,
+  type Vec3Input,
   type WorldEvent,
+  type WorldLabelHandle,
+  type WorldLabelOptions,
   type WorldModule,
 } from "./types";
 import { createEmptySpatialReport, inspectSpatialScene, type SpatialSceneEntryInput } from "./spatialDiagnostics";
 import { createEmptyKinematicsReport, createTornusKinematics, KinematicsRegistry } from "./kinematics";
+import {
+  CharacterFeelRegistry,
+  classifyFrameBottleneck,
+  createEmptyFeelReport,
+  detectInstancingCandidates,
+} from "./feelDiagnostics";
+import { createTornusFoliage } from "./foliage";
+import { createSharedStateHandle, PersistentModuleStateRegistry } from "./stateStore";
+import { resolveTouchControls, TouchControlsOverlay } from "./touchControls";
 import { createTornusAudio } from "./audio";
 import { createAiBridge, createGeoBridge } from "./aiBridge";
 import { createAssetBridge } from "./assetClient";
@@ -57,9 +84,23 @@ interface MountedModuleRecord {
   wheelHandlers: Array<(e: WheelEvent) => void>;
   contextMenuHandlers: Array<(e: MouseEvent) => void>;
   eventHandlers: Array<{ type: string; handler: (e: WorldEvent) => void }>;
+  actions: TouchActionBinding[];
+  emaUpdateMs: number;
+  peakUpdateMs: number;
   slowFrameStrikes: number;
   errorStrikes: number;
   suspended: boolean;
+}
+
+interface ActiveWorldLabelRecord {
+  moduleId: string;
+  el: HTMLElement;
+  textTargetEl: HTMLElement;
+  target: THREE.Object3D | Vec3Input;
+  offset: THREE.Vector3;
+  maxDistance: number;
+  fadeStartDistance: number;
+  userVisible: boolean;
 }
 
 export interface RuntimeDiagnostics {
@@ -84,6 +125,8 @@ export interface RuntimeDiagnostics {
     shadowCasters: number;
     drawCalls: number;
     triangles: number;
+    drsScale: number;
+    activeRenderSurfaces: number;
     budgetStatus: "healthy" | "heavy" | "strained";
   };
   sharedKeys: string[];
@@ -107,6 +150,10 @@ export interface RuntimeDiagnostics {
   }>;
   spatial: SpatialSceneReport;
   kinematics: KinematicsSceneReport;
+  feel: FeelSceneReport;
+  audioFeel: AudioFeelTelemetry;
+  performanceWhy: PerformanceWhyReport;
+  touchControls: TouchControlsSurfacePlan;
   warnings: string[];
   quotas: typeof LAYER1_QUOTAS;
   recentEvents: WorldEvent[];
@@ -139,6 +186,7 @@ export class TornusCore implements TornusRuntime {
   readonly graphics: TornusGraphicsRig;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
+  readonly foliage: TornusFoliageKit;
   readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio = createTornusAudio();
@@ -156,6 +204,10 @@ export class TornusCore implements TornusRuntime {
   private readonly errors: Array<{ moduleId: string; message: string; timestamp: number }> = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly kinematicsRegistry = new KinematicsRegistry();
+  private readonly feelRegistry = new CharacterFeelRegistry();
+  private readonly stateRegistry = new PersistentModuleStateRegistry();
+  private readonly worldLabels = new Set<ActiveWorldLabelRecord>();
+  private touchOverlay: TouchControlsOverlay | null = null;
 
   // Persistent player camera rig (survives every HMR hot-swap!)
   private readonly playerPos = new THREE.Vector3(0, 1.75, 11.5);
@@ -224,9 +276,28 @@ export class TornusCore implements TornusRuntime {
     this.sdf = new TornusSdfField();
     this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
     this.materials = createTornusMaterials(this.sdf);
+    this.foliage = createTornusFoliage();
     this.kinematics = createTornusKinematics(this.kinematicsRegistry);
     this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
     this.assets = createAssetBridge(this.renderer, this.scene);
+
+    if (typeof document !== "undefined" && (this.overlayRoot || document.body)) {
+      this.touchOverlay = new TouchControlsOverlay(this.overlayRoot ?? document.body, {
+        setVirtualKey: (code, down) => {
+          if (down) this.keys.add(code);
+          else this.keys.delete(code);
+        },
+        addLookDelta: (dx, dy) => {
+          if (this.cameraOverrideOwner) return;
+          this.yaw -= dx * 0.0042;
+          this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -1.25, 1.25);
+          this.syncCamera();
+        },
+        triggerAction: (actionId, keyCode) => {
+          this.fireRegisteredAction(actionId, keyCode);
+        },
+      });
+    }
 
     this.physics = new CANNON.World({
       gravity: new CANNON.Vec3(0, -9.82, 0),
@@ -705,6 +776,187 @@ export class TornusCore implements TornusRuntime {
     return this.kinematicsRegistry.inspect(opts);
   }
 
+  inspectFeel(opts?: { moduleId?: string }): FeelSceneReport {
+    if (this.webglCanvasHidden) {
+      return createEmptyFeelReport();
+    }
+    return this.feelRegistry.inspect(opts);
+  }
+
+  inspectPerformance(): PerformanceWhyReport {
+    const BASE_MODULES = new Set(["environment", "lighting"]);
+    const moduleObjects: Array<{ moduleId: string; objects: readonly THREE.Object3D[] }> = [];
+    const moduleTimings: Array<{ moduleId: string; emaMs: number; peakMs: number }> = [];
+
+    for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
+      moduleTimings.push({
+        moduleId: rec.id,
+        emaMs: rec.emaUpdateMs,
+        peakMs: rec.peakUpdateMs,
+      });
+      if (!BASE_MODULES.has(rec.id)) {
+        moduleObjects.push({ moduleId: rec.id, objects: rec.objects });
+      }
+    }
+
+    const candidates = this.webglCanvasHidden ? [] : detectInstancingCandidates(moduleObjects);
+    const drawCalls = this.renderer.info?.render?.calls ?? 0;
+    const triangles = this.renderer.info?.render?.triangles ?? 0;
+    return classifyFrameBottleneck({
+      fps: this.fps,
+      drawCalls,
+      triangles,
+      heavyPasses: this.graphics.getFrameStats().activeRenderSurfaces,
+      moduleTimings,
+      instancingCandidates: candidates,
+    });
+  }
+
+  setTouchControlsMode(mode: TouchControlsMode): void {
+    this.touchOverlay?.setMode(mode);
+  }
+
+  getTouchControlsPlan(): TouchControlsSurfacePlan {
+    return this.touchOverlay ? this.touchOverlay.getPlan() : resolveTouchControls(this.collectActiveActions());
+  }
+
+  getModuleStateSnapshot(): Record<string, Record<string, Record<string, unknown>>> {
+    return this.stateRegistry.snapshot();
+  }
+
+  private collectActiveActions(): TouchActionBinding[] {
+    const all: TouchActionBinding[] = [];
+    for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
+      for (const act of rec.actions) all.push(act);
+    }
+    return all;
+  }
+
+  private syncTouchActions(): void {
+    this.touchOverlay?.updateBindings(this.collectActiveActions());
+  }
+
+  private fireRegisteredAction(actionId?: string, keyCode?: string): void {
+    for (const rec of this.modules.values()) {
+      if (rec.suspended) continue;
+      for (const act of rec.actions) {
+        if ((actionId && act.id === actionId) || (!actionId && keyCode && act.key === keyCode)) {
+          try {
+            act.onTrigger?.();
+          } catch (err) {
+            this.recordError(rec.id, err);
+          }
+        }
+      }
+    }
+  }
+
+  private ensureResetStateButton(): void {
+    if (!this.controlsTray || typeof document === "undefined") return;
+    const existing = document.getElementById("tornus-reset-state-wrap");
+    if (!this.stateRegistry.hasStates()) {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
+    const wrap = document.createElement("div");
+    wrap.id = "tornus-reset-state-wrap";
+    wrap.className = "tornus-world-control";
+    const btn = document.createElement("button");
+    btn.id = "tornus-reset-state-btn";
+    btn.textContent = "Reset Live State";
+    btn.title = "Reset persistent scope.useState(...) runtime values back to their authored defaults";
+    btn.addEventListener("click", () => {
+      void this.audio.unlock();
+      void this.resetModuleState();
+    });
+    wrap.appendChild(btn);
+    this.controlsTray.appendChild(wrap);
+  }
+
+  async resetModuleState(moduleId?: string): Promise<void> {
+    const affected = this.stateRegistry.reset(moduleId);
+    for (const id of affected) {
+      const rec = this.modules.get(id);
+      if (rec) {
+        await this.mountOrSwap(id, rec.mod, true);
+      }
+    }
+    this.emitEvent(
+      "state_reset",
+      moduleId ? `Reset live state for "${moduleId}".` : "Reset live persistent module state.",
+      undefined,
+      { affected }
+    );
+  }
+
+  step(ticks = 1, opts?: StepSimulationOptions): RuntimeDiagnostics {
+    const count = Math.max(0, Math.min(3600, Math.floor(ticks)));
+    const dt = Math.max(0.001, Math.min(0.1, opts?.dt ?? 1 / 60));
+    const addedKeys: string[] = [];
+
+    if (opts?.keys) {
+      for (const k of opts.keys) {
+        if (!this.keys.has(k)) {
+          this.keys.add(k);
+          addedKeys.push(k);
+        }
+      }
+    }
+
+    if (opts?.pressKeys && opts.pressKeys.length > 0) {
+      for (const keyCode of opts.pressKeys) {
+        this.fireRegisteredAction(undefined, keyCode);
+        const synthDown =
+          typeof KeyboardEvent === "function"
+            ? new KeyboardEvent("keydown", { code: keyCode, key: keyCode })
+            : ({ code: keyCode, key: keyCode, repeat: false } as KeyboardEvent);
+        for (const rec of this.modules.values()) {
+          if (rec.suspended) continue;
+          for (const fn of rec.keyDownHandlers) {
+            try {
+              fn(synthDown);
+            } catch (err) {
+              this.recordError(rec.id, err);
+            }
+          }
+        }
+        const synthUp =
+          typeof KeyboardEvent === "function"
+            ? new KeyboardEvent("keyup", { code: keyCode, key: keyCode })
+            : ({ code: keyCode, key: keyCode } as KeyboardEvent);
+        for (const rec of this.modules.values()) {
+          if (rec.suspended) continue;
+          for (const fn of rec.keyUpHandlers) {
+            try {
+              fn(synthUp);
+            } catch (err) {
+              this.recordError(rec.id, err);
+            }
+          }
+        }
+      }
+    }
+
+    try {
+      for (let i = 0; i < count; i++) {
+        this.elapsed += dt;
+        this.advanceSimulationTick(dt);
+      }
+      if (opts?.render && !this.webglCanvasHidden) {
+        this.graphics.render(this.activeCamera);
+      }
+    } finally {
+      for (const k of addedKeys) {
+        this.keys.delete(k);
+      }
+    }
+
+    return this.getDiagnostics();
+  }
+
   getDiagnostics(): RuntimeDiagnostics {
     let objectCount = 0;
     let reflectorPasses = 0;
@@ -838,6 +1090,20 @@ export class TornusCore implements TornusRuntime {
     for (const kw of kinematics.warnings) {
       warnings.push(kw);
     }
+    const feel = this.inspectFeel();
+    for (const fw of feel.warnings) {
+      warnings.push(fw);
+    }
+    const audioFeel = this.audio.getTelemetry();
+    for (const aw of audioFeel.warnings) {
+      warnings.push(aw);
+    }
+    const performanceWhy = this.inspectPerformance();
+    for (const pw of performanceWhy.warnings) {
+      warnings.push(pw);
+    }
+    const frameStats = this.graphics.getFrameStats();
+    const touchControls = this.getTouchControlsPlan();
 
     return {
       player: this.getPlayerSnapshot(6),
@@ -861,10 +1127,12 @@ export class TornusCore implements TornusRuntime {
         guardrailsMode: this.guardrailsMode,
         reflectorPasses,
         transmissionMeshes,
-        heavyPasses,
+        heavyPasses: heavyPasses + frameStats.activeRenderSurfaces,
         shadowCasters,
         drawCalls,
         triangles,
+        drsScale: frameStats.drsScale,
+        activeRenderSurfaces: frameStats.activeRenderSurfaces,
         budgetStatus,
       },
       sharedKeys: Array.from(this.shared.keys()).sort(),
@@ -872,7 +1140,11 @@ export class TornusCore implements TornusRuntime {
       topObjects,
       spatial,
       kinematics,
-      warnings: warnings.slice(0, 14),
+      feel,
+      audioFeel,
+      performanceWhy,
+      touchControls,
+      warnings: warnings.slice(0, 16),
       quotas: LAYER1_QUOTAS,
       recentEvents: this.getRecentEvents(8),
       errors: this.errors.slice(-6),
@@ -918,6 +1190,9 @@ export class TornusCore implements TornusRuntime {
       wheelHandlers: [],
       contextMenuHandlers: [],
       eventHandlers: [],
+      actions: [],
+      emaUpdateMs: 0,
+      peakUpdateMs: 0,
       slowFrameStrikes: 0,
       errorStrikes: 0,
       suspended: false,
@@ -1124,6 +1399,115 @@ export class TornusCore implements TornusRuntime {
       ) => {
         this.kinematicsRegistry.registerChain(id, chainId, joints, opts);
       },
+      registerCharacterFeel: (
+        characterId: string,
+        root: THREE.Object3D,
+        opts?: CharacterFeelRegistrationOptions
+      ) => {
+        this.feelRegistry.register(id, characterId, root, opts);
+      },
+      useState: <T extends Record<string, unknown>>(stateKey: string, initialDefaults: T): T => {
+        const st = this.stateRegistry.useState(id, stateKey, initialDefaults);
+        this.ensureResetStateButton();
+        return st;
+      },
+      useSharedState: <T extends Record<string, unknown>>(
+        stateKey: string,
+        initialDefaults: T,
+        opts?: SharedStateOptions
+      ): SharedStateHandle<T> => {
+        const handle = createSharedStateHandle(`${id}::${stateKey}`, initialDefaults, opts);
+        record.cleanups.push(() => handle.dispose());
+        return handle;
+      },
+      addWorldLabel: (
+        target: THREE.Object3D | Vec3Input,
+        content: string | HTMLElement,
+        opts?: WorldLabelOptions
+      ): WorldLabelHandle => {
+        const host = this.overlayRoot ?? document.body;
+        const wrap = document.createElement("div");
+        wrap.className = `tornus-world-label${opts?.className ? ` ${opts.className}` : ""}`;
+        wrap.style.cssText =
+          "position:fixed;left:0;top:0;transform:translate3d(-9999px,-9999px,0);will-change:transform,opacity;" +
+          `pointer-events:${opts?.interactive ? "auto" : "none"};z-index:21;`;
+        let textTarget: HTMLElement;
+        if (typeof content === "string") {
+          const plate = document.createElement("div");
+          plate.style.cssText =
+            "background:rgba(13,17,23,0.82);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.18);" +
+            "color:#f0f4f8;padding:4px 9px;border-radius:8px;font-size:11px;font-weight:600;white-space:nowrap;" +
+            "box-shadow:0 4px 12px rgba(0,0,0,0.35);";
+          plate.textContent = content;
+          wrap.appendChild(plate);
+          textTarget = plate;
+        } else {
+          wrap.appendChild(content);
+          textTarget = content;
+        }
+        host.appendChild(wrap);
+
+        const off = opts?.offset;
+        const offsetVec = !off
+          ? new THREE.Vector3(0, 1.9, 0)
+          : "x" in off
+            ? new THREE.Vector3(off.x, off.y, off.z)
+            : new THREE.Vector3(off[0], off[1], off[2]);
+        const maxDist = Math.max(2, opts?.maxDistance ?? 48);
+        const fadeStart = Math.max(1, opts?.fadeStartDistance ?? maxDist * 0.72);
+
+        const labelRec: ActiveWorldLabelRecord = {
+          moduleId: id,
+          el: wrap,
+          textTargetEl: textTarget,
+          target,
+          offset: offsetVec,
+          maxDistance: maxDist,
+          fadeStartDistance: fadeStart,
+          userVisible: true,
+        };
+        this.worldLabels.add(labelRec);
+
+        const disposeLabel = () => {
+          if (this.worldLabels.delete(labelRec)) {
+            wrap.remove();
+          }
+        };
+        record.cleanups.push(disposeLabel);
+
+        return {
+          element: wrap,
+          setText: (txt: string) => {
+            labelRec.textTargetEl.textContent = txt;
+          },
+          setVisible: (vis: boolean) => {
+            labelRec.userVisible = vis;
+            if (!vis) wrap.style.display = "none";
+          },
+          setTarget: (nextTarget: THREE.Object3D | Vec3Input) => {
+            labelRec.target = nextTarget;
+          },
+          dispose: disposeLabel,
+        };
+      },
+      createSnapMind: (opts: SnapMindOptions): SnapMindHandle => {
+        const mind = this.ai.createSnapMind(opts);
+        record.cleanups.push(() => mind.dispose());
+        return mind;
+      },
+      registerAction: (spec: TouchActionBinding): void => {
+        record.actions.push(spec);
+        this.syncTouchActions();
+      },
+      createRenderSurface: (opts: RenderSurfaceOptions): RenderSurfaceHandle => {
+        const surf = this.graphics.createRenderSurface(opts, () => ({
+          x: this.playerPos.x,
+          y: this.playerPos.y,
+          z: this.playerPos.z,
+        }));
+        record.cleanups.push(() => surf.dispose());
+        return surf;
+      },
     };
 
     this.modules.set(id, record);
@@ -1174,6 +1558,17 @@ export class TornusCore implements TornusRuntime {
     }
     this.sdf.clearOwner(id);
     this.kinematicsRegistry.clearOwner(id);
+    this.feelRegistry.clearOwner(id);
+    if (!preserveEpoch) {
+      this.stateRegistry.clearModule(id);
+      this.ensureResetStateButton();
+    }
+    for (const lbl of Array.from(this.worldLabels)) {
+      if (lbl.moduleId === id) {
+        this.worldLabels.delete(lbl);
+        lbl.el.remove();
+      }
+    }
     for (const { body } of rec.bodies) {
       this.physics.removeBody(body);
     }
@@ -1187,6 +1582,7 @@ export class TornusCore implements TornusRuntime {
     for (const el of rec.overlayEls) {
       el.remove();
     }
+    this.syncTouchActions();
   }
 
   private buildControlElement(spec: ControlSpec): HTMLElement {
@@ -1283,6 +1679,9 @@ export class TornusCore implements TornusRuntime {
         return;
       }
       this.keys.add(e.code);
+      if (!e.repeat) {
+        this.fireRegisteredAction(undefined, e.code);
+      }
       for (const rec of this.modules.values()) {
         if (rec.suspended) continue;
         for (const fn of rec.keyDownHandlers) {
@@ -1602,6 +2001,135 @@ export class TornusCore implements TornusRuntime {
     this.camera.rotation.set(this.pitch, this.yaw, 0, "YXZ");
   }
 
+  private updateWorldLabels(): void {
+    if (this.worldLabels.size === 0 || typeof window === "undefined") return;
+    const cam = this.activeCamera;
+    cam.updateMatrixWorld();
+    const camPos = new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
+    const worldPt = new THREE.Vector3();
+    const viewPt = new THREE.Vector3();
+    const ndcPt = new THREE.Vector3();
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const nearClip = Math.max(0.05, (cam as THREE.PerspectiveCamera).near ?? 0.15);
+
+    for (const lbl of this.worldLabels) {
+      const modRec = this.modules.get(lbl.moduleId);
+      if (!lbl.userVisible || modRec?.suspended || this.webglCanvasHidden) {
+        lbl.el.style.display = "none";
+        continue;
+      }
+      const tgt = lbl.target as THREE.Object3D;
+      if (tgt && typeof tgt.getWorldPosition === "function") {
+        if (!tgt.visible) {
+          lbl.el.style.display = "none";
+          continue;
+        }
+        tgt.updateWorldMatrix(true, false);
+        tgt.getWorldPosition(worldPt);
+      } else if (Array.isArray(lbl.target)) {
+        worldPt.set(lbl.target[0], lbl.target[1], lbl.target[2]);
+      } else {
+        const pt = lbl.target as { x: number; y: number; z: number };
+        worldPt.set(pt.x, pt.y, pt.z);
+      }
+      worldPt.add(lbl.offset);
+
+      const dist = camPos.distanceTo(worldPt);
+      if (dist > lbl.maxDistance) {
+        lbl.el.style.display = "none";
+        continue;
+      }
+
+      // Clip in camera view space (`z <= -nearClip`) so points behind the camera never invert onto screen!
+      viewPt.copy(worldPt).applyMatrix4(cam.matrixWorldInverse);
+      if (viewPt.z > -nearClip) {
+        lbl.el.style.display = "none";
+        continue;
+      }
+
+      ndcPt.copy(viewPt).applyMatrix4(cam.projectionMatrix);
+      if (Math.abs(ndcPt.x) > 1.15 || Math.abs(ndcPt.y) > 1.15) {
+        lbl.el.style.display = "none";
+        continue;
+      }
+
+      const sx = (ndcPt.x * 0.5 + 0.5) * vw;
+      const sy = (-ndcPt.y * 0.5 + 0.5) * vh;
+      const fadeSpan = Math.max(0.5, lbl.maxDistance - lbl.fadeStartDistance);
+      const opacity = dist <= lbl.fadeStartDistance ? 1 : Math.max(0, 1 - (dist - lbl.fadeStartDistance) / fadeSpan);
+
+      lbl.el.style.display = "block";
+      lbl.el.style.opacity = opacity.toFixed(3);
+      lbl.el.style.setProperty("--tornus-anchor-depth", `${dist.toFixed(2)}m`);
+      lbl.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    }
+  }
+
+  private advanceSimulationTick(dt: number): void {
+    this.updatePlayer(dt);
+    this.physics.step(1 / 60, dt, 3);
+
+    for (const rec of this.modules.values()) {
+      for (const pair of rec.bodies) {
+        if (pair.mesh && pair.body.type !== CANNON.Body.STATIC) {
+          pair.mesh.position.set(pair.body.position.x, pair.body.position.y, pair.body.position.z);
+          pair.mesh.quaternion.set(
+            pair.body.quaternion.x,
+            pair.body.quaternion.y,
+            pair.body.quaternion.z,
+            pair.body.quaternion.w
+          );
+        }
+      }
+      if ((rec.mod.update || rec.updaters.length > 0) && !rec.suspended) {
+        const tMod = performance.now();
+        try {
+          if (rec.mod.update) {
+            rec.mod.update(dt, this.elapsed, this);
+          }
+          for (const fn of rec.updaters) {
+            fn(dt, this.elapsed);
+          }
+          this.kinematicsRegistry.sampleModuleChains(rec.id, this.elapsed);
+          this.feelRegistry.sampleModule(rec.id, this.elapsed, (x, z) => this.getTerrainHeight(x, z));
+          const modMs = performance.now() - tMod;
+          rec.emaUpdateMs = rec.emaUpdateMs === 0 ? modMs : rec.emaUpdateMs * 0.85 + modMs * 0.15;
+          if (modMs > rec.peakUpdateMs) rec.peakUpdateMs = modMs;
+
+          if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
+            rec.slowFrameStrikes++;
+            if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
+              rec.suspended = true;
+              this.recordError(
+                rec.id,
+                new Error(
+                  `Layer-1 Watchdog suspended "${rec.id}" after ${rec.slowFrameStrikes} frames exceeding ${LAYER1_QUOTAS.watchdogFrameMs}ms (last: ${modMs.toFixed(1)}ms).`
+                )
+              );
+            }
+          } else {
+            rec.slowFrameStrikes = Math.max(0, rec.slowFrameStrikes - 1);
+          }
+        } catch (err) {
+          rec.errorStrikes++;
+          this.recordError(rec.id, err);
+          if (rec.errorStrikes >= LAYER1_QUOTAS.maxUpdateErrors) {
+            rec.suspended = true;
+            this.recordError(
+              rec.id,
+              new Error(
+                `Layer-1 Watchdog suspended "${rec.id}" after ${rec.errorStrikes} consecutive update errors.`
+              )
+            );
+          }
+        }
+      }
+    }
+
+    this.updateWorldLabels();
+  }
+
   private startLoop(): void {
     const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
@@ -1619,67 +2147,13 @@ export class TornusCore implements TornusRuntime {
         this.fpsWindowStart = now;
       }
 
-      this.updatePlayer(dt);
-
       // Freeze physics & animated world modules while progressive path-traced Reference Mode accumulates samples
       // so toggling Real-Time <-> Reference compares the exact same frozen frame!
       if (!inReference) {
-        this.physics.step(1 / 60, dt, 3);
-
-        for (const rec of this.modules.values()) {
-          for (const pair of rec.bodies) {
-            if (pair.mesh && pair.body.type !== CANNON.Body.STATIC) {
-              pair.mesh.position.set(pair.body.position.x, pair.body.position.y, pair.body.position.z);
-              pair.mesh.quaternion.set(
-                pair.body.quaternion.x,
-                pair.body.quaternion.y,
-                pair.body.quaternion.z,
-                pair.body.quaternion.w
-              );
-            }
-          }
-          if ((rec.mod.update || rec.updaters.length > 0) && !rec.suspended) {
-            const tMod = performance.now();
-            try {
-              if (rec.mod.update) {
-                rec.mod.update(dt, this.elapsed, this);
-              }
-              for (const fn of rec.updaters) {
-                fn(dt, this.elapsed);
-              }
-              this.kinematicsRegistry.sampleModuleChains(rec.id, this.elapsed);
-              const modMs = performance.now() - tMod;
-              if (this.guardrailsMode === "auto" && modMs > LAYER1_QUOTAS.watchdogFrameMs) {
-                rec.slowFrameStrikes++;
-                if (rec.slowFrameStrikes >= LAYER1_QUOTAS.watchdogStrikes) {
-                  rec.suspended = true;
-                  this.recordError(
-                    rec.id,
-                    new Error(
-                      `Layer-1 Watchdog suspended "${rec.id}" after ${rec.slowFrameStrikes} frames exceeding ${LAYER1_QUOTAS.watchdogFrameMs}ms (last: ${modMs.toFixed(1)}ms).`
-                    )
-                  );
-                }
-              } else {
-                rec.slowFrameStrikes = Math.max(0, rec.slowFrameStrikes - 1);
-              }
-            } catch (err) {
-              rec.errorStrikes++;
-              this.recordError(rec.id, err);
-              if (rec.errorStrikes >= LAYER1_QUOTAS.maxUpdateErrors) {
-                rec.suspended = true;
-                this.recordError(
-                  rec.id,
-                  new Error(
-                    `Layer-1 Watchdog suspended "${rec.id}" after ${rec.errorStrikes} consecutive update errors.`
-                  )
-                );
-              }
-            }
-          }
-        }
-
+        this.advanceSimulationTick(dt);
         this.graphics.adaptToFps(this.fps, this.guardrailsMode === "auto");
+      } else {
+        this.updatePlayer(dt);
       }
 
       if (!this.webglCanvasHidden) {
@@ -1694,6 +2168,8 @@ export class TornusCore implements TornusRuntime {
     for (const id of Array.from(this.modules.keys())) {
       this.unmount(id);
     }
+    this.touchOverlay?.dispose();
+    this.stateRegistry.clearAll();
     this.graphics.dispose();
     this.sdf.dispose();
     this.renderer.dispose();
@@ -1703,6 +2179,7 @@ export class TornusCore implements TornusRuntime {
 declare global {
   interface Window {
     __TORNUS_CORE__?: TornusCore;
+    __TORNUS_THREE__?: typeof THREE;
     __TORNUS_WORLD_STATE__?: () => RuntimeDiagnostics;
   }
 }
@@ -1713,6 +2190,7 @@ export function getOrCreateCore(canvas: HTMLCanvasElement): TornusCore {
   }
   const core = new TornusCore(canvas);
   window.__TORNUS_CORE__ = core;
+  window.__TORNUS_THREE__ = THREE;
   window.__TORNUS_WORLD_STATE__ = () => core.getDiagnostics();
   return core;
 }

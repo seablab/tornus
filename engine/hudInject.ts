@@ -2760,7 +2760,67 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     requestAnimationFrame(sampleFpsLoop);
   })(performance.now());
 
+  // Publish live CSS custom properties reserving Tornus's top-right pill and bottom prompt dock
+  // so generated Mode 1 & Mode 2 overlays/sidebars can stay clear of Tornus chrome automatically.
+  function syncChromeReservationVars() {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    const rootStyle = document.documentElement.style;
+    const vh = Math.max(1, window.innerHeight);
+    let topInset = 0, topRightW = 0, topRightH = 0;
+    let bottomInset = 0, dockW = 0, dockH = 0;
+    if (telemetryBar) {
+      const tr = telemetryBar.getBoundingClientRect();
+      if (tr.width > 20 && tr.height > 12) {
+        if (tr.top < vh * 0.45) {
+          topRightW = Math.ceil(tr.width + Math.max(0, window.innerWidth - tr.right));
+          topRightH = Math.ceil(tr.height);
+          topInset = Math.ceil(tr.bottom + 10);
+        } else {
+          bottomInset = Math.max(bottomInset, Math.ceil(vh - tr.top + 12));
+        }
+      }
+    }
+    if (dockEl) {
+      const dr = dockEl.getBoundingClientRect();
+      if (dr.width > 40 && dr.height > 18 && dr.top >= vh * 0.45) {
+        dockW = Math.ceil(dr.width);
+        dockH = Math.ceil(dr.height);
+        bottomInset = Math.max(bottomInset, Math.ceil(vh - dr.top + 14));
+      }
+    }
+    rootStyle.setProperty("--tornus-chrome-top-inset", topInset + "px");
+    rootStyle.setProperty("--tornus-chrome-top-right-width", topRightW + "px");
+    rootStyle.setProperty("--tornus-chrome-top-right-height", topRightH + "px");
+    rootStyle.setProperty("--tornus-chrome-bottom-inset", bottomInset + "px");
+    rootStyle.setProperty("--tornus-chrome-dock-width", dockW + "px");
+    rootStyle.setProperty("--tornus-chrome-dock-height", dockH + "px");
+  }
+
+  window.addEventListener("resize", syncChromeReservationVars);
+  if (typeof ResizeObserver === "function") {
+    const chromeRo = new ResizeObserver(() => syncChromeReservationVars());
+    if (telemetryBar) chromeRo.observe(telemetryBar);
+    if (dockEl) chromeRo.observe(dockEl);
+  }
+  setTimeout(syncChromeReservationVars, 60);
+
+  function hasScrollableParent(el) {
+    let cur = el ? el.parentElement : null;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = window.getComputedStyle(cur);
+      if (
+        (st.overflowY === "auto" || st.overflowY === "scroll" || st.overflowX === "auto" || st.overflowX === "scroll") &&
+        (cur.scrollHeight > cur.clientHeight + 4 || cur.scrollWidth > cur.clientWidth + 4)
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function collectDomSnapshot() {
+    syncChromeReservationVars();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const headings = [];
@@ -2768,6 +2828,8 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     const fixedOverlays = [];
     const canvasesInfo = [];
     const layoutWarnings = [];
+    const uiCriticFindings = [];
+    const interactiveRects = [];
     let domNodes = 0;
     let canvasCount = 0;
 
@@ -2805,7 +2867,10 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           if (txt) headings.push(txt);
         }
 
-        if ((tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") && controls.length < 24) {
+        const isInteractiveTag =
+          tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || el.getAttribute("role") === "button";
+
+        if (isInteractiveTag && !el.disabled && style.pointerEvents !== "none") {
           const label = (
             el.getAttribute("aria-label") ||
             el.getAttribute("placeholder") ||
@@ -2813,16 +2878,60 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             el.id ||
             tag
           ).replace(/\\s+/g, " ").trim().slice(0, 48);
-          const item = { tag: tag.toLowerCase(), label };
-          if (tag === "INPUT") {
-            item.type = el.type || "text";
-            if (el.type === "checkbox" || el.type === "radio") item.checked = Boolean(el.checked);
-            else if (el.value !== undefined) item.value = String(el.value).slice(0, 32);
-          } else if (tag === "SELECT") {
-            item.value = String(el.value || "").slice(0, 32);
+
+          if (controls.length < 24 && (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA")) {
+            const item = { tag: tag.toLowerCase(), label };
+            if (tag === "INPUT") {
+              item.type = el.type || "text";
+              if (el.type === "checkbox" || el.type === "radio") item.checked = Boolean(el.checked);
+              else if (el.value !== undefined) item.value = String(el.value).slice(0, 32);
+            } else if (tag === "SELECT") {
+              item.value = String(el.value || "").slice(0, 32);
+            }
+            controls.push(item);
           }
-          if (el.disabled) item.disabled = true;
-          controls.push(item);
+
+          if (interactiveRects.length < 36) {
+            interactiveRects.push({ el, label, tag: tag.toLowerCase(), rect });
+          }
+
+          if (uiCriticFindings.length < 8) {
+            if (
+              (style.overflowX === "hidden" || style.overflowX === "clip") &&
+              style.textOverflow !== "ellipsis" &&
+              el.clientWidth >= 16 &&
+              el.scrollWidth > el.clientWidth + 6
+            ) {
+              const msg = 'UI text overflow on "' + label + '" (<' + tag.toLowerCase() + '>): scrollWidth=' + Math.round(el.scrollWidth) + 'px > clientWidth=' + Math.round(el.clientWidth) + 'px';
+              uiCriticFindings.push({ code: "ui-text-overflow", message: msg });
+              layoutWarnings.push(msg);
+            }
+            if (!hasScrollableParent(el) && (rect.right > vw + 6 || rect.bottom > vh + 6 || rect.left < -6 || rect.top < -6)) {
+              const msg = 'Offscreen interactive control "' + label + '" (<' + tag.toLowerCase() + '>) outside ' + vw + 'x' + vh + ' viewport';
+              uiCriticFindings.push({ code: "ui-offscreen-control", message: msg });
+              layoutWarnings.push(msg);
+            }
+          }
+        }
+
+        if ((style.position === "fixed" || style.position === "sticky" || style.position === "absolute") && fixedOverlays.length < 12) {
+          const isRootCanvas = tag === "CANVAS" || (rect.width >= vw * 0.9 && rect.height >= vh * 0.9 && tag === "DIV" && el.id === "app");
+          if (
+            !isRootCanvas &&
+            tag !== "CANVAS" &&
+            el.id !== "world-overlay-root" &&
+            style.pointerEvents !== "none" &&
+            rect.width >= vw * 0.72 &&
+            rect.height >= vh * 0.72 &&
+            uiCriticFindings.length < 8
+          ) {
+            const innerControls = el.querySelectorAll('button, input, select, textarea, a[href], [role="button"]');
+            if (innerControls.length === 0 && !isInteractiveTag) {
+              const trapMsg = 'Blocking full-screen overlay "' + (el.id || tag.toLowerCase()) + '" captures pointer events with zero dismiss/action controls';
+              uiCriticFindings.push({ code: "ui-modal-trap", message: trapMsg });
+              layoutWarnings.push(trapMsg);
+            }
+          }
         }
 
         if ((style.position === "fixed" || style.position === "sticky") && fixedOverlays.length < 12) {
@@ -2843,11 +2952,30 @@ export function buildHudScript(mode: "world" | "wrap"): string {
               layoutWarnings.push("Fixed overlay " + (el.id || tag) + " overflows viewport (" + Math.round(rect.right) + "x" + Math.round(rect.bottom) + " vs " + vw + "x" + vh + ")");
             }
             if (MODE !== "wrap" && el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, topRightSafe)) {
-              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus top-right bar (use top >= 68px)");
+              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus top-right bar (use top >= var(--tornus-chrome-top-inset, 68px))");
             }
             if (el.id !== "controls-hint" && el.id !== "fps-crosshair" && rectsOverlap(rect, bottomDockSafe)) {
-              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus bottom dock (keep bottom >= 130px)");
+              layoutWarnings.push("Fixed overlay " + (el.id || box.text || tag) + " overlaps Tornus bottom dock (keep bottom >= var(--tornus-chrome-bottom-inset, 130px))");
             }
+          }
+        }
+      }
+
+      for (let a = 0; a < interactiveRects.length && uiCriticFindings.length < 8; a++) {
+        const ra = interactiveRects[a];
+        const areaA = Math.max(1, ra.rect.width * ra.rect.height);
+        for (let b = a + 1; b < interactiveRects.length && uiCriticFindings.length < 8; b++) {
+          const rb = interactiveRects[b];
+          if (ra.el.contains(rb.el) || rb.el.contains(ra.el)) continue;
+          const ox = Math.max(0, Math.min(ra.rect.right, rb.rect.right) - Math.max(ra.rect.left, rb.rect.left));
+          const oy = Math.max(0, Math.min(ra.rect.bottom, rb.rect.bottom) - Math.max(ra.rect.top, rb.rect.top));
+          const inter = ox * oy;
+          if (inter <= 24) continue;
+          const ratio = inter / Math.min(areaA, Math.max(1, rb.rect.width * rb.rect.height));
+          if (ratio >= 0.28) {
+            const ovMsg = 'Interactive controls "' + ra.label + '" and "' + rb.label + '" overlap by ' + Math.round(ratio * 100) + '%';
+            uiCriticFindings.push({ code: "ui-control-overlap", message: ovMsg });
+            layoutWarnings.push(ovMsg);
           }
         }
       }
@@ -2863,6 +2991,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       headings,
       controls,
       fixedOverlays,
+      uiCritic: uiCriticFindings,
       layoutWarnings: layoutWarnings.slice(0, 8),
     };
   }

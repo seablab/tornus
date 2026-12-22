@@ -64,6 +64,7 @@ import {
   type ReferenceRenderStatus,
   type ReferenceSkyState,
 } from "./referenceRenderer";
+import type { RenderSurfaceHandle, RenderSurfaceOptions, Vec3Input } from "./types";
 
 export type { ReferenceRenderOptions, ReferenceRenderStatus };
 
@@ -177,12 +178,21 @@ export class TornusGraphicsRig {
   private readonly referenceRenderer: TornusReferenceRenderer;
   private lastRealtimeRenderMs = 0;
   private avgRealtimeRenderMs = 0;
+  private basePixelRatio = 1;
+  private drsScale = 1.0;
+  private highFpsWindows = 0;
+  private readonly renderSurfaces = new Set<{
+    step(nowMs: number, mainCamera: THREE.Camera): void;
+    dispose(): void;
+  }>();
 
   constructor(renderer: WebGPURenderer, scene: THREE.Scene, initialCamera: THREE.Camera) {
     this.renderer = renderer;
     this.scene = scene;
     this.activeCamera = initialCamera;
     this.referenceRenderer = new TornusReferenceRenderer(renderer, scene);
+    this.basePixelRatio =
+      typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
 
     // AgX tone mapping retains rich deep chromaticity (emerald tiles, golden stone, underwater teals, twilight skies)
     // with smooth photographic highlight roll-off instead of ACES Filmic's chalky midtone desaturation.
@@ -231,12 +241,213 @@ export class TornusGraphicsRig {
     return this.godraysNode !== null;
   }
 
-  /** Rolling real-time WebGPU render pass duration in milliseconds (for `(ms, delta)` optimization benchmarks). */
-  getFrameStats(): { lastRenderMs: number; avgRenderMs: number; quality: GraphicsQualityTier } {
+  /** Rolling real-time WebGPU render pass duration in milliseconds and active Dynamic Resolution Scale (`0.55..1.0`). */
+  getFrameStats(): {
+    lastRenderMs: number;
+    avgRenderMs: number;
+    quality: GraphicsQualityTier;
+    drsScale: number;
+    activeRenderSurfaces: number;
+  } {
     return {
       lastRenderMs: Number(this.lastRealtimeRenderMs.toFixed(3)),
       avgRenderMs: Number(this.avgRealtimeRenderMs.toFixed(3)),
       quality: this.quality,
+      drsScale: Number(this.drsScale.toFixed(2)),
+      activeRenderSurfaces: this.renderSurfaces.size,
+    };
+  }
+
+  getDrsScale(): number {
+    return this.drsScale;
+  }
+
+  setDrsScale(scale: number): void {
+    const clamped = Number(Math.max(0.5, Math.min(1.0, scale)).toFixed(2));
+    if (Math.abs(clamped - this.drsScale) < 0.01) return;
+    this.drsScale = clamped;
+    this.renderer.setPixelRatio(this.basePixelRatio * this.drsScale);
+  }
+
+  /**
+   * Create a managed offscreen WebGPU `ViewCamera` render surface (`"minimap"`, `"monitor"`, or `"mirror"`):
+   * - Automatically sleeps when `displayMesh` is hidden or outside the active camera frustum (0 wasted GPU passes!)
+   * - Throttles refresh rate to `opts.fps` (default 20 Hz for minimap/monitor, 30 Hz for mirror)
+   * - Excludes `displayMesh` and `opts.excludeObjects` during capture to prevent recursive feedback loops.
+   */
+  createRenderSurface(
+    opts: RenderSurfaceOptions,
+    getPlayerPos?: () => { x: number; y: number; z: number }
+  ): RenderSurfaceHandle {
+    const res = Math.max(64, Math.min(1024, Math.floor(opts.resolution ?? (opts.mode === "minimap" ? 256 : 384))));
+    const maxFps = Math.max(1, Math.min(60, opts.fps ?? (opts.mode === "mirror" ? 30 : 20)));
+    const minIntervalMs = 1000 / maxFps;
+
+    const target = new THREE.RenderTarget(res, res, {
+      depthBuffer: true,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    target.texture.colorSpace = THREE.SRGBColorSpace;
+
+    const toVec3 = (v: Vec3Input | undefined, fallback: [number, number, number]): THREE.Vector3 => {
+      if (!v) return new THREE.Vector3(...fallback);
+      if ("x" in v) return new THREE.Vector3(v.x, v.y, v.z);
+      return new THREE.Vector3(v[0], v[1], v[2]);
+    };
+
+    let viewCam: THREE.Camera;
+    if (opts.mode === "minimap") {
+      const half = Math.max(4, opts.orthoHalfExtent ?? 28);
+      const ortho = new THREE.OrthographicCamera(-half, half, half, -half, 0.5, 420);
+      const startEye = toVec3(opts.eye, [0, 85, 0]);
+      ortho.position.copy(startEye);
+      ortho.up.set(0, 0, -1);
+      ortho.lookAt(startEye.x, 0, startEye.z);
+      viewCam = ortho;
+    } else {
+      const persp = new THREE.PerspectiveCamera(opts.fov ?? 55, 1, 0.15, 1200);
+      const eye = toVec3(opts.eye, [0, 3.2, 8]);
+      const aim = toVec3(opts.target, [0, 1.4, 0]);
+      persp.position.copy(eye);
+      persp.lookAt(aim);
+      viewCam = persp;
+    }
+
+    if (opts.layers && opts.layers.length > 0) {
+      viewCam.layers.disableAll();
+      for (const layerIdx of opts.layers) {
+        viewCam.layers.enable(Math.max(0, Math.min(31, Math.floor(layerIdx))));
+      }
+    }
+
+    const displayMat = new MeshBasicNodeMaterial({
+      map: target.texture,
+      side: opts.mode === "mirror" ? THREE.FrontSide : THREE.DoubleSide,
+    });
+    // WebGPU RenderTarget attachments use top-left framebuffer origin; invert V so world +Y / North renders at screen top
+    target.texture.wrapT = THREE.RepeatWrapping;
+    target.texture.repeat.y = -1;
+    target.texture.offset.y = 1;
+    if (opts.mode === "mirror") {
+      // Flip horizontal UV on planar mirrors so reflections match physical mirror handedness
+      target.texture.wrapS = THREE.RepeatWrapping;
+      target.texture.repeat.x = -1;
+      target.texture.offset.x = 1;
+    }
+
+    let lastDrawAt = -Infinity;
+    let disposed = false;
+    const frustum = new THREE.Frustum();
+    const projScreen = new THREE.Matrix4();
+    const displayBox = new THREE.Box3();
+    const mirrorPos = new THREE.Vector3();
+    const mirrorNormal = new THREE.Vector3(0, 0, 1);
+    const camToMirror = new THREE.Vector3();
+    const reflectedDir = new THREE.Vector3();
+
+    const executePass = (mainCam?: THREE.Camera) => {
+      if (disposed || !this.initialized) return;
+
+      if (opts.mode === "minimap" && opts.followPlayer !== false && getPlayerPos) {
+        const p = getPlayerPos();
+        viewCam.position.set(p.x, p.y + 82, p.z);
+        viewCam.up.set(0, 0, -1);
+        viewCam.lookAt(p.x, p.y, p.z);
+      } else if (opts.mode === "mirror" && mainCam) {
+        if (opts.displayMesh) {
+          opts.displayMesh.updateWorldMatrix(true, false);
+          opts.displayMesh.getWorldPosition(mirrorPos);
+          mirrorNormal.set(0, 0, 1).transformDirection(opts.displayMesh.matrixWorld).normalize();
+        } else {
+          mirrorPos.copy(toVec3(opts.eye, [0, 1.8, 0]));
+          mirrorNormal.copy(toVec3(opts.target, [0, 0, 1])).normalize();
+        }
+        const mainEye = new THREE.Vector3().setFromMatrixPosition(mainCam.matrixWorld);
+        camToMirror.subVectors(mainEye, mirrorPos);
+        const dist = camToMirror.dot(mirrorNormal);
+        // Place virtual mirror eye symmetrically behind the mirror plane
+        viewCam.position.copy(mainEye).addScaledVector(mirrorNormal, -2 * dist);
+        const mainForward = new THREE.Vector3(0, 0, -1).transformDirection(mainCam.matrixWorld);
+        reflectedDir.copy(mainForward).reflect(mirrorNormal);
+        viewCam.lookAt(
+          viewCam.position.x + reflectedDir.x * 10,
+          viewCam.position.y + reflectedDir.y * 10,
+          viewCam.position.z + reflectedDir.z * 10
+        );
+      }
+
+      viewCam.updateMatrixWorld();
+
+      const hiddenBefore: Array<{ obj: THREE.Object3D; vis: boolean }> = [];
+      const toHide: THREE.Object3D[] = [];
+      if (opts.displayMesh) toHide.push(opts.displayMesh);
+      if (opts.excludeObjects) toHide.push(...opts.excludeObjects);
+      for (const obj of toHide) {
+        if (obj && obj.visible) {
+          hiddenBefore.push({ obj, vis: true });
+          obj.visible = false;
+        }
+      }
+
+      const prevTarget = this.renderer.getRenderTarget();
+      try {
+        this.renderer.setRenderTarget(target);
+        this.renderer.render(this.scene, viewCam);
+      } finally {
+        this.renderer.setRenderTarget(prevTarget);
+        for (const h of hiddenBefore) {
+          h.obj.visible = h.vis;
+        }
+      }
+    };
+
+    const entry = {
+      step: (nowMs: number, mainCamera: THREE.Camera) => {
+        if (disposed || nowMs - lastDrawAt < minIntervalMs) return;
+        if (opts.displayMesh) {
+          if (!opts.displayMesh.visible) return;
+          opts.displayMesh.updateWorldMatrix(true, true);
+          displayBox.setFromObject(opts.displayMesh);
+          if (!displayBox.isEmpty()) {
+            projScreen.multiplyMatrices(mainCamera.projectionMatrix, mainCamera.matrixWorldInverse);
+            frustum.setFromProjectionMatrix(projScreen);
+            if (!frustum.intersectsBox(displayBox)) {
+              // Zero-cost frustum sleep while monitor/mirror is off-screen
+              return;
+            }
+          }
+        }
+        lastDrawAt = nowMs;
+        executePass(mainCamera);
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        this.renderSurfaces.delete(entry);
+        displayMat.dispose();
+        target.dispose();
+      },
+    };
+
+    this.renderSurfaces.add(entry);
+
+    return {
+      texture: target.texture,
+      renderTarget: target,
+      camera: viewCam,
+      material: displayMat,
+      setPose(eye: Vec3Input, lookTarget: Vec3Input) {
+        const e = toVec3(eye, [0, 3, 8]);
+        const t = toVec3(lookTarget, [0, 1, 0]);
+        viewCam.position.copy(e);
+        viewCam.lookAt(t);
+        viewCam.updateMatrixWorld();
+      },
+      renderNow: () => {
+        executePass(this.activeCamera);
+      },
+      dispose: entry.dispose,
     };
   }
 
@@ -877,22 +1088,48 @@ export class TornusGraphicsRig {
   }
 
   onResize(width: number, height: number): void {
+    this.basePixelRatio =
+      typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.renderer.setPixelRatio(this.basePixelRatio * this.drsScale);
     this.renderer.setSize(width, height);
   }
 
   private lowFpsWindows = 0;
 
-  /** Automatically step down post-processing cost only if sustained sub-14 FPS persists across multiple windows after asset warmup. */
+  /**
+   * Closed-loop Dynamic Resolution Scaling (DRS) & post-processing governor:
+   * smoothly steps internal render scale (`0.55..1.0`) under sustained frame pressure so mobile
+   * and integrated GPUs stay smooth, recovering back to `1.0` when headroom returns.
+   */
   adaptToFps(fps: number, guardrailsAuto: boolean): void {
-    if (!guardrailsAuto || !this.initialized) return;
+    if (!guardrailsAuto || !this.initialized) {
+      if (!guardrailsAuto && this.drsScale < 1.0) {
+        this.setDrsScale(1.0);
+      }
+      return;
+    }
     if (performance.now() - this.readyTimestamp < 7000) return;
-    if (fps < 14 && this.quality === "high") {
+
+    if (fps > 0 && fps < 24) {
+      this.highFpsWindows = 0;
       this.lowFpsWindows++;
-      if (this.lowFpsWindows >= 6) {
+      if (this.lowFpsWindows >= 3 && this.drsScale > 0.55) {
+        this.setDrsScale(Math.max(0.55, this.drsScale - 0.12));
+        this.lowFpsWindows = 0;
+      } else if (this.lowFpsWindows >= 6 && this.quality === "high") {
         this.setQuality("balanced");
+        this.lowFpsWindows = 0;
+      }
+    } else if (fps >= 56 && this.drsScale < 1.0) {
+      this.lowFpsWindows = 0;
+      this.highFpsWindows++;
+      if (this.highFpsWindows >= 8) {
+        this.setDrsScale(Math.min(1.0, this.drsScale + 0.1));
+        this.highFpsWindows = 0;
       }
     } else {
       this.lowFpsWindows = 0;
+      this.highFpsWindows = 0;
     }
   }
 
@@ -980,6 +1217,14 @@ export class TornusGraphicsRig {
     this.uSceneProjInv.value.copy(camera.projectionMatrixInverse);
     this.uSceneCamWorld.value.copy(camera.matrixWorld);
 
+    // Update any active ViewCamera offscreen surfaces (minimaps, security monitors, mirrors) before main pass
+    if (this.renderSurfaces.size > 0) {
+      const nowMs = performance.now();
+      for (const surf of this.renderSurfaces) {
+        surf.step(nowMs, camera);
+      }
+    }
+
     // Check whether the active volumetric shadow map was allocated during the first frame (or detached/hidden)
     const readyShadow = this.resolveReadyShadowLight();
     if (this.postCamera !== camera || readyShadow !== this.boundGodraysShadowLight) {
@@ -1005,6 +1250,10 @@ export class TornusGraphicsRig {
       this.pmremDebounceTimer = null;
     }
     this.referenceRenderer.dispose();
+    for (const surf of Array.from(this.renderSurfaces)) {
+      surf.dispose();
+    }
+    this.renderSurfaces.clear();
     this.waterVolumes.clear();
     this.disposePostNodes();
     this.activeEnvTarget?.dispose();

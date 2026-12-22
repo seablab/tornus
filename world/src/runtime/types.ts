@@ -10,6 +10,42 @@ import type {
   HumanoidHandle,
   HumanoidOptions,
 } from "./humanoid";
+import type {
+  CharacterFeelDiagnostic,
+  CharacterFeelFrameSample,
+  CharacterFeelRegistrationOptions,
+  FeelSceneReport,
+  FrameBottleneckKind,
+  InstancingCandidateDiagnostic,
+  ModuleCpuTimingSummary,
+  PerformanceWhyReport,
+} from "./feelDiagnostics";
+import type {
+  BotanicalSpecies,
+  FoliageCardBakeOptions,
+  FoliageCardBakeResult,
+  ProceduralShrubOptions,
+  ProceduralTreeHandle,
+  ProceduralTreeOptions,
+  TornusFoliageKit,
+} from "./foliage";
+export type {
+  CharacterFeelDiagnostic,
+  CharacterFeelFrameSample,
+  CharacterFeelRegistrationOptions,
+  FeelSceneReport,
+  FrameBottleneckKind,
+  InstancingCandidateDiagnostic,
+  ModuleCpuTimingSummary,
+  PerformanceWhyReport,
+  BotanicalSpecies,
+  FoliageCardBakeOptions,
+  FoliageCardBakeResult,
+  ProceduralShrubOptions,
+  ProceduralTreeHandle,
+  ProceduralTreeOptions,
+  TornusFoliageKit,
+};
 export type {
   FirstPersonWeaponHandle,
   FirstPersonWeaponKind,
@@ -273,7 +309,22 @@ export interface SpatialEntityDiagnostic {
   terrainClearance: number;
   support: SpatialSupportKind;
   supportedBy?: string;
+  /** True when a ray from the active camera eye reaches this entity's focal point without hitting another solid obstacle. */
+  sightlineClear?: boolean;
+  /** Name of the intervening solid object blocking the camera's line of sight to this entity, when occluded. */
+  occludedBy?: string;
   screen: SpatialScreenProjection;
+}
+
+export interface SpatialCameraSanity {
+  /** Radius in meters of the bounding sphere around the camera eye containing the near clip rectangle. */
+  nearRadiusMeters: number;
+  /** Distance in meters from the camera eye to the nearest solid non-attached mesh surface (clamped at 5.0m). */
+  clearanceMeters: number;
+  /** False when the camera near-plane sphere intersects a solid wall, prop, or collider (`clearanceMeters < nearRadiusMeters`). */
+  nearPlaneClear: boolean;
+  /** Name of the solid entity clipping the camera's near plane, when `nearPlaneClear` is false. */
+  nearPlaneClipper?: string;
 }
 
 export interface SpatialOverlapDiagnostic {
@@ -291,6 +342,8 @@ export interface SpatialInspectOptions {
   moduleId?: string;
   /** Optional exact object names to query. */
   names?: string[];
+  /** Optional explicit focal entity names to prioritize for sightline occlusion auditing & warnings. */
+  focusNames?: string[];
   /** Maximum entities returned in `entities` array (default 24, max 120). */
   maxEntities?: number;
 }
@@ -300,6 +353,8 @@ export interface SpatialSceneReport {
   inFrustumCount: number;
   floatingEntities: string[];
   sunkenEntities: string[];
+  occludedFocusEntities: string[];
+  cameraSanity: SpatialCameraSanity;
   overlaps: SpatialOverlapDiagnostic[];
   entities: SpatialEntityDiagnostic[];
   warnings: string[];
@@ -661,6 +716,236 @@ export interface ModuleScope {
    * link-length drift verification (`maxDriftPct` default `1.0%`); auto-cleaned on HMR swap/Undo.
    */
   registerBoneChain(chainId: string, joints: readonly THREE.Object3D[], opts?: BoneChainRegistrationOptions): void;
+  /**
+   * Register an animated character root for automatic non-visual locomotion & pose "feel" diagnostics
+   * (detects frozen bind/T-pose motion, stationary running-in-place, planted foot sliding, and 1-tick joint pops).
+   */
+  registerCharacterFeel(
+    characterId: string,
+    root: THREE.Object3D,
+    opts?: CharacterFeelRegistrationOptions
+  ): void;
+  /**
+   * Persistent module state store that survives live HMR code swaps!
+   * Existing top-level keys keep their live runtime values across hot-swaps while newly added keys in `initialDefaults`
+   * backfill automatically. Completely cleared when the module is removed/undone or `runtime.resetModuleState()` runs.
+   */
+  useState<T extends Record<string, unknown>>(stateKey: string, initialDefaults: T): T;
+  /**
+   * Multi-tab / local-LAN synchronized state block backed by Tornus's loopback SSE/HTTP room relay
+   * (with `BroadcastChannel` fallback in standalone single-file HTML exports). Supports direct `set(key, value)`
+   * and commutative numeric `add(key, delta)` updates across connected browser tabs/devices.
+   */
+  useSharedState<T extends Record<string, unknown>>(
+    stateKey: string,
+    initialDefaults: T,
+    opts?: SharedStateOptions
+  ): SharedStateHandle<T>;
+  /**
+   * Attach a GPU-accelerated diegetic HTML world plate/label anchored to a 3D `THREE.Object3D` or `[x, y, z]` world point.
+   * Automatically clips behind the camera, exposes `--tornus-anchor-depth` (meters), fades past `maxDistance`, and disposes on HMR/Undo.
+   */
+  addWorldLabel(
+    target: THREE.Object3D | Vec3Input,
+    content: string | HTMLElement,
+    opts?: WorldLabelOptions
+  ): WorldLabelHandle;
+  /**
+   * Create a managed SubQ Snap behavioral mind with calibrated probability-distribution sampling (preventing argmax crowd clones),
+   * per-entity jittered async decision clocks (safe to call `mind.tick(dt, situation)` every 60fps frame), and rolling action memory.
+   */
+  createSnapMind(opts: SnapMindOptions): SnapMindHandle;
+  /**
+   * Register a named player action verb (`key`, `label`, `onTrigger`) so keyboard presses AND auto-projected
+   * mobile/tablet touch control chips trigger the exact same handler cleanly.
+   */
+  registerAction(spec: TouchActionBinding): void;
+  /**
+   * Create a managed offscreen WebGPU `ViewCamera` render surface (`"minimap"`, `"monitor"`, or `"mirror"`)
+   * with automatic frustum sleep when off-screen, throttled refresh rate (`fps`), and zero-leak HMR/Undo disposal.
+   */
+  createRenderSurface(opts: RenderSurfaceOptions): RenderSurfaceHandle;
+}
+
+export interface WorldLabelOptions {
+  /** World-space `[x, y, z]` offset added to the target's world position (default `[0, 1.9, 0]`). */
+  offset?: Vec3Input;
+  /** Maximum camera distance in meters before hiding the plate (default 48). */
+  maxDistance?: number;
+  /** Distance in meters where smooth opacity fade begins (default `maxDistance * 0.72`). */
+  fadeStartDistance?: number;
+  /** Optional CSS class name added to the floating plate wrapper. */
+  className?: string;
+  /** Allow pointer clicks on the world plate (default false). */
+  interactive?: boolean;
+}
+
+export interface WorldLabelHandle {
+  readonly element: HTMLElement;
+  setText(text: string): void;
+  setVisible(visible: boolean): void;
+  setTarget(target: THREE.Object3D | Vec3Input): void;
+  dispose(): void;
+}
+
+export interface SnapMindActionRecord {
+  atSec: number;
+  choice: string;
+  probability: number;
+  fallback: boolean;
+}
+
+export interface SnapMindOptions {
+  npcId: string;
+  persona: string;
+  choices: readonly string[];
+  /** Base interval between async Snap decisions in milliseconds (default 4200). */
+  intervalMs?: number;
+  /** Random uniform jitter added per cycle in milliseconds so crowds never poll in lockstep (default 1800). */
+  jitterMs?: number;
+  /** Selection rule: `"sample"` draws from calibrated `probabilities` (default); `"argmax"` takes top choice. */
+  selectionMode?: "sample" | "argmax";
+  /** Number of recent `{ atSec, choice }` actions retained and fed into subsequent decisions (default 4). */
+  recentLimit?: number;
+  /** Optional deterministic `[0, 1)` RNG function (defaults to seeded per-npcId PRNG or `Math.random`). */
+  rng?: () => number;
+  /** Initial plan before the first async response arrives (defaults to `choices[0]`). */
+  initialPlan?: string;
+  /** Optional callback fired whenever a new decision lands. */
+  onDecision?: (choice: string, result: SnapDecisionResult) => void;
+}
+
+export interface SnapMindHandle {
+  readonly npcId: string;
+  /** Current active behavioral choice (always valid immediately from `initialPlan` / `choices[0]`). */
+  getPlan(): string;
+  /** Bounded history of recent chosen actions. */
+  getRecent(): readonly SnapMindActionRecord[];
+  /** True while an async `/api/npc/decide` request is in flight. */
+  isPending(): boolean;
+  /** Safe to invoke every frame inside `scope.onUpdate(dt)`: only dispatches when this entity's jittered clock expires. */
+  tick(dtSec: number, situation: string): string;
+  /** Force an immediate async decision refresh outside the regular timer. */
+  decideNow(situation: string): Promise<string>;
+  dispose(): void;
+}
+
+export interface SharedStateOptions {
+  /** Logical room identifier (default `"main"`). */
+  room?: string;
+  /** Optional callback invoked whenever a local or remote field update lands. */
+  onChange?: (state: Record<string, unknown>, key: string, origin: "local" | "remote") => void;
+}
+
+export interface SharedStateHandle<T extends Record<string, unknown>> {
+  readonly state: T;
+  readonly clientId: string;
+  /** Assign a top-level field and broadcast to all peers in the room. */
+  set<K extends keyof T>(key: K, value: T[K]): void;
+  /** Commutative numeric `+=` / `-=` delta update that merges concurrent peer contributions without overwriting. */
+  add<K extends keyof T>(key: K, delta: number): void;
+  /** Number of recently active peers observed in this room (including self). */
+  getPeerCount(): number;
+  dispose(): void;
+}
+
+export type TouchControlsMode = "auto" | "on" | "off";
+
+export interface TouchActionBinding {
+  id: string;
+  /** Keyboard code bound on desktop (e.g. `"KeyE"`, `"Space"`, `"KeyR"`). */
+  key: string;
+  /** Concise human-readable button chip label (e.g. `"INTERACT"`, `"JUMP"`). */
+  label: string;
+  /** Optional priority slot `1..4` (`1` = primary larger thumb button). */
+  slot?: number;
+  /** Invoked on desktop key press or mobile touch-chip tap. */
+  onTrigger?: () => void;
+}
+
+export interface TouchControlsDiagnostic {
+  code: "capped-action-dropped" | "duplicate-slot" | "invalid-binding";
+  actionId: string;
+  message: string;
+}
+
+export interface TouchControlsSurfacePlan {
+  moveStick: boolean;
+  dragLook: boolean;
+  chips: Array<{ id: string; key: string; label: string; slot: number; primary: boolean }>;
+  droppedActions: string[];
+  diagnostics: TouchControlsDiagnostic[];
+}
+
+export interface RenderSurfaceOptions {
+  mode: "minimap" | "monitor" | "mirror";
+  /** Target offscreen texture resolution in pixels (default 256 for minimap, 384 for monitor/mirror). */
+  resolution?: number;
+  /** Maximum offscreen refresh rate in frames/sec (default 20 for minimap/monitor, 30 for mirror). */
+  fps?: number;
+  /** Orthographic half-extent in meters when `mode === "minimap"` (default 28). */
+  orthoHalfExtent?: number;
+  /** Follow active player XZ automatically when `mode === "minimap"` (default true). */
+  followPlayer?: boolean;
+  /** World-space camera eye `[x, y, z]` for `"monitor"` mode (or mirror center for `"mirror"`). */
+  eye?: Vec3Input;
+  /** World-space look target `[x, y, z]` for `"monitor"` mode (or plane normal for `"mirror"`). */
+  target?: Vec3Input;
+  /** Vertical field of view in degrees for `"monitor"` / `"mirror"` (default 55). */
+  fov?: number;
+  /** Optional Three.js camera layer indices to render (defaults to layer 0). */
+  layers?: readonly number[];
+  /** Optional host mesh whose visibility/frustum presence gates offscreen rendering (zero cost when unseen!). */
+  displayMesh?: THREE.Object3D;
+  /** Hide meshes during offscreen capture (e.g. local player body or the monitor screen itself). */
+  excludeObjects?: readonly THREE.Object3D[];
+}
+
+export interface RenderSurfaceHandle {
+  readonly texture: THREE.Texture;
+  readonly renderTarget: THREE.RenderTarget;
+  readonly camera: THREE.Camera;
+  /** Pre-built unlit display material textured with the live offscreen view (`MeshBasicNodeMaterial`). */
+  readonly material: THREE.Material;
+  setPose(eye: Vec3Input, target: Vec3Input): void;
+  renderNow(): void;
+  dispose(): void;
+}
+
+export interface StepSimulationOptions {
+  /** Fixed simulation delta per tick in seconds (default `1 / 60`). */
+  dt?: number;
+  /** Keyboard codes (e.g. `["KeyW", "ShiftLeft"]`) held down for the duration of these ticks. */
+  keys?: readonly string[];
+  /** Tap-fire discrete `keydown` + `keyup` actions on tick 0 before stepping. */
+  pressKeys?: readonly string[];
+  /** Render one WebGPU frame after stepping completes (default false for sub-millisecond headless tests). */
+  render?: boolean;
+}
+
+export interface AudioLoopOptions {
+  /** Logical loop group key (3+ non-spatial loops sharing the same key trigger a `stackedNonSpatialLoops` feel warning). */
+  loopKey?: string;
+  /** Pulse/drone base frequency in Hz (default 196). */
+  freq?: number;
+  /** Optional arpeggio/chord note names (e.g. `["C3", "G3"]`). */
+  notes?: readonly string[];
+  /** Loop cadence in milliseconds (default 650, min 140). */
+  intervalMs?: number;
+  /** True when placed at a 3D world coordinate with distance attenuation; false for centered non-spatial loops. */
+  spatial?: boolean;
+  position?: { x: number; y: number; z: number };
+  volumeDb?: number;
+}
+
+export interface AudioFeelTelemetry {
+  muted: boolean;
+  speaking: boolean;
+  voicesStarted: number;
+  activeLoopCount: number;
+  stackedNonSpatialLoops: Array<{ loopKey: string; count: number }>;
+  recentCues: string[];
+  warnings: string[];
 }
 
 export interface SpeakOptions {
@@ -688,6 +973,10 @@ export interface TornusAudio {
   isSpeaking(): boolean;
   /** Immediately cancel any queued or active speech playback. */
   cancelSpeech(): void;
+  /** Start a managed repeating ambient/musical cue; returns an idempotent stop function (call inside `scope.onCleanup`). */
+  startLoop(id: string, opts?: AudioLoopOptions): () => void;
+  /** Read non-visual audio mix telemetry (voices started, active loops, and stacked non-spatial loop warnings). */
+  getTelemetry(): AudioFeelTelemetry;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
 }
@@ -719,6 +1008,8 @@ export interface TornusAiBridge {
     cachePct: number;
     available: boolean;
   }>;
+  /** Create a managed calibrated `SnapMind` decision loop (prefer `scope.createSnapMind` inside modules for auto-cleanup). */
+  createSnapMind(opts: SnapMindOptions): SnapMindHandle;
 }
 
 export interface TornusRuntime {
@@ -728,6 +1019,7 @@ export interface TornusRuntime {
   readonly graphics: TornusGraphicsRig;
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
+  readonly foliage: TornusFoliageKit;
   readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio: TornusAudio;
@@ -765,6 +1057,18 @@ export interface TornusRuntime {
   inspectSpatial(opts?: SpatialInspectOptions): SpatialSceneReport;
   /** Zero-render CPU rigid bone-length drift inspection across mounted `scope.registerBoneChain(...)` articulated chains. */
   inspectKinematics(opts?: { moduleId?: string }): KinematicsSceneReport;
+  /** Zero-render CPU character motion & audio "feel" diagnostics across mounted modules. */
+  inspectFeel(opts?: { moduleId?: string }): FeelSceneReport;
+  /** One-call frame bottleneck attribution (`vsync_or_idle`, `cpu_module`, `draw_calls`, `gpu_passes`) and instancing candidates. */
+  inspectPerformance(): PerformanceWhyReport;
+  /** Deterministically advance physics, player movement, module `onUpdate` loops, and kinematics by `ticks` fixed steps without wall-clock sleeps. */
+  step(ticks?: number, opts?: StepSimulationOptions): unknown;
+  /** Reset `scope.useState(...)` live runtime state back to its declared `initialDefaults` (for one module or all mounted modules) without page reload. */
+  resetModuleState(moduleId?: string): Promise<void>;
+  /** Configure mobile/tablet touch-controls overlay (`"auto"` = coarse-pointer devices, `"on"` = always visible, `"off"` = hidden). */
+  setTouchControlsMode(mode: TouchControlsMode): void;
+  /** Inspect the resolved mobile touch surface plan (thumbstick, drag-look, ranked action chips, and dropped-verb diagnostics). */
+  getTouchControlsPlan(): TouchControlsSurfacePlan;
   /**
    * Hand camera/movement control to a vehicle, RTS, racing, or third-person module (disables ground snapping, ±75m walk clamp, and default drag-look).
    * Pass `{ disablePointerLockKey: true }` if your module uses the `F` key or custom cursor interactions. Automatically released on unmount/hot-swap!

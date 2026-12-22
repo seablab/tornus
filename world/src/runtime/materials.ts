@@ -241,6 +241,231 @@ function sampleStochasticNormalXY(normalMap: THREE.Texture, worldUv: Node<"vec2"
   return mix(nA, nB, 0.42);
 }
 
+export type PbrSurfaceClass =
+  | "asphalt"
+  | "concrete"
+  | "stone"
+  | "brick"
+  | "plaster"
+  | "wood"
+  | "foliage"
+  | "moss"
+  | "soil"
+  | "sand"
+  | "snow"
+  | "iron"
+  | "painted_metal"
+  | "water";
+
+export interface MaterialAuditOptions {
+  /** Target physical surface class (inferred from material/mesh name when omitted). */
+  surfaceClass?: PbrSurfaceClass;
+  /** True when evaluating a rain-soaked / wet porous surface (physically lowers albedo & roughness). */
+  wet?: boolean;
+  /** Optional mesh wearing this material, used to compute world-space UV repeat `tileSizeMeters`. */
+  mesh?: THREE.Mesh;
+}
+
+export interface MaterialAuditReport {
+  passed: boolean;
+  surfaceClass: PbrSurfaceClass;
+  wet: boolean;
+  linearLuminance: number;
+  expectedLuminanceRange: [number, number];
+  roughness: number;
+  expectedRoughnessRange: [number, number];
+  metalness: number;
+  tileSizeMeters?: number;
+  warnings: string[];
+}
+
+export interface RgbMaskBakeOptions {
+  /** Square texture size in pixels (default 256). */
+  size?: number;
+  /** Analytical `[0..1] x [0..1] -> [0..1]` mask evaluator for Red channel. */
+  red?: (u: number, v: number) => number;
+  /** Analytical `[0..1] x [0..1] -> [0..1]` mask evaluator for Green channel. */
+  green?: (u: number, v: number) => number;
+  /** Analytical `[0..1] x [0..1] -> [0..1]` mask evaluator for Blue channel. */
+  blue?: (u: number, v: number) => number;
+  wrap?: THREE.Wrapping;
+}
+
+const SURFACE_ENVELOPES: Record<
+  PbrSurfaceClass,
+  { lum: [number, number]; rough: [number, number]; metallic: boolean; porous: boolean }
+> = {
+  asphalt: { lum: [0.025, 0.16], rough: [0.55, 0.96], metallic: false, porous: true },
+  concrete: { lum: [0.12, 0.54], rough: [0.52, 0.96], metallic: false, porous: true },
+  stone: { lum: [0.09, 0.58], rough: [0.42, 0.95], metallic: false, porous: true },
+  brick: { lum: [0.07, 0.36], rough: [0.58, 0.96], metallic: false, porous: true },
+  plaster: { lum: [0.28, 0.86], rough: [0.52, 0.96], metallic: false, porous: true },
+  wood: { lum: [0.06, 0.46], rough: [0.38, 0.92], metallic: false, porous: true },
+  foliage: { lum: [0.04, 0.28], rough: [0.42, 0.90], metallic: false, porous: false },
+  moss: { lum: [0.03, 0.14], rough: [0.72, 1.0], metallic: false, porous: true },
+  soil: { lum: [0.04, 0.24], rough: [0.68, 1.0], metallic: false, porous: true },
+  sand: { lum: [0.18, 0.62], rough: [0.62, 0.98], metallic: false, porous: true },
+  snow: { lum: [0.58, 0.94], rough: [0.48, 0.92], metallic: false, porous: false },
+  iron: { lum: [0.14, 0.72], rough: [0.14, 0.78], metallic: true, porous: false },
+  painted_metal: { lum: [0.03, 0.82], rough: [0.06, 0.68], metallic: false, porous: false },
+  water: { lum: [0.01, 0.28], rough: [0.01, 0.22], metallic: false, porous: false },
+};
+
+export function inferSurfaceClassFromName(name: string): PbrSurfaceClass {
+  const n = name.toLowerCase();
+  if (n.includes("asphalt") || n.includes("tarmac") || n.includes("road")) return "asphalt";
+  if (n.includes("moss") || n.includes("lichen")) return "moss";
+  if (n.includes("leaf") || n.includes("foliage") || n.includes("grass") || n.includes("canopy")) return "foliage";
+  if (n.includes("brick") || n.includes("terracotta")) return "brick";
+  if (n.includes("plaster") || n.includes("stucco") || n.includes("limewash")) return "plaster";
+  if (n.includes("wood") || n.includes("timber") || n.includes("oak") || n.includes("plank")) return "wood";
+  if (n.includes("snow") || n.includes("ice")) return "snow";
+  if (n.includes("sand") || n.includes("beach")) return "sand";
+  if (n.includes("soil") || n.includes("dirt") || n.includes("mud")) return "soil";
+  if (n.includes("iron") || n.includes("steel") || n.includes("brass") || n.includes("alloy")) return "iron";
+  if (n.includes("enamel") || n.includes("lacquer") || n.includes("paint")) return "painted_metal";
+  if (n.includes("water") || n.includes("ocean") || n.includes("river")) return "water";
+  if (n.includes("concrete") || n.includes("cement")) return "concrete";
+  return "stone";
+}
+
+/**
+ * Audit a PBR material against measured physical surface reflectance, wet/dry roughness,
+ * dielectric vs. metallic rules, and optional mesh world-space UV repeat scale (`tileSizeMeters`).
+ */
+export function auditMaterialPhysicalBounds(
+  material: THREE.Material,
+  opts?: MaterialAuditOptions
+): MaterialAuditReport {
+  const std = material as THREE.MeshStandardMaterial & {
+    color?: THREE.Color;
+    roughness?: number;
+    metalness?: number;
+    map?: THREE.Texture | null;
+  };
+  const label = material.name || opts?.mesh?.name || material.type;
+  const surfaceClass = opts?.surfaceClass ?? inferSurfaceClassFromName(label);
+  const wet = Boolean(opts?.wet ?? /\bwet\b/i.test(label));
+  const env = SURFACE_ENVELOPES[surfaceClass];
+
+  const col = std.color instanceof THREE.Color ? std.color : new THREE.Color(0.5, 0.5, 0.5);
+  // THREE.Color stores linear-sRGB components in Three.js r152+
+  const linearLuminance = Number((0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b).toFixed(4));
+  const roughness = Number((typeof std.roughness === "number" ? std.roughness : 0.5).toFixed(3));
+  const metalness = Number((typeof std.metalness === "number" ? std.metalness : 0.0).toFixed(3));
+
+  const lumMin = Number((wet && env.porous ? env.lum[0] * 0.58 : env.lum[0]).toFixed(4));
+  const lumMax = Number((wet && env.porous ? env.lum[1] * 0.85 : env.lum[1]).toFixed(4));
+  const roughMin = Number((wet ? Math.min(0.08, env.rough[0]) : env.rough[0]).toFixed(3));
+  const roughMax = Number((wet ? Math.min(0.38, env.rough[1]) : env.rough[1]).toFixed(3));
+
+  const warnings: string[] = [];
+  // Only flag baseColor luminance out-of-band when no diffuse texture map is carrying the surface darkness,
+  // or when baseColor tint itself exceeds physical white ceiling (> 0.96) or crushes to dead black (< 0.008).
+  const hasMap = Boolean(std.map);
+  if (!hasMap && (linearLuminance < lumMin || linearLuminance > lumMax)) {
+    warnings.push(
+      `Material "${label}" (${surfaceClass}${wet ? ", wet" : ""}) linear albedo ${linearLuminance} is outside physical range [${lumMin}, ${lumMax}]`
+    );
+  } else if (hasMap && linearLuminance > 1.05) {
+    warnings.push(`Material "${label}" albedo tint (${linearLuminance}) exceeds energy-conserving 1.0 ceiling`);
+  }
+
+  if (roughness < roughMin || roughness > roughMax) {
+    warnings.push(
+      `Material "${label}" (${surfaceClass}${wet ? ", wet" : ""}) roughness ${roughness} is outside expected [${roughMin}, ${roughMax}]`
+    );
+  }
+
+  if (!env.metallic && metalness > 0.18) {
+    warnings.push(
+      `Dielectric surface "${label}" (${surfaceClass}) sets non-physical metalness=${metalness} (expected <= 0.15)`
+    );
+  } else if (env.metallic && metalness < 0.55) {
+    warnings.push(
+      `Metallic surface "${label}" (${surfaceClass}) sets low metalness=${metalness} (expected >= 0.60)`
+    );
+  }
+
+  let tileSizeMeters: number | undefined;
+  if (opts?.mesh && opts.mesh.geometry) {
+    opts.mesh.updateWorldMatrix(true, false);
+    if (!opts.mesh.geometry.boundingBox) {
+      opts.mesh.geometry.computeBoundingBox();
+    }
+    if (opts.mesh.geometry.boundingBox && !opts.mesh.geometry.boundingBox.isEmpty()) {
+      const worldBox = opts.mesh.geometry.boundingBox.clone().applyMatrix4(opts.mesh.matrixWorld);
+      const size = worldBox.getSize(new THREE.Vector3());
+      const spanMeters = Math.max(size.x, size.y, size.z);
+      const repX = std.map?.repeat?.x && std.map.repeat.x > 0 ? std.map.repeat.x : 1;
+      const repY = std.map?.repeat?.y && std.map.repeat.y > 0 ? std.map.repeat.y : 1;
+      const maxRep = Math.max(repX, repY);
+      if (spanMeters > 0.05) {
+        tileSizeMeters = Number((spanMeters / maxRep).toFixed(3));
+        if (spanMeters >= 4.0 && tileSizeMeters < 0.08) {
+          warnings.push(
+            `Severe UV micro-tiling on "${label}": 1 texture repeat spans only ${tileSizeMeters}m across a ${spanMeters.toFixed(
+              1
+            )}m mesh`
+          );
+        } else if (hasMap && spanMeters >= 8.0 && tileSizeMeters > 24.0) {
+          warnings.push(
+            `Stretched UV macro-tiling on "${label}": 1 texture repeat stretches across ${tileSizeMeters}m (increase texture.repeat)`
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    passed: warnings.length === 0,
+    surfaceClass,
+    wet,
+    linearLuminance,
+    expectedLuminanceRange: [lumMin, lumMax],
+    roughness,
+    expectedRoughnessRange: [roughMin, roughMax],
+    metalness,
+    ...(tileSizeMeters !== undefined ? { tileSizeMeters } : {}),
+    warnings,
+  };
+}
+
+/**
+ * Pack up to 3 procedural 2D `[0..1] x [0..1] -> [0..1]` motif, wear, or glyph masks into the R, G, B
+ * channels of a single linear `THREE.DataTexture` so TSL shaders sample 3 crisp masks in 1 fetch.
+ */
+export function bakeRgbMaskTexture(opts?: RgbMaskBakeOptions): THREE.DataTexture {
+  const size = Math.max(16, Math.min(1024, Math.floor(opts?.size ?? 256)));
+  const fnR = opts?.red ?? (() => 0);
+  const fnG = opts?.green ?? (() => 0);
+  const fnB = opts?.blue ?? (() => 0);
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(fnR(u, v) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(fnG(u, v) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(fnB(u, v) * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  const wrap = opts?.wrap ?? THREE.RepeatWrapping;
+  tex.wrapS = wrap;
+  tex.wrapT = wrap;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface TornusMaterialsKit {
   createSdfTileMaterial(opts?: SdfTileMaterialOptions): MeshPhysicalNodeMaterial;
   createPouredConcreteMaterial(opts?: PouredConcreteMaterialOptions): MeshPhysicalNodeMaterial;
@@ -248,6 +473,10 @@ export interface TornusMaterialsKit {
   createStochasticTerrainMaterial(opts?: StochasticTerrainMaterialOptions): MeshPhysicalNodeMaterial;
   createPhysicalWaterMaterial(opts?: PhysicalWaterMaterialOptions): MeshPhysicalNodeMaterial;
   createWeatheredEnamelMaterial(opts?: WeatheredEnamelMaterialOptions): MeshPhysicalNodeMaterial;
+  /** Audit a material's linear albedo, wet/dry roughness, metalness, and mesh world-space UV tile scale against physical surface envelopes. */
+  auditMaterial(material: THREE.Material, opts?: MaterialAuditOptions): MaterialAuditReport;
+  /** Pack 3 procedural 2D `[0..1]` masks into the R, G, B channels of a single WebGPU-ready `THREE.DataTexture`. */
+  bakeRgbMaskTexture(opts?: RgbMaskBakeOptions): THREE.DataTexture;
 }
 
 export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
@@ -1036,6 +1265,8 @@ export function createTornusMaterials(sdf: TornusSdfField): TornusMaterialsKit {
     createStochasticTerrainMaterial,
     createPhysicalWaterMaterial,
     createWeatheredEnamelMaterial,
+    auditMaterial: auditMaterialPhysicalBounds,
+    bakeRgbMaskTexture,
   };
 }
 

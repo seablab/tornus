@@ -754,6 +754,313 @@ async function main(): Promise<void> {
       );
     }
 
+    // Real-GPU WGSL & live runtime verification for volumetric TSL foliage, ViewCamera render surfaces,
+    // HMR-persistent useState, deterministic runtime.step(), character-feel telemetry, world labels & touch HUD
+    await evaluate<void>(`window.__TORNUS_LOAD_SCENARIO__?.("courtyard")`);
+    await sleep(500);
+    await evaluate<void>(`(() => {
+      const slider = document.querySelector('input[type="range"]');
+      if (slider && slider instanceof HTMLInputElement) {
+        slider.value = "16.15";
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    })()`);
+
+    const liveSystemsSetup = await evaluate<{
+      ok: boolean;
+      reason?: string;
+      stateTicks?: number;
+      statePreserved?: boolean;
+      feelCount?: number;
+      feelIssues?: number;
+      touchActions?: number;
+      nearPlaneClear?: boolean;
+      sightlineClear?: boolean;
+    }>(`(async () => {
+      const core = window.__TORNUS_CORE__;
+      const THREE = window.__TORNUS_THREE__;
+      if (!core || !THREE) return { ok: false, reason: "missing __TORNUS_CORE__ or __TORNUS_THREE__" };
+
+      // 1. Mount version 1 to mutate HMR-persistent state, then hot-swap version 2 and confirm live state survives!
+      await core.mountOrSwap("__live_systems_probe__", {
+        name: "__live_systems_probe__",
+        mount(_rt, scope) {
+          const st = scope.useState("groveState", { ticks: 0, unlocked: false });
+          st.unlocked = true;
+          st.ticks = 5;
+        },
+      });
+
+      await core.mountOrSwap("__live_systems_probe__", {
+        name: "__live_systems_probe__",
+        mount(rt, scope) {
+          const st = scope.useState("groveState", { ticks: 0, unlocked: false, addedKey: 7 });
+
+          // Volumetric botanical grove (shared TSL wind pipelines across species)
+          const oak = rt.foliage.createTree({ species: "oak", height: 6.3, seed: 101, windStrength: 0.35 });
+          oak.group.name = "grove_oak";
+          oak.group.position.set(-5.9, 0, -4.4);
+          scope.addObject(oak.group);
+
+          const olive = rt.foliage.createTree({ species: "olive", height: 5.2, seed: 202, windStrength: 0.35 });
+          olive.group.name = "grove_olive";
+          olive.group.position.set(5.8, 0, -4.5);
+          scope.addObject(olive.group);
+
+          const birch = rt.foliage.createTree({ species: "birch", height: 6.4, seed: 303, windStrength: 0.35 });
+          birch.group.name = "grove_birch";
+          birch.group.position.set(-8.2, 0, 1.4);
+          scope.addObject(birch.group);
+
+          const pine = rt.foliage.createTree({ species: "pine", height: 6.8, seed: 404, windStrength: 0.35 });
+          pine.group.name = "grove_pine";
+          pine.group.position.set(8.4, 0, 1.2);
+          scope.addObject(pine.group);
+
+          const hedgeL = rt.foliage.createShrub({ species: "hedge", size: [2.5, 0.92, 0.84], seed: 501 });
+          hedgeL.group.name = "grove_hedge_west";
+          hedgeL.group.position.set(-4.3, 0, 2.9);
+          scope.addObject(hedgeL.group);
+
+          const hedgeR = rt.foliage.createShrub({ species: "hedge", size: [2.5, 0.92, 0.84], seed: 502 });
+          hedgeR.group.name = "grove_hedge_east";
+          hedgeR.group.position.set(4.8, 0, 2.9);
+          scope.addObject(hedgeR.group);
+
+          // Walking botanist NPC with clipboard & live character-feel registration
+          const botanist = rt.createHumanoid({
+            uniformColor: "#2e4d3e",
+            pantsColor: "#2b303a",
+            headgear: "none",
+            weapon: "clipboard",
+          });
+          botanist.group.name = "grove_botanist";
+          botanist.group.position.set(-2.95, 0, 4.15);
+          scope.addObject(botanist.group);
+          scope.registerCharacterFeel("grove_botanist", botanist.group, {
+            joints: [botanist.leftLeg, botanist.rightLeg, botanist.leftArm, botanist.rightArm],
+            getClipState: () => ({ state: "walk", phase: (st.ticks * 0.06) % 1, grounded: true }),
+          });
+
+          // Dual-screen ViewCamera lectern (left: overhead ortho minimap, right: perspective security feed)
+          const consoleGroup = new THREE.Group();
+          consoleGroup.name = "viewcamera_console";
+          consoleGroup.position.set(1.55, 0, 4.35);
+          consoleGroup.rotation.y = 0.08;
+
+          const bronzeMat = new THREE.MeshStandardMaterial({ color: "#2b2620", roughness: 0.34, metalness: 0.78 });
+          const brassTrimMat = new THREE.MeshStandardMaterial({ color: "#c99b49", roughness: 0.24, metalness: 0.88 });
+
+          const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.08, 0.52), bronzeMat);
+          basePlate.position.set(0, 0.04, -0.07);
+          basePlate.castShadow = true;
+          basePlate.receiveShadow = true;
+
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.88, 0.16), bronzeMat);
+          post.position.set(0, 0.48, -0.07);
+          post.castShadow = true;
+          post.receiveShadow = true;
+
+          const panelDeck = new THREE.Group();
+          panelDeck.position.set(0, 1.24, 0);
+          panelDeck.rotation.x = -0.16;
+
+          const bezel = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.94, 0.07), bronzeMat);
+          bezel.castShadow = true;
+          bezel.receiveShadow = true;
+          const trimFrame = new THREE.Mesh(new THREE.BoxGeometry(1.93, 0.99, 0.04), brassTrimMat);
+          trimFrame.position.z = -0.018;
+
+          const minimapScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 0.82));
+          minimapScreen.position.set(-0.45, 0, 0.039);
+          const monitorScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 0.82));
+          monitorScreen.position.set(0.45, 0, 0.039);
+
+          panelDeck.add(trimFrame, bezel, minimapScreen, monitorScreen);
+          consoleGroup.add(basePlate, post, panelDeck);
+          scope.addObject(consoleGroup);
+
+          const minimapSurface = scope.createRenderSurface({
+            mode: "minimap",
+            eye: [0, 34, 0],
+            orthoHalfExtent: 16.5,
+            followPlayer: false,
+            resolution: 512,
+            fps: 24,
+            displayMesh: minimapScreen,
+            excludeObjects: [consoleGroup],
+          });
+          minimapScreen.material = minimapSurface.material;
+
+          const monitorSurface = scope.createRenderSurface({
+            mode: "monitor",
+            eye: [-6.2, 2.45, 6.2],
+            target: [0, 2.0, -1.2],
+            fov: 56,
+            resolution: 512,
+            fps: 24,
+            displayMesh: monitorScreen,
+            excludeObjects: [consoleGroup],
+          });
+          monitorScreen.material = monitorSurface.material;
+
+          // World-anchored diegetic labels
+          scope.addWorldLabel(oak.group, "Quercus robur · Volumetric TSL Canopy", { offset: [0, 5.7, 0] });
+          scope.addWorldLabel(olive.group, "Olea europaea · Shared Wind Pipeline", { offset: [0, 4.7, 0] });
+          scope.addWorldLabel(consoleGroup, "ViewCamera Console · Ortho Minimap + Live Feed", { offset: [0, 1.86, 0] });
+
+          // Semantic action bindings for adaptive touch controls
+          scope.registerAction({ id: "interact", label: "Inspect", key: "KeyE", slot: 1, onTrigger: () => {} });
+          scope.registerAction({ id: "jump", label: "Jump", key: "Space", slot: 2, onTrigger: () => {} });
+          scope.registerAction({ id: "scan", label: "Scan Canopy", key: "KeyF", slot: 3, onTrigger: () => {} });
+          scope.registerAction({ id: "sprint", label: "Sprint", key: "ShiftLeft", slot: 4, hold: true, onTrigger: () => {} });
+
+          scope.onUpdate((dt) => {
+            st.ticks += 1;
+            const angle = st.ticks * 0.025;
+            botanist.group.position.x = -2.85 + Math.sin(angle) * 0.65;
+            botanist.group.position.z = 4.15 + Math.cos(angle) * 0.65;
+            botanist.group.rotation.y = angle + Math.PI * 0.5;
+            botanist.update(dt, { mode: "walk", speed: 1.35 });
+          });
+
+          scope.onCleanup(() => {
+            oak.dispose();
+            olive.dispose();
+            birch.dispose();
+            pine.dispose();
+            hedgeL.dispose();
+            hedgeR.dispose();
+            botanist.dispose();
+            bezel.geometry.dispose();
+            trimFrame.geometry.dispose();
+            basePlate.geometry.dispose();
+            post.geometry.dispose();
+            minimapScreen.geometry.dispose();
+            monitorScreen.geometry.dispose();
+            bronzeMat.dispose();
+            brassTrimMat.dispose();
+          });
+
+          minimapSurface.renderNow();
+          monitorSurface.renderNow();
+        },
+      }, true);
+
+      // Deterministic fixed-dt stepping
+      core.step(24, { dt: 1 / 60 });
+      await new Promise((r) => setTimeout(r, 320));
+
+      const snap = core.getModuleStateSnapshot();
+      const groveState = (snap.__live_systems_probe__ && snap.__live_systems_probe__.groveState) || {};
+      const feel = core.inspectFeel();
+      const touchPlan = core.getTouchControlsPlan();
+      core.setInspectionCameraPose({ position: [0.0, 2.48, 11.2], lookAt: [0.0, 2.3, -2.2], fov: 62 });
+      await new Promise((r) => setTimeout(r, 250));
+      const spatial = core.inspectSpatial({ focusNames: ["tornus_lathe_monument"] });
+      const monumentFocus = spatial.entities.find((e) => e.name === "tornus_lathe_monument");
+
+      const statePreserved = groveState.unlocked === true && groveState.addedKey === 7 && (groveState.ticks ?? 0) >= 29;
+      return {
+        ok:
+          statePreserved &&
+          feel.characterCount === 1 &&
+          feel.warnings.length === 0 &&
+          touchPlan.chips.length === 4 &&
+          spatial.cameraSanity.nearPlaneClear === true &&
+          monumentFocus?.sightlineClear === true,
+        stateTicks: groveState.ticks,
+        statePreserved,
+        feelCount: feel.characterCount,
+        feelIssues: feel.warnings.length,
+        touchActions: touchPlan.chips.length,
+        nearPlaneClear: spatial.cameraSanity.nearPlaneClear,
+        sightlineClear: monumentFocus?.sightlineClear,
+      };
+    })()`);
+
+    // Capture Showcase Shot 06: Volumetric Botanical Grove + World-Anchored Labels
+    const grovePng = (await cdp.send("Page.captureScreenshot", { format: "png" })) as { data: string };
+    const groveShotPath = path.join(outDir, "06-courtyard-volumetric-foliage-grove.png");
+    fs.writeFileSync(groveShotPath, Buffer.from(grovePng.data, "base64"));
+
+    // Enable Touch Controls & frame the dual-screen ViewCamera console for Showcase Shot 07
+    await evaluate<void>(`(() => {
+      const core = window.__TORNUS_CORE__;
+      if (!core) return;
+      core.setTouchControlsMode("on");
+      core.setInspectionCameraPose({ position: [1.55, 1.66, 6.72], lookAt: [1.28, 1.34, 2.4], fov: 56 });
+    })()`);
+    await sleep(550);
+
+    const consolePng = (await cdp.send("Page.captureScreenshot", { format: "png" })) as { data: string };
+    const consoleShotPath = path.join(outDir, "07-courtyard-viewcamera-console-and-touch-hud.png");
+    fs.writeFileSync(consoleShotPath, Buffer.from(consolePng.data, "base64"));
+
+    // Score both showcase shots & cleanly unmount probe
+    const showcaseSanity = await evaluate<{ groveStats: FramePixelStats; consoleStats: FramePixelStats }>(`(async () => {
+      async function decodeStats(b64) {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + b64;
+        await img.decode();
+        const sw = 360;
+        const sh = Math.max(1, Math.round((img.height / img.width) * sw));
+        const c = document.createElement('canvas');
+        c.width = sw;
+        c.height = sh;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, sw, sh);
+        const { data } = ctx.getImageData(0, 0, sw, sh);
+        const n = sw * sh;
+        let sumR = 0, sumG = 0, sumB = 0, sumL = 0, sumL2 = 0, nonBlack = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          sumR += r; sumG += g; sumB += b; sumL += l; sumL2 += l * l;
+          if (l > 3.0) nonBlack++;
+        }
+        const meanLuminance = sumL / n;
+        const variance = Math.max(0, sumL2 / n - meanLuminance * meanLuminance);
+        return {
+          width: img.width,
+          height: img.height,
+          meanR: sumR / n,
+          meanG: sumG / n,
+          meanB: sumB / n,
+          meanLuminance,
+          luminanceStdDev: Math.sqrt(variance),
+          blueToRedRatio: (sumB / n) / Math.max(sumR / n, 1.0),
+          nonBlackPct: (nonBlack / n) * 100,
+        };
+      }
+      const groveStats = await decodeStats(${JSON.stringify(grovePng.data)});
+      const consoleStats = await decodeStats(${JSON.stringify(consolePng.data)});
+      const core = window.__TORNUS_CORE__;
+      if (core) {
+        core.setTouchControlsMode("off");
+        core.unmount("__live_systems_probe__");
+      }
+      return { groveStats, consoleStats };
+    })()`);
+
+    const groveFrameOk = evaluateFrameSanity(showcaseSanity.groveStats);
+    const consoleFrameOk = evaluateFrameSanity(showcaseSanity.consoleStats);
+    const liveProbePassed = liveSystemsSetup.ok && groveFrameOk.ok && consoleFrameOk.ok;
+    if (!liveProbePassed) {
+      probeOk = false;
+      console.error(
+        `✖ Live systems WebGPU probe failed: ${JSON.stringify({
+          liveSystemsSetup,
+          groveReasons: groveFrameOk.reasons,
+          consoleReasons: consoleFrameOk.reasons,
+        })}`
+      );
+    } else {
+      console.log(
+        `✔ Real-GPU volumetric foliage, ViewCamera console, HMR useState, step(24), character-feel & touch-HUD probe passed -> ${groveShotPath} , ${consoleShotPath}`
+      );
+    }
+
     const report = {
       timestamp: new Date().toISOString(),
       threeVersion: JSON.parse(fs.readFileSync(path.join(repoRoot, "node_modules/three/package.json"), "utf-8")).version,
@@ -761,6 +1068,11 @@ async function main(): Promise<void> {
       consoleErrors,
       webgpuIssues,
       enamelKinematicsProbe: enamelProbe,
+      liveSystemsProbe: {
+        ...liveSystemsSetup,
+        groveScreenshot: groveShotPath,
+        consoleScreenshot: consoleShotPath,
+      },
       shots: shotResults,
       allPassed:
         probeOk &&

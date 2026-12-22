@@ -1,5 +1,12 @@
 import * as Tone from "tone";
-import type { ComputedContactFoleyProfile, ContactFoleyOptions, SpeakOptions, TornusAudio } from "./types";
+import type {
+  AudioFeelTelemetry,
+  AudioLoopOptions,
+  ComputedContactFoleyProfile,
+  ContactFoleyOptions,
+  SpeakOptions,
+  TornusAudio,
+} from "./types";
 
 function foleyHash01(seed: number): number {
   let h = Math.imul((seed | 0) ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
@@ -114,6 +121,19 @@ export function createTornusAudio(): TornusAudio {
   let lastImpactAt = 0;
   let lastFoleyAt = 0;
   let lastSynthAt = 0;
+  let voicesStarted = 0;
+  const recentCues: string[] = [];
+  const activeLoops = new Map<
+    string,
+    { loopKey: string; spatial: boolean; timerId: ReturnType<typeof setInterval> | null; stopped: boolean }
+  >();
+
+  function recordCue(label: string): void {
+    if (muted) return;
+    voicesStarted++;
+    recentCues.push(label);
+    if (recentCues.length > 16) recentCues.shift();
+  }
 
   function nextMonotonicTime(prev: number, minGapSec: number): number {
     const now = Tone.now();
@@ -187,6 +207,7 @@ export function createTornusAudio(): TornusAudio {
       await ensureAudio();
     },
     playMaterialize() {
+      recordCue("materialize");
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
         try {
@@ -202,6 +223,7 @@ export function createTornusAudio(): TornusAudio {
       });
     },
     playBeep(freq = 660, duration = 0.12) {
+      recordCue(`beep:${Math.round(freq)}Hz`);
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
         try {
@@ -215,6 +237,7 @@ export function createTornusAudio(): TornusAudio {
       });
     },
     playImpact(strength = 0.8) {
+      recordCue("impact");
       void ensureAudio().then((ok) => {
         if (!ok || !impactSynth) return;
         try {
@@ -233,6 +256,7 @@ export function createTornusAudio(): TornusAudio {
     },
     playContactFoley(opts: ContactFoleyOptions) {
       const profile = computeContactFoleyParams(opts);
+      recordCue(`foley:${profile.material}:${profile.phase}`);
       void ensureAudio().then((ok) => {
         if (!ok) return;
         try {
@@ -261,6 +285,7 @@ export function createTornusAudio(): TornusAudio {
       });
     },
     playChime(notes = ["D5", "F#5", "A5"]) {
+      recordCue("chime");
       void ensureAudio().then((ok) => {
         if (!ok || !synth) return;
         try {
@@ -274,6 +299,7 @@ export function createTornusAudio(): TornusAudio {
     },
     speak(text: string, opts?: SpeakOptions): Promise<void> {
       const clean = String(text ?? "").trim();
+      if (clean) recordCue(`speech:${clean.slice(0, 20)}`);
       if (!clean || muted || typeof window === "undefined" || !("speechSynthesis" in window)) {
         try {
           opts?.onStart?.();
@@ -339,6 +365,76 @@ export function createTornusAudio(): TornusAudio {
     },
     cancelSpeech() {
       flushPendingSpeech();
+    },
+    startLoop(id: string, opts?: AudioLoopOptions): () => void {
+      const handleId = `${id}:${Math.random().toString(36).slice(2, 8)}`;
+      const loopKey = (opts?.loopKey ?? id).trim() || "loop";
+      const spatial = Boolean(opts?.spatial || opts?.position);
+      const intervalMs = Math.max(140, Math.round(opts?.intervalMs ?? 650));
+      const notes = opts?.notes && opts.notes.length > 0 ? [...opts.notes] : null;
+      const baseFreq = Math.max(40, Math.min(4000, opts?.freq ?? 196));
+      let stepIdx = 0;
+
+      recordCue(`loop:${loopKey}`);
+      const timerId =
+        typeof setInterval === "function"
+          ? setInterval(() => {
+              const rec = activeLoops.get(handleId);
+              if (!rec || rec.stopped || muted) return;
+              void ensureAudio().then((ok) => {
+                if (!ok || !synth || activeLoops.get(handleId)?.stopped) return;
+                try {
+                  const t = nextMonotonicTime(lastSynthAt, 0.02);
+                  if (t - Tone.now() > 0.25) return;
+                  lastSynthAt = t;
+                  const noteOrFreq = notes ? notes[stepIdx++ % notes.length] : baseFreq;
+                  synth.triggerAttackRelease(noteOrFreq, Math.min(0.45, intervalMs / 1200), t, 0.35);
+                } catch {
+                  // Ignore Tone scheduling races
+                }
+              });
+            }, intervalMs)
+          : null;
+      if (timerId && typeof (timerId as unknown as { unref?: () => void }).unref === "function") {
+        (timerId as unknown as { unref: () => void }).unref();
+      }
+
+      activeLoops.set(handleId, { loopKey, spatial, timerId, stopped: false });
+
+      return () => {
+        const rec = activeLoops.get(handleId);
+        if (!rec || rec.stopped) return;
+        rec.stopped = true;
+        if (rec.timerId !== null) clearInterval(rec.timerId);
+        activeLoops.delete(handleId);
+      };
+    },
+    getTelemetry(): AudioFeelTelemetry {
+      const nonSpatialCounts = new Map<string, number>();
+      for (const rec of activeLoops.values()) {
+        if (!rec.spatial && !rec.stopped) {
+          nonSpatialCounts.set(rec.loopKey, (nonSpatialCounts.get(rec.loopKey) ?? 0) + 1);
+        }
+      }
+      const stackedNonSpatialLoops: Array<{ loopKey: string; count: number }> = [];
+      const warnings: string[] = [];
+      for (const [loopKey, count] of nonSpatialCounts.entries()) {
+        if (count >= 3) {
+          stackedNonSpatialLoops.push({ loopKey, count });
+          warnings.push(
+            `Stacked audio loops: ${count} non-spatial "${loopKey}" loops are playing simultaneously and masking the mix.`
+          );
+        }
+      }
+      return {
+        muted,
+        speaking: this.isSpeaking(),
+        voicesStarted,
+        activeLoopCount: activeLoops.size,
+        stackedNonSpatialLoops,
+        recentCues: [...recentCues],
+        warnings,
+      };
     },
     setMuted(m: boolean) {
       muted = m;

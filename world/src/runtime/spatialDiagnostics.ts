@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type {
+  SpatialCameraSanity,
   SpatialEntityDiagnostic,
   SpatialInspectOptions,
   SpatialOverlapDiagnostic,
@@ -236,6 +237,12 @@ export function createEmptySpatialReport(): SpatialSceneReport {
     inFrustumCount: 0,
     floatingEntities: [],
     sunkenEntities: [],
+    occludedFocusEntities: [],
+    cameraSanity: {
+      nearRadiusMeters: 0.15,
+      clearanceMeters: 5,
+      nearPlaneClear: true,
+    },
     overlaps: [],
     entities: [],
     warnings: [],
@@ -267,7 +274,32 @@ interface EvaluatedCandidate {
   isDiscreteOverlapCandidate: boolean;
   support: SpatialSupportKind;
   supportedBy?: string;
+  sightlineClear?: boolean;
+  occludedBy?: string;
   screen: SpatialScreenProjection;
+}
+
+function isDescendantOf(node: THREE.Object3D, ancestor: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = node;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function computeCameraNearRadius(camera: THREE.Camera): number {
+  const persp = camera as THREE.PerspectiveCamera;
+  if (persp.isPerspectiveCamera) {
+    const near = Math.max(0.02, Number.isFinite(persp.near) ? persp.near : 0.15);
+    const fovRad = THREE.MathUtils.degToRad(Number.isFinite(persp.fov) ? persp.fov : 54);
+    const aspect = Math.max(0.25, Math.min(4, Number.isFinite(persp.aspect) ? persp.aspect : 16 / 9));
+    const tanHalf = Math.tan(fovRad * 0.5);
+    return round3(near * Math.sqrt(1 + tanHalf * tanHalf * (1 + aspect * aspect)));
+  }
+  const ortho = camera as THREE.OrthographicCamera;
+  const near = Math.max(0.02, Number.isFinite(ortho.near) ? ortho.near : 0.1);
+  return round3(near);
 }
 
 function safeSampleTerrain(fn: (x: number, z: number) => number, x: number, z: number): number {
@@ -295,6 +327,10 @@ export function inspectSpatialScene(params: {
   const filterNames =
     options?.names && options.names.length > 0
       ? new Set(options.names.map((n) => n.trim()).filter(Boolean))
+      : null;
+  const focusNames =
+    options?.focusNames && options.focusNames.length > 0
+      ? new Set(options.focusNames.map((n) => n.trim()).filter(Boolean))
       : null;
 
   const candidates: EvaluatedCandidate[] = [];
@@ -475,12 +511,135 @@ export function inspectSpatialScene(params: {
   overlaps.sort((x, y) => y.overlapRatio - x.overlapRatio);
   const topOverlaps = overlaps.slice(0, 8);
 
+  // Pass 3: Camera near-plane clearance & focal-entity sightline raycast audit
+  camera.updateMatrixWorld();
+  const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const nearRadiusMeters = computeCameraNearRadius(camera);
+  let minClearance = 5.0;
+  let nearClipperName: string | undefined;
+
+  const solidOccluderMeshes: Array<{ mesh: THREE.Mesh; candidateIdx: number; leafBox: THREE.Box3 }> = [];
+  const scratchLeafBox = new THREE.Box3();
+
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const c = candidates[ci];
+    if (!c.canActAsSupporter || c.object.userData?.ignoreCameraClip === true) continue;
+    if (isDescendantOf(c.object, camera)) continue;
+
+    c.object.traverse((node) => {
+      if (!node.visible || node.userData?.ignoreSpatialBounds === true || node.userData?.ignoreCameraClip === true) {
+        return;
+      }
+      if (isDescendantOf(node, camera)) return;
+      const mesh = node as THREE.Mesh & { isInstancedMesh?: boolean };
+      if (!mesh.isMesh || mesh.isInstancedMesh || !mesh.geometry) return;
+      if (isIntangibleEffectMaterial(mesh.material)) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (mats.some((m) => m && m.transparent && typeof m.opacity === "number" && m.opacity < 0.45)) return;
+
+      if (mesh.geometry.boundingBox === null) {
+        mesh.geometry.computeBoundingBox();
+      }
+      if (!mesh.geometry.boundingBox || mesh.geometry.boundingBox.isEmpty()) return;
+      scratchLeafBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      const ls = scratchLeafBox.getSize(new THREE.Vector3());
+      // Exclude oversized room/terrain shells (e.g. hollow courtyard floor slabs > 24m) from box-point clipping
+      const isRoomShell = Math.max(ls.x, ls.z) > 22 && ls.y > 2.0;
+      const leafCopy = scratchLeafBox.clone();
+      solidOccluderMeshes.push({ mesh, candidateIdx: ci, leafBox: leafCopy });
+
+      if (!isRoomShell) {
+        // Ignore flat floor slabs directly beneath feet (`camPos.y - leafCopy.max.y > 0.35`)
+        const d = leafCopy.distanceToPoint(camPos);
+        if (d < minClearance) {
+          minClearance = d;
+          if (d < nearRadiusMeters) {
+            nearClipperName = c.name;
+          }
+        }
+      }
+    });
+  }
+
+  const nearPlaneClear = minClearance >= nearRadiusMeters || !nearClipperName;
+  const cameraSanity: SpatialCameraSanity = {
+    nearRadiusMeters,
+    clearanceMeters: round3(minClearance),
+    nearPlaneClear,
+    ...(nearPlaneClear || !nearClipperName ? {} : { nearPlaneClipper: nearClipperName }),
+  };
+
+  // Sightline occlusion check for explicit `focusNames` plus top visible non-base discrete entities within 90m
+  const BASE_MODULES = new Set(["environment", "lighting"]);
+  const sightRaycaster = new THREE.Raycaster();
+  const rayDir = new THREE.Vector3();
+  const focalPt = new THREE.Vector3();
+  const occludedFocusEntities: string[] = [];
+
+  const sightTargets = candidates.filter((c) => {
+    if (isDescendantOf(c.object, camera)) return false;
+    if (focusNames?.has(c.name)) return true;
+    if (c.object.userData?.isFocalSubject === true) return true;
+    return !c.isAerialOrEnv && !BASE_MODULES.has(c.moduleId) && c.screen.inFrustum && c.screen.distance <= 90;
+  });
+
+  for (const target of sightTargets.slice(0, 10)) {
+    focalPt.set(target.center.x, target.box.min.y + target.size.y * 0.62, target.center.z);
+    const distToFocal = camPos.distanceTo(focalPt);
+    if (distToFocal <= nearRadiusMeters + 0.25) {
+      target.sightlineClear = true;
+      continue;
+    }
+    rayDir.subVectors(focalPt, camPos).normalize();
+    const frontAllowance = Math.max(0.22, 0.55 * Math.hypot(target.size.x, target.size.z));
+    const maxBlockerDist = Math.max(0.1, distToFocal - frontAllowance);
+    sightRaycaster.set(camPos, rayDir);
+    sightRaycaster.near = 0.05;
+    sightRaycaster.far = maxBlockerDist;
+
+    let closestHitDist = Infinity;
+    let blockerName: string | undefined;
+
+    for (const occ of solidOccluderMeshes) {
+      const occCand = candidates[occ.candidateIdx];
+      if (occCand === target) continue;
+      if (isDescendantOf(occ.mesh, target.object) || isDescendantOf(target.object, occCand.object)) continue;
+      if (!sightRaycaster.ray.intersectsBox(occ.leafBox)) continue;
+
+      const hits = sightRaycaster.intersectObject(occ.mesh, false);
+      if (hits.length > 0 && hits[0].distance < closestHitDist) {
+        closestHitDist = hits[0].distance;
+        blockerName = occCand.name;
+      }
+    }
+
+    if (blockerName && closestHitDist < maxBlockerDist) {
+      target.sightlineClear = false;
+      target.occludedBy = blockerName;
+      if (focusNames?.has(target.name) || target.object.userData?.isFocalSubject === true) {
+        occludedFocusEntities.push(target.name);
+      }
+    } else {
+      target.sightlineClear = true;
+    }
+  }
+
   const filtered = candidates.filter(matchesFilter);
   const floatingEntities = filtered.filter((c) => c.support === "floating").map((c) => c.name);
   const sunkenEntities = filtered.filter((c) => c.support === "sunken").map((c) => c.name);
   const inFrustumCount = filtered.filter((c) => c.screen.inFrustum).length;
 
   const warnings: string[] = [];
+  if (!cameraSanity.nearPlaneClear && cameraSanity.nearPlaneClipper) {
+    warnings.push(
+      `Camera near-plane clips solid object "${cameraSanity.nearPlaneClipper}" (clearance=${cameraSanity.clearanceMeters}m < nearRadius=${cameraSanity.nearRadiusMeters}m)`
+    );
+  }
+  for (const c of filtered) {
+    if (c.sightlineClear === false && c.occludedBy && (focusNames?.has(c.name) || c.object.userData?.isFocalSubject === true)) {
+      warnings.push(`Camera sightline to focal object "${c.name}" (${c.moduleId}) is occluded by "${c.occludedBy}"`);
+    }
+  }
   for (const c of filtered) {
     if (c.support === "floating") {
       warnings.push(
@@ -505,7 +664,6 @@ export function inspectSpatialScene(params: {
   }
 
   // Prioritize anomalous entities (floating/sunken), then newer user modules over base starter environment, then closer to camera
-  const BASE_MODULES = new Set(["environment", "lighting"]);
   const ordered = [...filtered].sort((a, b) => {
     const aAnom = a.support === "floating" || a.support === "sunken" ? 1 : 0;
     const bAnom = b.support === "floating" || b.support === "sunken" ? 1 : 0;
@@ -533,6 +691,8 @@ export function inspectSpatialScene(params: {
     terrainClearance: round2(c.terrainClearance),
     support: c.support,
     ...(c.supportedBy ? { supportedBy: c.supportedBy } : {}),
+    ...(c.sightlineClear !== undefined ? { sightlineClear: c.sightlineClear } : {}),
+    ...(c.occludedBy ? { occludedBy: c.occludedBy } : {}),
     screen: c.screen,
   }));
 
@@ -541,6 +701,8 @@ export function inspectSpatialScene(params: {
     inFrustumCount,
     floatingEntities,
     sunkenEntities,
+    occludedFocusEntities,
+    cameraSanity,
     overlaps: topOverlaps,
     entities,
     warnings: warnings.slice(0, 8),

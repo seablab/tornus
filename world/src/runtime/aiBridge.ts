@@ -3,9 +3,175 @@ import type {
   KnowledgeDigest,
   NpcSpeakResult,
   SnapDecisionResult,
+  SnapMindActionRecord,
+  SnapMindHandle,
+  SnapMindOptions,
   TornusAiBridge,
   TornusGeoBridge,
 } from "./types";
+
+function hashStringSeed(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+export function createSeededRng(seedInput: string | number): () => number {
+  let state = typeof seedInput === "number" ? (seedInput >>> 0) || 1 : hashStringSeed(seedInput);
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Sample a discrete action from SubQ Snap's calibrated probability distribution
+ * rather than taking `argmax` (so crowds of NPCs spread across plausible behaviors naturally).
+ */
+export function sampleCalibratedChoice(
+  probabilities: Record<string, number> | undefined,
+  choices: readonly string[],
+  rand01: number,
+  mode: "sample" | "argmax" = "sample"
+): { choice: string; probability: number } {
+  const validChoices = choices.length > 0 ? choices : ["idle"];
+  const weights: number[] = [];
+  let sum = 0;
+
+  for (const c of validChoices) {
+    const raw = probabilities && typeof probabilities[c] === "number" ? probabilities[c] : 0;
+    const w = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    weights.push(w);
+    sum += w;
+  }
+
+  if (sum <= 1e-9) {
+    const eq = 1 / validChoices.length;
+    if (mode === "argmax") {
+      return { choice: validChoices[0], probability: Number(eq.toFixed(4)) };
+    }
+    const clamped = Math.max(0, Math.min(0.999999, Number.isFinite(rand01) ? rand01 : 0));
+    const idx = Math.min(validChoices.length - 1, Math.floor(clamped * validChoices.length));
+    return { choice: validChoices[idx], probability: Number(eq.toFixed(4)) };
+  }
+
+  if (mode === "argmax") {
+    let bestIdx = 0;
+    for (let i = 1; i < weights.length; i++) {
+      if (weights[i] > weights[bestIdx]) bestIdx = i;
+    }
+    return {
+      choice: validChoices[bestIdx],
+      probability: Number((weights[bestIdx] / sum).toFixed(4)),
+    };
+  }
+
+  let roll = Math.max(0, Math.min(0.999999, Number.isFinite(rand01) ? rand01 : 0)) * sum;
+  for (let i = 0; i < validChoices.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) {
+      return {
+        choice: validChoices[i],
+        probability: Number((weights[i] / sum).toFixed(4)),
+      };
+    }
+  }
+  const last = validChoices.length - 1;
+  return {
+    choice: validChoices[last],
+    probability: Number((weights[last] / sum).toFixed(4)),
+  };
+}
+
+export function buildSnapMind(
+  decideFn: TornusAiBridge["snapDecide"],
+  opts: SnapMindOptions
+): SnapMindHandle {
+  const choices = opts.choices.length > 0 ? [...opts.choices] : ["idle"];
+  const intervalSec = Math.max(0.25, (opts.intervalMs ?? 4200) / 1000);
+  const jitterSec = Math.max(0, (opts.jitterMs ?? 1800) / 1000);
+  const selectionMode = opts.selectionMode ?? "sample";
+  const recentLimit = Math.max(1, Math.min(16, opts.recentLimit ?? 4));
+  const rng = opts.rng ?? createSeededRng(opts.npcId);
+
+  let currentPlan =
+    opts.initialPlan && choices.includes(opts.initialPlan) ? opts.initialPlan : choices[0];
+  const recent: SnapMindActionRecord[] = [];
+  let clockSec = 0;
+  // Stagger first poll across entities via seeded initial phase so crowds never burst at t=0
+  let nextAtSec = rng() * Math.min(intervalSec, Math.max(0.2, jitterSec));
+  let pending = false;
+  let disposed = false;
+
+  const formatSituationWithMemory = (baseSituation: string): string => {
+    if (recent.length === 0) return baseSituation;
+    const trail = recent.map((r) => r.choice).join(" -> ");
+    return `${baseSituation} [Recent actions: ${trail}]`;
+  };
+
+  const runDecision = async (situation: string): Promise<string> => {
+    if (disposed || pending) return currentPlan;
+    pending = true;
+    try {
+      const res = await decideFn({
+        npcId: opts.npcId,
+        persona: opts.persona,
+        situation: formatSituationWithMemory(situation),
+        choices,
+      });
+      if (disposed) return currentPlan;
+      if (res.fallback && (!res.probabilities || Object.keys(res.probabilities).length === 0)) {
+        return currentPlan;
+      }
+      const picked = sampleCalibratedChoice(res.probabilities, choices, rng(), selectionMode);
+      currentPlan = picked.choice;
+      recent.push({
+        atSec: Number(clockSec.toFixed(2)),
+        choice: picked.choice,
+        probability: picked.probability,
+        fallback: Boolean(res.fallback),
+      });
+      while (recent.length > recentLimit) {
+        recent.shift();
+      }
+      opts.onDecision?.(currentPlan, res);
+      return currentPlan;
+    } catch {
+      // Retain previous valid plan on transient failures
+      return currentPlan;
+    } finally {
+      pending = false;
+    }
+  };
+
+  return {
+    npcId: opts.npcId,
+    getPlan: () => currentPlan,
+    getRecent: () => [...recent],
+    isPending: () => pending,
+    tick(dtSec: number, situation: string): string {
+      if (disposed) return currentPlan;
+      clockSec += Math.max(0, Number.isFinite(dtSec) ? dtSec : 0);
+      if (!pending && clockSec >= nextAtSec) {
+        nextAtSec = clockSec + intervalSec + rng() * jitterSec;
+        void runDecision(situation);
+      }
+      return currentPlan;
+    },
+    async decideNow(situation: string): Promise<string> {
+      nextAtSec = clockSec + intervalSec + rng() * jitterSec;
+      return runDecision(situation);
+    },
+    dispose() {
+      disposed = true;
+    },
+  };
+}
 
 export function createGeoBridge(): TornusGeoBridge {
   const placeCache = new Map<string, GeoPlaceSnapshot>();
@@ -188,6 +354,10 @@ export function createAiBridge(): TornusAiBridge {
         cachePct: Number(data.usage?.cachePct ?? 0),
         available: true,
       };
+    },
+
+    createSnapMind(opts: SnapMindOptions): SnapMindHandle {
+      return buildSnapMind((p) => this.snapDecide(p), opts);
     },
   };
 }
