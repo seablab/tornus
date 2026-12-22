@@ -33,10 +33,10 @@
 </header>
 <main class="frame" id="tornus">
   <header class="paper-title">
-    <div class="eyeline"><a href="/#software">Software</a><span class="slash">/</span>Live Malleable Software Engine</div>
+    <div class="eyeline"><a href="/#software">Software</a><span class="slash">/</span><span>Live Malleable Software Engine</span></div>
     <h1>Tornus</h1>
     <p class="tornus-lead"><strong>Software as clay:</strong> hold an entire running codebase plus its full SDK source warm inside SubQ Savant’s 4M-token context, and reshape live 3D worlds, open-source web apps like Excalidraw, or Python TUIs by voice or text—no IDE, no rebuild, no reload.</p>
-    <div class="meta">
+    <div class="meta meta-long">
       <a class="author" href="/#about">Andrew Seabrook</a>
       <span class="lightdot">·</span>
       <span>Built with SubQ Savant &amp; SubQ Snap</span>
@@ -282,7 +282,7 @@
 
       <h2 id="caernarfon">Showcase: Caernarfon &amp; <em>Segontium</em> 4-Era GIS Temporal Twin</h2>
       <p>I built this showcase independently, taking inspiration from Peter Seabrook’s <a href="https://geog.umd.edu/featured-content/msgis-student-peter-seabrook-nominated-esri-innovation-program-award" target="_blank" rel="noopener">UMD Esri Innovation Program award-winning project</a>, <a href="https://storymaps.arcgis.com/stories/10405931cb234bd084fd76af5e2cde65" target="_blank" rel="noopener"><em>The Temporal Twin: Driving Unity with GIS – A Proof of Concept</em></a> (University of Maryland MSGIS, 2026), which demonstrated driving a spatially accurate 3D game engine directly from ArcGIS layers across the Eryri / Dinorwig landscape.</p>
-      <p>To test Tornus on real-world digital archaeology and GIS workflows, I wrapped <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>mote.gs</code></a>—an open-source WebGPU engine that synthesizes a 6,371 km planet straight from a GPU density field as Gaussian splats—and added a generalizable <strong>Geo + Urban Layout + AAA 3D pipeline</strong> directly into Tornus: whole-planet Earth elevation and satellite endpoints (<code>/api/tornus/geo/earth</code>, <code>/imagery</code>, <code>/terrain</code>), automated DEM outlier despiking, a pure-Node <strong>Esri World Basemap v2 MVT</strong> building-polygon supplement merged with OpenStreetMap, an <strong>Urban Spatial Conflict Resolver</strong> (<code>engine/urbanLayout.ts</code>) that eliminates overlapping footprints, enforces landmark/road clearances, and tags shared party walls vs. street-facing frontages, Poly Haven CC0 PBR/<code>glTF 2.0</code> asset caching, and <strong>Runtime Dynamic <code>SPxF</code></strong> drag-and-drop mounting for <code>.geojson</code> and <code>.gpx</code> historical datasets.</p>
+      <p>To test Tornus on real-world digital archaeology and GIS workflows, I wrapped <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>mote.gs</code></a>—an open-source WebGPU engine that synthesizes a 6,371 km planet straight from a GPU density field as Gaussian splats—and added a generalizable <strong>Geo + Urban Layout + AAA 3D pipeline</strong> directly into Tornus: whole-planet Earth elevation and satellite endpoints (<code>/api/tornus/geo/earth</code>, <code>/imagery</code>, <code>/terrain</code>), automated DEM outlier despiking, a pure-Node <strong>Esri World Basemap v2 MVT</strong> building-polygon supplement merged with OpenStreetMap, an <strong>Urban Spatial Conflict Resolver</strong> (<code>engine/urbanLayout.ts</code>) that eliminates overlapping footprints, enforces landmark/road clearances, and tags shared party walls vs. street-facing frontages, Poly Haven CC0 PBR/<code>glTF 2.0</code> asset caching, and <strong>Runtime Dynamic SPxF</strong> drag-and-drop mounting for <code>.geojson</code> and <code>.gpx</code> historical datasets.</p>
       <p>The result is a geographically snapped, 1:1 scale 4-era temporal twin of <strong>Caernarfon and Roman <em>Segontium</em> (North Wales, <code>EPSG:27700</code>)</strong>—combining whole-planet Earth topography, a 64 × 64 km North Wales DEM covering all of Anglesey, the Menai Strait, and Snowdonia, 1.0 m Welsh Government airborne LiDAR DTM + DSM, <strong>2,613 conflict-free surveyed buildings</strong> with street-aware procedural facade PBR shaders and pitched Welsh slate roofs, and a complete <strong>9-vertex procedural UK street network</strong> with weathered asphalt, tire wear, lane markings, raised granite curbs, flagstone sidewalks, and smooth curved stone viaducts.</p>
 
       <figure class="capture-hero era-switcher" data-era-switcher aria-label="Interactive 4-era Caernarfon and Segontium aerial switcher">
@@ -380,7 +380,7 @@
 
       <div class="spxf-panel">
         <div class="aside-label">Runnable Demo Package · MIT License</div>
-        <p>The complete Caernarfon &amp; <em>Segontium</em> temporal twin—including all 47 MB of pre-baked Earth/Wales/LiDAR GIS datasets and drop-in <code>.geojson</code> / <code>.gpx</code> <code>SPxF</code> archaeology samples—is published at <a href="https://github.com/seablab/mote-caernarfon" target="_blank" rel="noopener"><strong>github.com/seablab/mote-caernarfon</strong></a> (built on <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>3merillon/mote</code></a>, MIT). Run it standalone in Chrome 157+ or wrap it live with Tornus:</p>
+        <p>The complete Caernarfon &amp; <em>Segontium</em> temporal twin—including all 47 MB of pre-baked Earth/Wales/LiDAR GIS datasets and drop-in <code>.geojson</code> / <code>.gpx</code> SPxF archaeology samples—is published at <a href="https://github.com/seablab/mote-caernarfon" target="_blank" rel="noopener"><strong>github.com/seablab/mote-caernarfon</strong></a> (built on <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>3merillon/mote</code></a>, MIT). Run it standalone in Chrome 157+ or wrap it live with Tornus:</p>
         <pre class="commands" tabindex="0"><code>git clone https://github.com/seablab/mote-caernarfon.git
 cd mote-caernarfon &amp;&amp; npm install &amp;&amp; npm run sync-assets
 npm run dev                                        # standalone viewer (http://localhost:5200)
@@ -412,10 +412,10 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
         </div>
       </div>
 
-      <h2 id="spxf">Staged Prefix Fusion (<code>SPxF</code>) — Disjoint Prefix Residency</h2>
+      <h2 id="spxf">Staged Prefix Fusion (SPxF) — Disjoint Prefix Residency</h2>
       <div class="spxf-panel">
         <div class="aside-label">Beyond 4M Tokens · Built-In Preview</div>
-        <p>Pushing Tornus past Savant’s 4M window led to an optional <strong>SPxF</strong> toggle right inside the live HUD. Clicking <code>SPxF</code> keeps Brain A (the live app) hot alongside multiple disjoint frozen prefix banks—full TypeScript/Web Platform specs, docs, and framework source—climbing live to <strong>9.60M simultaneously hot tokens across 7 prefix banks</strong> in Excalidraw (and 12.94M across 4 larger banks) on one API key. The full empirical research program behind Tornus’s multi-bank architecture is published as three companion preprints:</p>
+        <p>Pushing Tornus past Savant’s 4M window led to an optional <strong>SPxF</strong> toggle right inside the live HUD. Clicking <strong>SPxF</strong> keeps Brain A (the live app) hot alongside multiple disjoint frozen prefix banks—full TypeScript/Web Platform specs, docs, and framework source—climbing live to <strong>9.60M simultaneously hot tokens across 7 prefix banks</strong> in Excalidraw (and 12.94M across 4 larger banks) on one API key. The full empirical research program behind Tornus’s multi-bank architecture is published as three companion preprints:</p>
         <ul class="spxf-papers">
           <li>
             <span class="paper-ref"><strong>Paper I</strong> — <a href="/research/inference-workspace/"><em>The Inference Workspace</em></a></span>
@@ -434,7 +434,7 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
 
       <h2 id="receipts">Verified Live Runs (<code>bench_receipts.json</code>)</h2>
       <figure class="table-figure" id="table-receipts">
-        <figcaption id="caption-table-receipts"><b>Measured Receipts.</b> Live runs recorded in <code>bench_receipts.json</code> across Modes 1–3 and multi-bank <code>SPxF</code>.</figcaption>
+        <figcaption id="caption-table-receipts"><b>Measured Receipts.</b> Live runs recorded in <code>bench_receipts.json</code> across Modes 1–3 and multi-bank SPxF.</figcaption>
         <div class="table-tools">
           <button type="button" class="expand" data-zoom="table" aria-label="Expand measured receipts table"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg> Expand table</button>
         </div>
@@ -451,7 +451,7 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
             </thead>
             <tbody>
               <tr>
-                <td align="left">SubQ Snap System-1 Router (<code>6/6</code>)</td>
+                <td align="left">SubQ Snap System-1 Router (6/6)</td>
                 <td align="right"><span class="measure">70–106</span></td>
                 <td align="right">—</td>
                 <td align="right"><span class="measure">0.11–0.19s</span></td>
@@ -479,14 +479,14 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
                 <td align="right"><span class="measure">$0.031/turn avg</span></td>
               </tr>
               <tr>
-                <td align="left">Live 7-Bank <code>SPxF</code> in Excalidraw (4-Mode WebGL2 Lens)</td>
+                <td align="left">Live 7-Bank SPxF in Excalidraw (4-Mode WebGL2 Lens)</td>
                 <td align="right"><span class="measure">9.60M</span></td>
                 <td align="right"><span class="measure">100.0% / 99.89%</span></td>
                 <td align="right"><span class="measure">2 stages</span></td>
                 <td align="right"><span class="measure">$0.03–$0.06/stage</span></td>
               </tr>
               <tr>
-                <td align="left"><code>SPxF</code> 4-Bank Disjoint Residency Proof</td>
+                <td align="left">SPxF 4-Bank Disjoint Residency Proof</td>
                 <td align="right"><span class="measure">12.94M</span></td>
                 <td align="right"><span class="measure">99.996%</span></td>
                 <td align="right"><span class="measure">10.0–13.2s/hop</span></td>

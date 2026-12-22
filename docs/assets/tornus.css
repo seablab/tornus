@@ -152,13 +152,17 @@
   cursor:zoom-in;
 }
 .capture-item img{
-  height:12.5rem;
+  aspect-ratio:16/9;
+  height:auto;
   object-fit:cover;
   object-position:center;
   background:#111820;
 }
 .capture-item.tall img{
-  height:14.5rem;
+  aspect-ratio:auto;
+  height:auto;
+  object-fit:contain;
+  background:#ffffff;
 }
 .capture-item.gif img{
   height:14.5rem;
@@ -452,6 +456,22 @@
   text-decoration:underline;
 }
 
+/* Receipts table range wrapping and compact numeric column sizing */
+#table-receipts td .measure{
+  white-space:nowrap;
+}
+#table-receipts td:not(:first-child),
+#table-receipts th:not(:first-child){
+  min-width:5.4rem;
+}
+
+/* Header kicker baseline alignment when wrapping */
+#tornus .eyeline{
+  align-items:baseline;
+  flex-wrap:wrap;
+  row-gap:.2rem;
+}
+
 @media(min-width:78rem){
   .capture-hero,.capture-grid,.walkthrough-list,.transition-block,.era-switcher{margin-right:-3.5rem}
   .transition-block .capture-hero{margin-right:0}
@@ -475,4 +495,6 @@
 @media(max-width:39rem){
   .capture-grid{grid-template-columns:1fr}
   .capture-item img,.capture-item.tall img,.capture-item.gif img{height:auto}
+  #tornus .meta.meta-long .author{flex-basis:100%}
+  #tornus .meta.meta-long .author+.lightdot{display:none}
 }
