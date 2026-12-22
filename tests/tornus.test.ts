@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import * as esbuild from "esbuild";
-import { createHostAdapter, HttpHostAdapter } from "../engine/adapter";
+import { createHostAdapter, HttpHostAdapter, ViteBrowserAdapter } from "../engine/adapter";
+import { createServer as createViteServer } from "vite";
 import {
   AssetBridge,
   assertAllowedUpstreamUrl,
@@ -2645,4 +2646,103 @@ test("Zero-render spatial diagnostics verifies ground contact, stacked/enclosed 
   const straddleProj = projectBoxToScreen(straddleBox, camera);
   assert.equal(straddleProj.inFrustum, true);
   assert.ok(straddleProj.viewportCoverage > 0.05 && straddleProj.insideFraction > 0);
+});
+
+test("ViteBrowserAdapter deterministic HMR fallback invalidates import.meta.glob across create, edit, and unlink while deduplicating OS watcher events", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "tornus-vite-hmr-fallback-"));
+  const worldDir = path.join(tmpRoot, "world");
+  fs.mkdirSync(path.join(worldDir, "src/modules"), { recursive: true });
+  fs.writeFileSync(path.join(worldDir, "src/modules/alpha.ts"), 'export default { name: "alpha" };\n', "utf-8");
+  fs.writeFileSync(
+    path.join(worldDir, "src/main.ts"),
+    [
+      'const mods = import.meta.glob<Record<string, unknown>>("./modules/*.ts", { eager: true });',
+      "export const loaded = Object.keys(mods);",
+      "if (import.meta.hot) { import.meta.hot.accept(); }",
+      "",
+    ].join("\n"),
+    "utf-8"
+  );
+
+  const adapter = new ViteBrowserAdapter();
+  const server = await createViteServer({
+    configFile: false,
+    root: worldDir,
+    server: {
+      port: 0,
+      strictPort: false,
+      fs: { allow: [tmpRoot] },
+      // Suppress OS watcher callbacks deterministically across Linux/macOS/Windows CI so fallback path is always exercised
+      watch: { ignored: [() => true] },
+    },
+    logLevel: "silent",
+  });
+
+  try {
+    await server.listen();
+    adapter.attachViteServer(server, tmpRoot);
+
+    const hotPayloads: Array<{ type?: string; updates?: Array<{ path?: string }> }> = [];
+    const clientHot = (
+      server as unknown as {
+        environments: { client: { hot: { send: (p: { type?: string; updates?: Array<{ path?: string }> }) => void } } };
+      }
+    ).environments.client.hot;
+    const origSend = clientHot.send.bind(clientHot);
+    clientHot.send = (payload) => {
+      hotPayloads.push(payload);
+      origSend(payload);
+    };
+
+    const r1 = await server.transformRequest("/src/main.ts");
+    assert.ok(r1?.code.includes("/src/modules/alpha.ts"));
+    assert.ok(!r1?.code.includes("/src/modules/beta.ts"));
+
+    // 1. Create new module: fallback emits "add", invalidates import.meta.glob, and pushes HMR update for /src/main.ts
+    const betaPath = path.join(worldDir, "src/modules/beta.ts");
+    fs.writeFileSync(betaPath, 'export default { name: "beta" };\n', "utf-8");
+    const addRes = await adapter.reload(["world/src/modules/beta.ts"]);
+    assert.equal(addRes.reloaded, true);
+    assert.match(addRes.detail ?? "", /triggered directly for 1\/1/);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const r2 = await server.transformRequest("/src/main.ts");
+    assert.ok(r2?.code.includes("/src/modules/beta.ts"), "Newly created module must appear in re-transformed import.meta.glob");
+    assert.ok(
+      hotPayloads.some((p) => p.type === "update" && p.updates?.some((u) => u.path === "/src/main.ts")),
+      "Creating a new module must push a js-update HMR payload for /src/main.ts"
+    );
+
+    // Load beta.ts into moduleGraph as a browser import does, then edit it
+    await server.transformRequest("/src/modules/beta.ts");
+    hotPayloads.length = 0;
+    fs.writeFileSync(betaPath, 'export default { name: "beta_v2" };\n', "utf-8");
+    const chgRes = await adapter.reload(["world/src/modules/beta.ts"]);
+    assert.match(chgRes.detail ?? "", /triggered directly for 1\/1/);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(
+      hotPayloads.some((p) => p.type === "update"),
+      "Editing an existing module must push an HMR update"
+    );
+
+    // 2. Undo / delete module: fallback emits "unlink", removes module from import.meta.glob, and prunes
+    hotPayloads.length = 0;
+    fs.unlinkSync(betaPath);
+    const delRes = await adapter.reload(["world/src/modules/beta.ts"]);
+    assert.match(delRes.detail ?? "", /triggered directly for 1\/1/);
+    await new Promise((r) => setTimeout(r, 80));
+    const r3 = await server.transformRequest("/src/main.ts");
+    assert.ok(!r3?.code.includes("/src/modules/beta.ts"), "Deleted module must be removed from import.meta.glob on Undo");
+    assert.ok(hotPayloads.some((p) => p.type === "prune"), "Deleted module must emit HMR prune");
+
+    // 3. Deduplication control: when OS watcher already delivered the event, reload() must not double-emit
+    const gammaPath = path.join(worldDir, "src/modules/gamma.ts");
+    fs.writeFileSync(gammaPath, 'export default { name: "gamma" };\n', "utf-8");
+    server.watcher.emit("add", gammaPath);
+    const dedupRes = await adapter.reload(["world/src/modules/gamma.ts"]);
+    assert.equal(dedupRes.detail, "Vite HMR watching 1 file(s)");
+  } finally {
+    await server.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

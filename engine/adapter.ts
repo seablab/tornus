@@ -1,4 +1,7 @@
 import { exec } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { ViteDevServer } from "vite";
 import type { TornusManifest } from "./manifest";
 
 export interface LiveRuntimeSnapshot {
@@ -63,12 +66,48 @@ export async function runShellVerifyCommand(
 /**
  * Browser / Vite HMR adapter:
  * Browser HUD pushes rich DOM + Three.js snapshots per request, and Vite watches disk for instant HMR.
+ * When attached to the running ViteDevServer, reload() also acts as a deterministic fallback if OS
+ * file-watch events (FSEvents/inotify/sandboxed mounts) are delayed or suppressed, ensuring new,
+ * edited, and undone Layer-2 files always invalidate import.meta.glob and push HMR updates.
  */
 export class ViteBrowserAdapter implements HostAdapter {
   readonly id = "vite-browser";
   readonly kind = "vite" as const;
 
+  private viteServer: ViteDevServer | null = null;
+  private rootDir: string | null = null;
+  private readonly recentWatcherEvents = new Map<string, number>();
+  private emittingSynthetic = false;
+
   constructor(private readonly verifySpec?: TornusManifest["verify"]) {}
+
+  /** Bind the active ViteDevServer so reload() can guarantee HMR delivery when OS watchers are silent. */
+  attachViteServer(server: ViteDevServer, rootDir: string): void {
+    this.viteServer = server;
+    try {
+      this.rootDir = fs.realpathSync(rootDir);
+    } catch {
+      this.rootDir = path.resolve(rootDir);
+    }
+    const recordOsEvent = (filePath: unknown) => {
+      if (this.emittingSynthetic || typeof filePath !== "string") return;
+      const norm = this.normalizeAbsPath(filePath);
+      const now = Date.now();
+      this.recentWatcherEvents.set(norm, now);
+      if (this.recentWatcherEvents.size > 128) {
+        for (const [k, ts] of this.recentWatcherEvents) {
+          if (now - ts > 10_000) this.recentWatcherEvents.delete(k);
+        }
+      }
+    };
+    server.watcher.on("add", recordOsEvent);
+    server.watcher.on("change", recordOsEvent);
+    server.watcher.on("unlink", recordOsEvent);
+  }
+
+  private normalizeAbsPath(filePath: string): string {
+    return path.resolve(filePath).split(path.sep).join("/");
+  }
 
   async snapshot(): Promise<LiveRuntimeSnapshot | null> {
     // Browser HUD sends collectLiveSnapshot() directly with each /api/tornus/mutate POST
@@ -81,9 +120,56 @@ export class ViteBrowserAdapter implements HostAdapter {
   }
 
   async reload(changedFiles: string[]): Promise<{ reloaded: boolean; detail?: string }> {
+    if (!this.viteServer || !this.rootDir || changedFiles.length === 0) {
+      return {
+        reloaded: true,
+        detail: `Vite HMR watching ${changedFiles.length} file(s)`,
+      };
+    }
+
+    // Give native OS file watchers a brief window to fire naturally so we never double-emit on normal hosts.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    let triggered = 0;
+    const now = Date.now();
+    for (const rel of changedFiles) {
+      const abs = path.resolve(this.rootDir, rel);
+      const norm = this.normalizeAbsPath(abs);
+      const lastOsEvent = this.recentWatcherEvents.get(norm) ?? 0;
+      if (now - lastOsEvent < 1500) {
+        continue;
+      }
+
+      const exists = fs.existsSync(abs);
+      let eventType: "add" | "change" | "unlink";
+      if (!exists) {
+        eventType = "unlink";
+      } else {
+        const clientGraph = (
+          this.viteServer as ViteDevServer & {
+            environments?: { client?: { moduleGraph?: { getModulesByFile?: (f: string) => Set<unknown> | undefined } } };
+          }
+        ).environments?.client?.moduleGraph;
+        const known =
+          clientGraph?.getModulesByFile?.(norm) ?? this.viteServer.moduleGraph?.getModulesByFile?.(norm);
+        eventType = known && known.size > 0 ? "change" : "add";
+      }
+
+      this.emittingSynthetic = true;
+      try {
+        this.viteServer.watcher.emit(eventType, abs);
+        triggered++;
+      } finally {
+        this.emittingSynthetic = false;
+      }
+    }
+
     return {
       reloaded: true,
-      detail: `Vite HMR watching ${changedFiles.length} file(s)`,
+      detail:
+        triggered > 0
+          ? `Vite HMR triggered directly for ${triggered}/${changedFiles.length} file(s)`
+          : `Vite HMR watching ${changedFiles.length} file(s)`,
     };
   }
 }

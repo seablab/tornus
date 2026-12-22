@@ -2,7 +2,7 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
-import { createHostAdapter } from "./adapter";
+import { createHostAdapter, ViteBrowserAdapter } from "./adapter";
 import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProviderId, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { loadTornusConfig } from "./config";
@@ -66,6 +66,7 @@ export interface TornusHttpRuntime {
   session: TornusSession;
   injectHudHtml: (html: string) => string;
   handleHttpRequest: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+  attachViteServer?: (server: ViteDevServer) => void;
 }
 
 export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHttpRuntime {
@@ -1451,6 +1452,11 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
     session,
     injectHudHtml,
     handleHttpRequest,
+    attachViteServer: (server: ViteDevServer) => {
+      if (adapter instanceof ViteBrowserAdapter) {
+        adapter.attachViteServer(server, packed.rootDir);
+      }
+    },
   };
 }
 
@@ -1465,6 +1471,7 @@ export function tornusVitePlugin(options: TornusPluginOptions): Plugin {
     },
 
     configureServer(server: ViteDevServer) {
+      runtime.attachViteServer?.(server);
       server.middlewares.use(async (req, res, next) => {
         const handled = await runtime.handleHttpRequest(req, res);
         if (!handled) next();
