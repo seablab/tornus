@@ -47,6 +47,7 @@ export class IntentClarifier {
       "Rules:",
       "- Keep internal reasoning minimal (under 40 words) and emit JSON immediately.",
       "- Make each option genuinely distinct in architecture/feel, not tiny variations.",
+      "- HISTORICAL & VISUAL ARCHETYPE CLARIFICATION: Whenever the user asks for historical, cultural, or military figures/crowds/vehicles/buildings whose era or kit strongly changes what they actually wear or look like (e.g., 'Roman soldiers', 'knights', 'samurai', 'sailors', 'spaceships') without specifying the era or variant, clarify the exact historical period and authentic attire/equipment (e.g. specific century, armor/clothing, headgear, footwear) across the 3 options rather than guessing a generic costume!",
       "- Keep refinedInstruction plain English (2-3 crisp sentences) with zero internal code jargon.",
     ].join("\n");
 

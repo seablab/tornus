@@ -24,6 +24,7 @@ export type LookDevDefectCategory =
   | "kinematics"
   | "character_feel"
   | "organic_fidelity"
+  | "costume_fidelity"
   | "audio"
   | "performance"
   | "dom_layout"
@@ -699,6 +700,24 @@ export function evaluateDeterministicProbe(
       }
     }
 
+    // Deterministic Character Anatomy & Costume Fidelity Audit (catches missing sex morphs, painted-on armor, split shorts, lifted feet, anachronisms)
+    const charFidelity = asArray<Record<string, unknown>>(world?.characterFidelity);
+    if (charFidelity.length > 0) {
+      const failedChars = charFidelity.filter((c) => c?.passed === false);
+      if (failedChars.length > 0) {
+        const firstIssues = asArray<string>(failedChars[0]?.issues);
+        penalize(30, {
+          severity: "critical",
+          category: "costume_fidelity",
+          message:
+            firstIssues[0] ||
+            `${failedChars.length} compiled character(s) failed anatomical/costume fidelity audit.`,
+          suggestedFix:
+            "Apply real MakeHuman gender morph targets, rigid 3D physical armor plates, continuous draped tunic skirts, flat-soled era-accurate footwear, and era-compatible community assets.",
+          targetHint: String(failedChars[0]?.name ?? opts?.targetModule ?? "character"),
+        });
+      }
+    }
     // Audio feel diagnostics
     const audioFeel = asRecord(world?.audioFeel);
     if (audioFeel) {
@@ -847,6 +866,7 @@ const VALID_CATEGORIES = new Set<LookDevDefectCategory>([
   "kinematics",
   "character_feel",
   "organic_fidelity",
+  "costume_fidelity",
   "audio",
   "performance",
   "dom_layout",
@@ -915,6 +935,8 @@ export interface VisionCriticPromptInput {
   targetModule?: string;
   rendererKind?: string;
   priorRegressionNote?: string;
+  /** Optional local paths to real external reference photos (e.g. Wikimedia museum/costume photos) for side-by-side fidelity critique. */
+  referencePhotoPaths?: string[];
   probe: RenderProbeResult;
 }
 
@@ -983,6 +1005,16 @@ export class VisionCriticClient {
             label: "3-panel Real-Time | Path-Traced Reference | Perceptual Delta Heatmap",
           });
         }
+        for (const refPath of (input.referencePhotoPaths ?? []).slice(0, 2)) {
+          const refB64 = this.loadProbeImageBase64(refPath, undefined);
+          if (refB64) {
+            images.push({
+              base64: refB64,
+              mimeType: refPath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg",
+              label: `Real-world reference photo (${path.basename(refPath)})`,
+            });
+          }
+        }
         const rawVlm = await this.callVlm(prompt, images, signal);
         const parsed = parseVisionCriticJson(rawVlm.text);
         if (parsed) {
@@ -1016,12 +1048,18 @@ export class VisionCriticClient {
       compositeScore = Math.min(compositeScore, Math.min(45, deterministic.score));
     }
 
-    // Organic-proxy guardrail: a critical organic_fidelity defect (pinched math-tube torso,
-    // cylinder stick trees, capsule people) caps score and prevents premature convergence.
+    // Organic & costume fidelity guardrail: a critical organic_fidelity or costume_fidelity defect
+    // (wrong sex silhouette, painted-on armor, split shorts on tunics, anachronistic footwear, twisted feet,
+    // cylinder stick trees) caps score and prevents premature convergence.
+    const hasCriticalCostumeDefect = mergedDefects.some(
+      (d) => d.category === "costume_fidelity" && d.severity === "critical"
+    );
     const hasCriticalOrganicDefect = mergedDefects.some(
       (d) => d.category === "organic_fidelity" && d.severity === "critical"
     );
-    if (hasCriticalOrganicDefect) {
+    if (hasCriticalCostumeDefect) {
+      compositeScore = Math.min(compositeScore, 58);
+    } else if (hasCriticalOrganicDefect) {
       compositeScore = Math.min(compositeScore, 62);
     }
 
@@ -1087,13 +1125,16 @@ export class VisionCriticClient {
         ? `NOTE — PREVIOUS REVERTED ATTEMPT: ${input.priorRegressionNote}`
         : "",
       `Inspect the attached image(s) critically for lighting, shading, PBR materials, silhouettes, floating/clipping artifacts, foliage/fur/organic realism, composition, and visual polish.`,
-      `ORGANIC & ANATOMICAL FIDELITY GATE (CRITICAL): Structural geometry (buildings, walls, roads, plazas) belongs to architectural polygons + PBR textures, NOT organic subjects. Inspect every human, animal, tree, shrub, and sculpted artifact ruthlessly: if any human exhibits pinched or barrel-chested math-tube torsos, bolted-on shoulder spheres, capsule/box limbs, bare-toe skin outlines on boots, or jagged sawtooth cloth hems; OR if any tree/shrub uses straight rigid cylinder sticks, Y-fork trunks with stone textures, or sphere/cone lollipops — you MUST emit a defect with severity "critical" and category "organic_fidelity", naming the concrete fix (MakeHuman CC0 body-conformal + .mhclo + UV skin, Layer-1 runtime.foliage.createTree, Tier-2 Poly Haven/Smithsonian CC0 scan, or Tier-3 /api/tornus/assets/generate-3d).`,
+      `ORGANIC, ANATOMICAL & COSTUME FIDELITY GATE (CRITICAL): Structural geometry (buildings, walls, roads, plazas) belongs to architectural polygons + PBR textures, NOT organic subjects. Inspect every human, garment, piece of armor, headgear, footwear, animal, tree, and sculpted artifact ruthlessly against real-world reference standards (and any attached real-world reference photo):`,
+      `- ANATOMY & SEX SILHOUETTE: Verify male characters actually read as masculine (broad shoulders, flat chest) and female characters read as feminine — flag any un-morphed wrong-sex silhouette as severity "critical", category "costume_fidelity".`,
+      `- REAL LAYERED GARMENTS & ARMOR (NO BODY-PAINT OR BAD COSTUMES): Armor MUST read as rigid 3D physical plates/shoulder guards standing off the torso (NEVER painted-on skin/spandex!). Draped tunics/kilts/robes MUST read as continuous draped skirts (NEVER split thigh shorts!). Jackets MUST clear trouser waistbands with zero clipping. Footwear MUST match the era and sit flat on y=0 with level ankles (NEVER modern combat boots on ancient soldiers, NEVER twisted/tiptoe feet!). Headgear MUST match real reference anatomy (NEVER floating discs or disconnected shapes). Flag any costume/anachronism/clipping/foot failure as severity "critical", category "costume_fidelity".`,
+      `- ORGANIC PROXIES: Flag pinched math-tube torsos, capsule people, or cylinder-stick/lollipop trees as severity "critical", category "organic_fidelity".`,
       `Return ONLY strict JSON (no markdown prose):`,
       `{`,
       `  "visualScore": <integer 0..100>,`,
       `  "summary": "<1-2 crisp sentences describing what works and the single biggest visual weakness>",`,
       `  "defects": [`,
-      `    { "severity": "critical|major|minor", "category": "lighting|materials|composition|visual_craft|organic_fidelity|spatial|exposure|contrast", "message": "<specific visible defect>", "suggestedFix": "<concrete code/parameter/shader fix>", "targetHint": "<optional module/object name>" }`,
+      `    { "severity": "critical|major|minor", "category": "lighting|materials|composition|visual_craft|organic_fidelity|costume_fidelity|spatial|exposure|contrast", "message": "<specific visible defect>", "suggestedFix": "<concrete code/parameter/shader fix>", "targetHint": "<optional module/object name>" }`,
       `  ]`,
       `}`,
     ]

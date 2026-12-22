@@ -26,10 +26,27 @@ const centurion = await fetch("/api/tornus/character/compile", {
 }).then((r) => r.json());
 
 // Universal outputs:
-// - centurion.glbUrl     -> "/api/tornus/character/glb/<hash>.glb" (same-origin HTTP for web/WebGPU engines)
-// - centurion.diskPath   -> "/abs/path/.tornus-cache/characters/<hash>.glb" (direct file import for Blender/Unreal/Godot)
-// - centurion.voice      -> { primaryVoice, blend, speed, label, language }
+// - centurion.glbUrl          -> "/api/tornus/character/glb/<hash>.glb" (same-origin HTTP for web/WebGPU engines)
+// - centurion.diskPath        -> "/abs/path/.tornus-cache/characters/<hash>.glb" (direct file import for Blender/Unreal/Godot)
+// - centurion.voice           -> { primaryVoice, blend, speed, label, language }
+// - centurion.referencePhotos -> live Wikipedia/Wikimedia reference images fetched dynamically for the role/era (zero hardcoding!)
+// - centurion.fidelityAudit   -> { passed, genderMorphApplied, appliedMorphTargets, shoulderToHipRatio, hasRigidArmorGeometry, hasDrapedSkirt, footwearArchitecture, maxFootGroundGapMeters, anachronismBlocked, issues }
 ```
+
+### Universal Composable `outfitSpec` (Zero Domain Hardcoding)
+
+For ANY historical period, profession, or genre (Roman, samurai, Napoleonic, Victorian, modern, sci-fi), compose physical 3D clothing/armor primitives explicitly via `outfitSpec` (or let Tornus derive era-safe defaults from `role` + `garment` + `headgear` + dynamic Wikipedia visual references):
+
+- `torso`: `"layered_banded_armor"` | `"plate_cuirass"` | `"tunic"` | `"robe"` | `"tailored_jacket"` | `"frock_coat"` | `"shirt"`
+- `lower`: `"draped_skirt"` (continuous pleated A-line skirt — never thigh-hugging shorts) | `"long_robe"` | `"tailored_trousers"`
+- `belt`: `"none"` | `"simple"` | `"studded_apron"` | `"sash"`
+- `sidearm`: `"none"` | `"scabbard_left"` | `"scabbard_right"`
+- `cloak`: `"none"` | `"shoulder_cloak"`
+- `shinGuards`: `"none"` | `"contoured_greaves"`
+- `footwear`: `"strapped_sandals"` | `"flat_shoes"` | `"tall_boots"` | `"barefoot"` (all grounded flush at `y = 0` with counter-rotated flat ankles; anachronistic modern boots and tiptoe high heels are automatically rejected on pre-modern/flat rigs!)
+- `headgear`: `{ style: "flared_helmet" | "domed_helmet" | "wide_brim_hat" | "stovepipe" | "cap" | "hood" | "none", neckGuard?, cheekGuards?, browVisor?, crest?: "none" | "transverse_arch" | "longitudinal_arch" | "plume", color?, trimColor?, crestColor? }`
+
+**Reference-Paired Fidelity Gate:** `VisionCriticClient.critique()` automatically accepts `referencePhotoPaths` alongside rendered frames and checks `world.characterFidelity` deterministically — capping critical `costume_fidelity` defects (`<= 58`) so wrong sex silhouettes, painted-on body armor, anachronistic footwear, or clipping cannot converge.
 
 - **Custom WebGPU / `mote`:** pass `centurion.glbUrl` directly into the host's glTF loader (`loadGltfModel`) and instance across crowds by role/archetype.
 - **Blender Mode 3:** `bpy.ops.import_scene.gltf(filepath=centurion["diskPath"])`.

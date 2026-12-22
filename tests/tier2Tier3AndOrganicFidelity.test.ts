@@ -16,6 +16,11 @@ import {
   TornusCharacterCompiler,
   validateGlb20,
 } from "../engine/characterCompiler";
+import {
+  fetchDynamicCharacterReferences,
+  inferCharacterEra,
+  isCommunityAssetCompatible,
+} from "../engine/characterReference";
 import { TornusMesh3dGenerator } from "../engine/meshGenerator";
 import {
   classifyGeometryIntent,
@@ -654,4 +659,139 @@ test("User-Controlled Fidelity Profiles infer intent, produce honest experience 
   assert.match(hudCode, /fidelity-btn/);
   assert.match(hudCode, /\/api\/tornus\/fidelity/);
   assert.match(hudCode, /Detail Plan:/);
+});
+
+test("Generalizable Character Anatomy & Costume Fidelity Gate: real male/female morphs, rigid armor, draped skirts, era-safe assets & reference-paired VLM critique", async () => {
+  // 1. Universal era inference & community anachronism/tiptoe-heel guard
+  assert.equal(inferCharacterEra("1st century Roman legionary"), "ancient");
+  assert.equal(inferCharacterEra("Edo period samurai"), "medieval");
+  assert.equal(inferCharacterEra("stand-up comedian"), "modern");
+
+  // Blocks modern tactical combat boots on ancient soldiers and tiptoe high-heeled female boots on flat rigs
+  assert.equal(isCommunityAssetCompatible({ id: "11", title: "Combat boots", category: "shoes" }, "ancient").ok, false);
+  assert.equal(isCommunityAssetCompatible({ id: "1738", title: "Ankle Boots Female", category: "shoes" }, "modern").ok, false);
+  assert.equal(isCommunityAssetCompatible({ id: "1669", title: "Blunt Bob", category: "hair" }, "modern").ok, true);
+
+  // 2. Dynamic zero-hardcoding Wikimedia reference fetcher (with mock fetch — works for ANY subject!)
+  const tmpRef = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-charref-"));
+  try {
+    const tinyJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const mockFetch: typeof fetch = (async (url) => {
+      const s = String(url);
+      if (s.includes("en.wikipedia.org/w/api.php")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "1": {
+                  index: 1,
+                  title: "Samurai armour",
+                  extract: "Layered iron and lacquered leather lamellar plates worn over a draped hakama.",
+                  thumbnail: { source: "https://upload.wikimedia.org/wikipedia/commons/samurai_ref.jpg" },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(tinyJpg, { status: 200, headers: { "Content-Type": "image/jpeg" } });
+    }) as typeof fetch;
+
+    const dossier = await fetchDynamicCharacterReferences("Edo period samurai", tmpRef, { fetchImpl: mockFetch });
+    assert.equal(dossier.era, "medieval");
+    assert.equal(dossier.photos.length, 1);
+    assert.ok(dossier.photos[0]!.localPath && fs.existsSync(dossier.photos[0]!.localPath));
+
+    // 3. Compiled male armored soldier vs female blazer comedian pass all deterministic anatomy & costume fidelity audits!
+    const compiler = new TornusCharacterCompiler(REPO_ROOT);
+    const maleSoldier = await compiler.compile({
+      name: "Test Centurion",
+      role: "Roman Centurion",
+      gender: "male",
+      offlineOnly: true,
+      animations: ["idle", "walk", "salute"],
+    });
+    assert.equal(maleSoldier.fidelityAudit?.passed, true, `Male fidelity failed: ${maleSoldier.fidelityAudit?.issues.join("; ")}`);
+    assert.equal(maleSoldier.fidelityAudit?.genderMorphApplied, true, "Male MakeHuman morph MUST apply!");
+    assert.ok(
+      maleSoldier.fidelityAudit?.appliedMorphTargets.some((t) => /caucasian-male-young/i.test(t)),
+      `Expected real male morph target, got ${JSON.stringify(maleSoldier.fidelityAudit?.appliedMorphTargets)}`
+    );
+    assert.equal(maleSoldier.fidelityAudit?.hasRigidArmorGeometry, true);
+    assert.equal(maleSoldier.fidelityAudit?.hasDrapedSkirt, true);
+    assert.equal(maleSoldier.fidelityAudit?.footwearArchitecture, "strapped_sandals");
+    assert.ok((maleSoldier.fidelityAudit?.maxFootGroundGapMeters ?? 1) <= 0.012);
+
+    const femaleComedian = await compiler.compile({
+      name: "Test Comedian",
+      role: "stand-up comedian",
+      gender: "female",
+      offlineOnly: true,
+      animations: ["idle", "talk"],
+    });
+    assert.equal(femaleComedian.fidelityAudit?.passed, true);
+    assert.equal(femaleComedian.fidelityAudit?.genderMorphApplied, true);
+    assert.equal(femaleComedian.fidelityAudit?.footwearArchitecture, "flat_shoes");
+    assert.ok(
+      (maleSoldier.fidelityAudit?.shoulderToHipRatio ?? 0) > (femaleComedian.fidelityAudit?.shoulderToHipRatio ?? 9),
+      `Expected male shoulder-to-hip (${maleSoldier.fidelityAudit?.shoulderToHipRatio}) > female (${femaleComedian.fidelityAudit?.shoulderToHipRatio})`
+    );
+
+    // 4. Reference-Paired VisionCritic attaches real reference photo and caps critical costume_fidelity <= 58
+    let attachedImageCount = 0;
+    const critic = new VisionCriticClient(
+      { provider: "gemini", resolvedProvider: "gemini", apiKey: "test-key", model: "gemini-test" },
+      (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as any;
+        attachedImageCount = (body.contents?.[0]?.parts ?? []).filter((p: any) => Boolean(p.inline_data)).length;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        visualScore: 86,
+                        summary: "Armor reads as painted-on skin and male silhouette looks female.",
+                        defects: [
+                          {
+                            severity: "critical",
+                            category: "costume_fidelity",
+                            message: "Painted-on body armor and anachronistic modern combat boots.",
+                            suggestedFix: "Use rigid layered armor plates and era-accurate strapped sandals.",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch
+    );
+    const tinyPngB64 = encodeRgbaToPng(2, 2, new Uint8Array(16).fill(140)).toString("base64");
+    const ticket = await critic.critique({
+      pass: 1,
+      maxPasses: 3,
+      targetScore: 85,
+      referencePhotoPaths: [dossier.photos[0]!.localPath!],
+      probe: {
+        ok: true,
+        mode: "viewport",
+        renderMs: 10,
+        imageBase64: tinyPngB64,
+        mimeType: "image/png",
+      },
+    });
+    assert.equal(attachedImageCount, 2, "Expected both live render AND real reference photo attached to VLM");
+    assert.equal(ticket.converged, false);
+    assert.ok(ticket.score <= 58, `Expected critical costume_fidelity score cap <= 58, got ${ticket.score}`);
+  } finally {
+    fs.rmSync(tmpRef, { recursive: true, force: true });
+  }
 });

@@ -128,6 +128,7 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
   "ambientcg.com",
   "cdn3.ambientcg.com",
   "acg-download.struffelproductions.com",
+  "en.wikipedia.org",
   "commons.wikimedia.org",
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
