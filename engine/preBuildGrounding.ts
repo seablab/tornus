@@ -28,6 +28,10 @@ export interface FidelityProfileSpec {
   maxPolycount: number;
   textureResolution: AssetResolution;
   foliageLod: 1 | 2 | 3;
+  characterLod: "hero" | "mid" | "crowd";
+  bakeCompileTimeClothDrape: boolean;
+  liveClothMaxInstances: number;
+  liveClothRadiusMeters: number;
   allowHeavyScans: boolean;
   laptopFpsExpectation: string;
   dedicatedGpuFpsExpectation: string;
@@ -42,11 +46,15 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     maxPolycount: 60_000,
     textureResolution: "1k",
     foliageLod: 3,
+    characterLod: "mid",
+    bakeCompileTimeClothDrape: true,
+    liveClothMaxInstances: 0,
+    liveClothRadiusMeters: 0,
     allowHeavyScans: false,
     laptopFpsExpectation: "~50–60 fps on MacBook Air / integrated GPU",
     dedicatedGpuFpsExpectation: "60+ fps locked on dedicated GPU",
     tradeoffSummary:
-      "Smooth frame rate first: real MakeHuman silhouettes, lean curved-branch trees (LOD 3), 1K PBR textures, lightweight CC0 props (<=60k tris), and dynamic resolution scaling.",
+      "Smooth frame rate first: real MakeHuman + CC0 sculpted silhouettes decimated to Mid LOD, baked compile-time XPBD cloth drape (0 ms/frame live cloth physics), lean curved-branch trees (LOD 3), 1K PBR, and light CC0 props (<=60k tris).",
   },
   balanced: {
     id: "balanced",
@@ -55,11 +63,15 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     maxPolycount: 150_000,
     textureResolution: "1k",
     foliageLod: 2,
+    characterLod: "hero",
+    bakeCompileTimeClothDrape: true,
+    liveClothMaxInstances: 3,
+    liveClothRadiusMeters: 12,
     allowHeavyScans: false,
     laptopFpsExpectation: "~35–60 fps on MacBook Air / integrated GPU",
     dedicatedGpuFpsExpectation: "60+ fps on dedicated GPU",
     tradeoffSummary:
-      "Recommended everyday balance: MakeHuman + .mhclo characters with UV skin, volumetric curved-branch trees (LOD 2), 1K PBR, and scanned CC0 shrubs/props (<=150k tris).",
+      "Recommended everyday balance: Hero LOD MakeHuman + artist CC0 .mhclo garments, baked XPBD rest drape + live XPBD cloth sway on nearest 3 rigs within 12 m (<0.4 ms/frame), volumetric trees (LOD 2), 1K PBR, and scanned CC0 props (<=150k tris).",
   },
   cinematic: {
     id: "cinematic",
@@ -68,11 +80,15 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     maxPolycount: 600_000,
     textureResolution: "2k",
     foliageLod: 1,
+    characterLod: "hero",
+    bakeCompileTimeClothDrape: true,
+    liveClothMaxInstances: 8,
+    liveClothRadiusMeters: 24,
     allowHeavyScans: true,
     laptopFpsExpectation: "~15–30 fps on MacBook Air / integrated GPU (heavier load)",
     dedicatedGpuFpsExpectation: "~45–60+ fps on dedicated GPU",
     tradeoffSummary:
-      "Maximum representation fidelity: 2K PBR maps, high-poly Poly Haven & Smithsonian CC0 scans (<=600k tris), full-richness foliage (LOD 1), full native resolution, and Tier-3 Reference-to-3D hero meshes.",
+      "Maximum representation fidelity: Hero LOD sculpted meshes, 2K PBR maps, live XPBD cloth sway on nearest 8 rigs within 24 m, high-poly Poly Haven & Smithsonian CC0 scans (<=600k tris), full-richness foliage (LOD 1), and Tier-3 Reference-to-3D hero meshes.",
   },
 };
 
@@ -577,13 +593,13 @@ export function formatGroundingForExpander(
   if (bundle.fidelity && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
     const f = bundle.fidelity;
     parts.push(
-      `USER FIDELITY PROFILE: "${f.activeProfile}" (${f.spec.label}) — textureResolution="${f.spec.textureResolution}", maxPolycount=${f.spec.maxPolycount}, foliageLod=${f.spec.foliageLod}, allowHeavyScans=${f.spec.allowHeavyScans}. ${f.representationSummary}. Respect the user's chosen visual-detail vs. frame-rate tradeoff cleanly.`
+      `USER FIDELITY PROFILE: "${f.activeProfile}" (${f.spec.label}) — textureResolution="${f.spec.textureResolution}", maxPolycount=${f.spec.maxPolycount}, foliageLod=${f.spec.foliageLod}, characterLod="${f.spec.characterLod}", liveClothMaxInstances=${f.spec.liveClothMaxInstances} (${f.spec.liveClothRadiusMeters}m), allowHeavyScans=${f.spec.allowHeavyScans}. ${f.representationSummary}. Build-time realism (real sculpted CC0/generated meshes + baked XPBD cloth drape) is ALWAYS preserved; scale runtime cost via LOD decimation and distance-budgeted live cloth sway — NEVER drop back to math-tube proxies.`
     );
   }
 
   if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
     parts.push(
-      `GEOMETRY-CLASS ASSET ROUTING (never use raw math primitives for organic/anatomical subjects):\n- ${bundle.geometryIntent.routingGuidance}`
+      `GEOMETRY-CLASS ASSET ROUTING & UNIVERSAL OBJECT REALISM CONTRACT (applies to ALL non-polygonal objects — clothing, armor, banners, humans, trees, animals, furniture, statues, props):\n- ${bundle.geometryIntent.routingGuidance}\n- Cloth objects (jackets, tunics, cloaks, skirts, banners, flags, curtains) MUST use artist-sculpted CC0 .mhclo meshes or XPBD gravity-draped cloth (runtime.cloth.createDrapedBanner / baked compile-time drape) — NEVER skin-extruded wetsuits or glued cylinders.\n- Rigid crafted gear (armor plates, pauldrons, helmets, greaves, weapons, props) MUST use real CC0 meshes, Tier-3 Reference-to-3D .glb, or rigid single-bone anatomical mounts — NEVER soft-skinned tubes across moving limbs.`
     );
   }
 
@@ -712,13 +728,13 @@ export function formatGroundingForExecutor(
     parts.push(
       `ACTIVE USER FIDELITY PROFILE ("${f.activeProfile}" · ${f.spec.label}):\n` +
         `- Representation budget: ${f.representationSummary}\n` +
-        `- Pass \`lod: ${f.spec.foliageLod}\` to \`runtime.foliage.createTree\`, \`resolution: "${f.spec.textureResolution}"\` to PBR loads, and \`maxPolycount: ${f.spec.maxPolycount}\` on scanned model searches (${f.spec.allowHeavyScans ? "high-poly hero scans permitted by user" : "keep scanned props lightweight and instanced for smooth laptop FPS"}).`
+        `- Pass \`lod: ${f.spec.foliageLod}\` to \`runtime.foliage.createTree\`, \`lod: "${f.spec.characterLod}"\` to \`POST /api/tornus/character/compile\`, \`resolution: "${f.spec.textureResolution}"\` to PBR loads, and \`maxPolycount: ${f.spec.maxPolycount}\` on scanned model searches. Use \`runtime.cloth.createDrapedBanner(...)\` / \`runtime.cloth.registerClothMesh(...)\` for flags, curtains, and loose cloth (automatically distance-budgeted to ${f.spec.liveClothMaxInstances} live sims within ${f.spec.liveClothRadiusMeters} m; baked XPBD rest drape costs 0 ms/frame).`
     );
   }
 
   if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
     parts.push(
-      `GEOMETRY-CLASS ASSET ROUTING DIRECTIVE (match geometry strategy to subject class — NEVER fabricate primitive cylinder/capsule/tube proxies for organic subjects!):\n- ${bundle.geometryIntent.routingGuidance}`
+      `GEOMETRY-CLASS ASSET ROUTING DIRECTIVE — UNIVERSAL OBJECT REALISM (NEVER fabricate primitive cylinder/capsule/tube proxies for non-polygonal objects — humans, clothing, armor, trees, animals, furniture, banners, props!):\n- ${bundle.geometryIntent.routingGuidance}\n- Cloth drapes under XPBD gravity/capsule physics (or uses real artist CC0 .mhclo garments); rigid armor & props mount rigidly to bones without rubbery stretching; architectural structures use engine polygons + photographed CC0 PBR.`
     );
   }
 

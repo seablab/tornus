@@ -58,6 +58,7 @@ import {
   detectInstancingCandidates,
 } from "./feelDiagnostics";
 import { createTornusFoliage } from "./foliage";
+import { createTornusCloth, type TornusClothController } from "./clothPhysics";
 import { createTornusGpuBridge, type TornusGpuBridge } from "./gpuBridge";
 import { createTornusSplats, type InternalTornusSplatsBridge } from "./splats";
 import { createSharedStateHandle, PersistentModuleStateRegistry } from "./stateStore";
@@ -215,6 +216,7 @@ export class TornusCore implements TornusRuntime {
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;
+  readonly cloth: TornusClothController;
   readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio = createTornusAudio();
@@ -308,6 +310,7 @@ export class TornusCore implements TornusRuntime {
     this.sdf.setGroundHeightSampler((x, z) => this.getTerrainHeight(x, z));
     this.materials = createTornusMaterials(this.sdf);
     this.foliage = createTornusFoliage();
+    this.cloth = createTornusCloth();
     this.kinematics = createTornusKinematics(this.kinematicsRegistry);
     this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
     this.gpu = createTornusGpuBridge(this.renderer);
@@ -796,6 +799,7 @@ export class TornusCore implements TornusRuntime {
     const clean = profile === "performance" || profile === "cinematic" ? profile : "balanced";
     this.fidelityProfile = clean;
     this.shared.set("tornus:fidelityProfile", clean);
+    this.cloth.setFidelityProfile(clean);
     this.setGuardrailsMode(clean === "cinematic" ? "relaxed" : "auto");
   }
 
@@ -2572,6 +2576,7 @@ export class TornusCore implements TornusRuntime {
   private advanceSimulationTick(dt: number): void {
     this.updatePlayer(dt);
     this.physics.step(1 / 60, dt, 3);
+    this.cloth.step(dt, this.activeCamera.position);
 
     for (const rec of this.modules.values()) {
       for (const pair of rec.bodies) {

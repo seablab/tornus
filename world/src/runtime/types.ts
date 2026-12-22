@@ -20,6 +20,7 @@ import type {
   ModuleCpuTimingSummary,
   PerformanceWhyReport,
 } from "./feelDiagnostics";
+import type { TornusClothController } from "./clothPhysics";
 import type {
   BotanicalSpecies,
   FoliageCardBakeOptions,
@@ -1457,6 +1458,8 @@ export interface TornusRuntime {
   readonly sdf: TornusSdfField;
   readonly materials: TornusMaterialsKit;
   readonly foliage: TornusFoliageKit;
+  /** Distance-budgeted XPBD cloth controller (baked rest drape on Fast; live cloth sway on nearest rigs in Balanced/Ultra). */
+  readonly cloth: TornusClothController;
   readonly kinematics: TornusKinematicsKit;
   readonly physics: CANNON.World;
   readonly audio: TornusAudio;

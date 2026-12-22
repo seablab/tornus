@@ -46,7 +46,20 @@ For ANY historical period, profession, or genre (Roman, samurai, Napoleonic, Vic
 - `footwear`: `"strapped_sandals"` | `"flat_shoes"` | `"tall_boots"` | `"barefoot"` (all grounded flush at `y = 0` with counter-rotated flat ankles; anachronistic modern boots and tiptoe high heels are automatically rejected on pre-modern/flat rigs!)
 - `headgear`: `{ style: "flared_helmet" | "domed_helmet" | "wide_brim_hat" | "stovepipe" | "cap" | "hood" | "none", neckGuard?, cheekGuards?, browVisor?, crest?: "none" | "transverse_arch" | "longitudinal_arch" | "plume", color?, trimColor?, crestColor? }`
 
-**Reference-Paired Fidelity Gate:** `VisionCriticClient.critique()` automatically accepts `referencePhotoPaths` alongside rendered frames and checks `world.characterFidelity` deterministically — capping critical `costume_fidelity` defects (`<= 58`) so wrong sex silhouettes, painted-on body armor, anachronistic footwear, or clipping cannot converge.
+**Reference-Paired Fidelity Gate & Honest Provenance:** `VisionCriticClient.critique()` automatically accepts `referencePhotoPaths` alongside rendered frames and checks `world.characterFidelity` deterministically — capping critical `costume_fidelity` defects (`<= 58`). Every compiled character reports honest `fidelityAudit.assetProvenance` (`tier2_cc0_artist_mesh | tier3_reference_to_3d | xpbd_simulated_cloth | rigid_anatomical_shell | procedural_placeholder`), `clothBakedVertices`, and `lod`.
+
+### Universal Object Realism, XPBD Cloth Physics & LOD Resource Model (All Non-Polygonal Objects)
+
+Tornus enforces one universal rule across **every** non-polygonal object (clothing, armor, banners, curtains, humans, trees, animals, furniture, props, vehicles): **never fake sculpted or draped shapes with math tubes.**
+
+- **Build-Time Realism (0 ms/frame runtime penalty):**
+  - **Artist CC0 `.mhclo` garments first:** Modern tailored suits, blazers, loafers (`1324`, `1733`, `1741`, `1732`), ancient bronze greaves (`52`), capes (`2128`), and hair (`1669`) auto-resolve and barycentrically fit to any morphed body.
+  - **XPBD compile-time cloth drape:** Skirts, tunics, capes, and banners settle under real gravity (`-9.81 m/s²`) against an anatomical 10-capsule body collider before baking into `.glb` — delivering natural folds and zero clipping even on `Fast` mode.
+  - **Rigid-body mounting for hard gear:** Torso cuirasses sample the morphed body contour with carved open armholes and rigid spine mounting; shoulder pauldrons rigid-bind 100% to `upperarm_l`/`upperarm_r` around the measured deltoid axis so arms never clip in any pose.
+- **Distance-Budgeted Runtime Scaling (`Fast / Balanced / Ultra`):**
+  - `Fast` (`performance`): Silhouette-preserving mesh decimation (`lod: "mid"`, ~48% tris) + baked XPBD rest drape (`0` live cloth sims).
+  - `Balanced` (`balanced`): `lod: "hero"` + live XPBD cloth sway (`runtime.cloth.createDrapedBanner` / `runtime.cloth.registerClothMesh`) on the nearest `3` rigs within `12 m` (<0.4 ms/frame).
+  - `Ultra` (`cinematic`): `lod: "hero"` + `2K` PBR + live XPBD cloth on the nearest `8` rigs within `24 m` + heavy CC0 scans & Tier-3 Reference-to-3D.
 
 - **Custom WebGPU / `mote`:** pass `centurion.glbUrl` directly into the host's glTF loader (`loadGltfModel`) and instance across crowds by role/archetype.
 - **Blender Mode 3:** `bpy.ops.import_scene.gltf(filepath=centurion["diskPath"])`.

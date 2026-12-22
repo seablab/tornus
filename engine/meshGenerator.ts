@@ -349,16 +349,88 @@ export class TornusMesh3dGenerator {
       ? rawSpace.replace(/\/+$/, "")
       : `https://${rawSpace.replace(/\//g, "-").toLowerCase()}.hf.space`;
     const apiName = (this.env.TORNUS_MESH3D_HF_ENDPOINT ?? "/shape_generation").trim();
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (this.env.HF_TOKEN?.trim()) headers.Authorization = `Bearer ${this.env.HF_TOKEN.trim()}`;
+    const cleanEp = apiName.startsWith("/") ? apiName : `/${apiName}`;
+    const authHeaders: Record<string, string> = {};
+    if (this.env.HF_TOKEN?.trim()) authHeaders.Authorization = `Bearer ${this.env.HF_TOKEN.trim()}`;
 
-    const dataArgs: unknown[] = [req.prompt];
+    // 1. Detect Gradio 5 (`/gradio_api/...`) vs Gradio 4 (`/...`) mount & upload reference image properly as FileData
+    let apiPrefix = "/gradio_api";
+    let uploadedFileData: Record<string, unknown> | null = null;
     if (refImg) {
-      dataArgs.push(`data:${refImg.mimeType};base64,${refImg.bytes.toString("base64")}`);
+      const ext = refImg.mimeType.includes("png") ? "png" : "jpg";
+      const makeForm = () => {
+        const form = new FormData();
+        form.append("files", new Blob([new Uint8Array(refImg.bytes)], { type: refImg.mimeType }), `ref.${ext}`);
+        return form;
+      };
+      let upResp = await this.fetchImpl(`${baseUrl}/gradio_api/upload`, {
+        method: "POST",
+        headers: authHeaders,
+        body: makeForm(),
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (upResp.status === 404) {
+        apiPrefix = "";
+        upResp = await this.fetchImpl(`${baseUrl}/upload`, {
+          method: "POST",
+          headers: authHeaders,
+          body: makeForm(),
+          signal: AbortSignal.timeout(25_000),
+        });
+      }
+      if (upResp.ok) {
+        const upPaths = (await upResp.json()) as string[];
+        if (Array.isArray(upPaths) && upPaths[0]) {
+          uploadedFileData = {
+            path: upPaths[0],
+            orig_name: `ref.${ext}`,
+            mime_type: refImg.mimeType,
+            meta: { _type: "gradio.FileData" },
+          };
+        }
+      }
     }
-    const initResp = await this.fetchImpl(`${baseUrl}/gradio_api/call${apiName.startsWith("/") ? apiName : `/${apiName}`}`, {
+
+    // 2. Inspect Gradio `/info` schema when available to bind image/caption parameters with exact endpoint defaults
+    let dataArgs: unknown[] = uploadedFileData
+      ? [uploadedFileData]
+      : [req.prompt];
+    try {
+      const infoResp = await this.fetchImpl(`${baseUrl}${apiPrefix}/info`, {
+        headers: authHeaders,
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (infoResp.ok) {
+        const info = (await infoResp.json()) as {
+          named_endpoints?: Record<string, { parameters?: Array<{ parameter_name?: string; component?: string; parameter_default?: unknown }> }>;
+        };
+        const spec = info.named_endpoints?.[cleanEp];
+        if (spec?.parameters && spec.parameters.length > 0) {
+          let imgBound = false;
+          let txtBound = false;
+          dataArgs = spec.parameters.map((p) => {
+            const name = String(p.parameter_name ?? "").toLowerCase();
+            const comp = String(p.component ?? "").toLowerCase();
+            if (!imgBound && uploadedFileData && (comp === "image" || name === "image" || name === "input")) {
+              imgBound = true;
+              return uploadedFileData;
+            }
+            if (!txtBound && (comp === "textbox" || name === "caption" || name === "prompt")) {
+              txtBound = true;
+              return req.prompt;
+            }
+            return p.parameter_default ?? null;
+          });
+        }
+      }
+    } catch {
+      // Fall back to direct positional arguments for custom/mock Gradio endpoints
+    }
+
+    const callHeaders: Record<string, string> = { "Content-Type": "application/json", ...authHeaders };
+    const initResp = await this.fetchImpl(`${baseUrl}${apiPrefix}/call${cleanEp}`, {
       method: "POST",
-      headers,
+      headers: callHeaders,
       body: JSON.stringify({ data: dataArgs }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -367,14 +439,14 @@ export class TornusMesh3dGenerator {
     if (!event_id) throw new Error("HF Space returned no Gradio event_id");
 
     const sseResp = await this.fetchImpl(
-      `${baseUrl}/gradio_api/call${apiName.startsWith("/") ? apiName : `/${apiName}`}/${encodeURIComponent(event_id)}`,
-      { headers, signal: AbortSignal.timeout(180_000) }
+      `${baseUrl}${apiPrefix}/call${cleanEp}/${encodeURIComponent(event_id)}`,
+      { headers: authHeaders, signal: AbortSignal.timeout(180_000) }
     );
     if (!sseResp.ok) throw new Error(`HF Space SSE stream failed (HTTP ${sseResp.status})`);
     const sseText = await sseResp.text();
     const urlMatch = /"url"\s*:\s*"(https?:\/\/[^"]+\.glb[^"]*)"/i.exec(sseText);
-    if (!urlMatch) throw new Error("HF Space Gradio output contained no .glb URL");
-    const dl = await this.fetchImpl(urlMatch[1], { headers, signal: AbortSignal.timeout(60_000) });
+    if (!urlMatch) throw new Error("HF Space Gradio output contained no .glb URL (ensure HF_TOKEN is set for ZeroGPU Spaces)");
+    const dl = await this.fetchImpl(urlMatch[1], { headers: authHeaders, signal: AbortSignal.timeout(60_000) });
     if (!dl.ok) throw new Error(`HF Space GLB download failed (HTTP ${dl.status})`);
     return Buffer.from(await dl.arrayBuffer());
   }

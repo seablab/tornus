@@ -21,7 +21,18 @@ import {
   inferCharacterEra,
   isCommunityAssetCompatible,
 } from "../engine/characterReference";
+import {
+  bakeXpbdClothOntoMesh,
+  buildBodyCapsuleColliders,
+  createXpbdClothState,
+  stepXpbdCloth,
+} from "../engine/clothSolver";
 import { TornusMesh3dGenerator } from "../engine/meshGenerator";
+import { decimatePrimitiveForLod } from "../engine/meshLod";
+import {
+  classifySceneObjectRealism,
+  getClothAndLodBudgetForProfile,
+} from "../engine/objectRealism";
 import {
   classifyGeometryIntent,
   FIDELITY_PROFILES,
@@ -793,5 +804,137 @@ test("Generalizable Character Anatomy & Costume Fidelity Gate: real male/female 
     assert.ok(ticket.score <= 58, `Expected critical costume_fidelity score cap <= 58, got ${ticket.score}`);
   } finally {
     fs.rmSync(tmpRef, { recursive: true, force: true });
+  }
+});
+
+test("Universal Object Realism, XPBD Cloth Drape, Silhouette LOD Decimation & Tier-3 Gradio 5 Multipart Upload", async () => {
+  // 1. Universal Object Realism classification across non-polygonal vs architectural classes
+  assert.equal(classifySceneObjectRealism("tailored navy blazer jacket").materialClass, "cloth_draped");
+  assert.equal(classifySceneObjectRealism("red Roman fort banner").requiresClothSimulation, true);
+  assert.equal(classifySceneObjectRealism("forged imperial helmet and breastplate").materialClass, "rigid_crafted_gear");
+  assert.equal(classifySceneObjectRealism("forged imperial helmet and breastplate").requiresRigidBoneMount, true);
+  assert.equal(classifySceneObjectRealism("olive tree and standing horse").materialClass, "organic_sculpted");
+  assert.equal(classifySceneObjectRealism("stone fort rampart wall").allowPolygonalPrimitives, true);
+
+  // Decoupled build-time vs runtime budget across Fast / Balanced / Ultra
+  const fastBudget = getClothAndLodBudgetForProfile("performance");
+  const balBudget = getClothAndLodBudgetForProfile("balanced");
+  const ultraBudget = getClothAndLodBudgetForProfile("cinematic");
+  assert.equal(fastBudget.bakeCompileTimeClothDrape, true);
+  assert.equal(fastBudget.liveClothMaxInstances, 0);
+  assert.equal(fastBudget.characterLod, "mid");
+  assert.equal(balBudget.liveClothMaxInstances, 3);
+  assert.equal(ultraBudget.liveClothMaxInstances, 8);
+  assert.equal(FIDELITY_PROFILES.performance.liveClothMaxInstances, 0);
+  assert.equal(FIDELITY_PROFILES.balanced.liveClothMaxInstances, 3);
+  assert.equal(FIDELITY_PROFILES.cinematic.liveClothMaxInstances, 8);
+
+  // 2. Real XPBD cloth gravity drape + anatomical capsule collision projection
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const indices: number[] = [];
+  const cols = 4;
+  const rows = 5;
+  for (let r = 0; r <= rows; r++) {
+    for (let c = 0; c <= cols; c++) {
+      pos.push((c / cols - 0.5) * 0.4, 1.2 - (r / rows) * 0.5, 0.05);
+      norm.push(0, 0, 1);
+    }
+  }
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * stride + c;
+      indices.push(a, a + stride, a + stride + 1, a, a + stride + 1, a + 1);
+    }
+  }
+  const pinned = new Set<number>([0, 1, 2, 3, 4]);
+  const cap = { name: "torso", a: [0, 0.85, 0] as [number, number, number], b: [0, 1.15, 0] as [number, number, number], radius: 0.14 };
+  const mesh = { pos: [...pos], norm: [...norm], indices };
+  const bakeRes = bakeXpbdClothOntoMesh(mesh, { pinnedVertices: pinned, colliders: [cap], frames: 16, collisionMargin: 0.01 });
+  assert.ok(bakeRes.simulatedVertices > 15);
+  assert.ok(bakeRes.maxDisplacementMeters > 0.05, `Expected cloth to drape & project outside capsule, got ${bakeRes.maxDisplacementMeters}`);
+  // Pinned top vertices MUST stay strictly locked; unpinned vertices near capsule MUST clear radius + margin
+  assert.ok(Math.abs(mesh.pos[1] - 1.2) < 1e-5);
+  const midVertIdx = 3 * stride + 2;
+  const distFromAxis = Math.hypot(mesh.pos[midVertIdx * 3], mesh.pos[midVertIdx * 3 + 2]);
+  assert.ok(distFromAxis >= 0.145, `Expected XPBD collision push-out >= 0.145m, got ${distFromAxis}`);
+
+  // Direct stepXpbdCloth smoke test with buildBodyCapsuleColliders
+  const bodyCaps = buildBodyCapsuleColliders({
+    boneWorldPos: { pelvis: [0, 0.94, 0], spine_01: [0, 1.07, 0], spine_02: [0, 1.24, 0], spine_03: [0, 1.40, 0] },
+    torsoProfile: { hipRx: 0.17, hipRz: 0.12, waistRx: 0.15, waistRz: 0.11, chestRx: 0.19, chestRz: 0.13, shldRx: 0.21 },
+    sH: 1.0,
+  });
+  assert.ok(bodyCaps.length >= 9);
+  const state = createXpbdClothState({ positions: pos, indices, pinnedVertices: pinned });
+  stepXpbdCloth(state, { dt: 1 / 60, substeps: 2, colliders: bodyCaps });
+  assert.ok(Math.abs(state.positions[1] - 1.2) < 1e-5);
+
+  // 3. Real silhouette-preserving LOD decimation + honest assetProvenance + XPBD cloth bake stats
+  const compiler = new TornusCharacterCompiler(REPO_ROOT);
+  const hero = await compiler.compile({ name: "LOD Centurion", role: "Roman Centurion", lod: "hero", offlineOnly: true });
+  const mid = await compiler.compile({ name: "LOD Centurion", role: "Roman Centurion", lod: "mid", offlineOnly: true });
+  const crowd = await compiler.compile({ name: "LOD Centurion", role: "Roman Centurion", lod: "crowd", offlineOnly: true });
+  assert.ok(mid.triangleCount < hero.triangleCount, `Expected mid (${mid.triangleCount}) < hero (${hero.triangleCount})`);
+  assert.ok(crowd.triangleCount < mid.triangleCount, `Expected crowd (${crowd.triangleCount}) < mid (${mid.triangleCount})`);
+  assert.equal(hero.fidelityAudit?.lod, "hero");
+  assert.equal(mid.fidelityAudit?.lod, "mid");
+  assert.ok((hero.fidelityAudit?.clothBakedVertices ?? 0) > 50, "Expected compile-time XPBD cloth drape vertices");
+  assert.equal(hero.fidelityAudit?.assetProvenance?.body, "tier2_cc0_artist_mesh");
+  assert.equal(hero.fidelityAudit?.assetProvenance?.lower, "xpbd_simulated_cloth");
+  assert.equal(hero.fidelityAudit?.assetProvenance?.torso, "rigid_anatomical_shell");
+  assert.equal(validateGlb20(fs.readFileSync(crowd.diskPath)).valid, true);
+  assert.equal(decimatePrimitiveForLod({ name: "tiny", pos: [0, 0, 0], norm: [0, 1, 0], uv: [0, 0], joints: [0, 0, 0, 0], weights: [1, 0, 0, 0], indices: [0, 0, 0] }, "crowd").name, "tiny");
+
+  // 4. Upgraded Tier-3 hf-space Gradio 5 multipart upload + /info parameter binding
+  const validGlb = fs.readFileSync(crowd.diskPath);
+  const tmpHf = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-hf5-"));
+  try {
+    let sawMultipartUpload = false;
+    let sawFileData = false;
+    const mockFetch: typeof fetch = (async (url, init) => {
+      const s = String(url);
+      if (s.endsWith("/gradio_api/upload")) {
+        sawMultipartUpload = init?.method === "POST";
+        return new Response(JSON.stringify(["/tmp/gradio/ref.png"]), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (s.endsWith("/gradio_api/info")) {
+        return new Response(
+          JSON.stringify({
+            named_endpoints: {
+              "/shape_generation": {
+                parameters: [
+                  { parameter_name: "image", component: "Image", parameter_default: null },
+                  { parameter_name: "steps", component: "Slider", parameter_default: 30 },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (s.endsWith("/gradio_api/call/shape_generation")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { data?: Array<Record<string, unknown>> };
+        sawFileData = body.data?.[0]?.path === "/tmp/gradio/ref.png";
+        return new Response(JSON.stringify({ event_id: "evt_123" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (s.includes("/gradio_api/call/shape_generation/evt_123")) {
+        return new Response('event: complete\ndata: [{"url": "https://mock.hf.space/out/helmet.glb"}]\n', { status: 200 });
+      }
+      return new Response(validGlb, { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }) as typeof fetch;
+
+    const gen = new TornusMesh3dGenerator(tmpHf, {
+      env: { TORNUS_MESH3D_HF_SPACE: "https://mock.hf.space", HF_TOKEN: "hf_test" },
+      fetchImpl: mockFetch,
+    });
+    const pngUri = `data:image/png;base64,${encodeRgbaToPng(2, 2, new Uint8Array(16).fill(180)).toString("base64")}`;
+    const res = await gen.generate({ prompt: "Imperial Roman galea helmet", referenceImageUrl: pngUri });
+    assert.equal(res.ok, true);
+    assert.equal(sawMultipartUpload, true);
+    assert.equal(sawFileData, true);
+  } finally {
+    fs.rmSync(tmpHf, { recursive: true, force: true });
   }
 });
