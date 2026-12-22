@@ -325,3 +325,67 @@ export async function startProxyWrapServer(opts: ProxyWrapOptions): Promise<Runn
     },
   };
 }
+
+export interface ConnectApiBridgeOptions {
+  port?: number;
+  repoRoot: string;
+  targetDir: string;
+  targetMaxTokens?: number;
+  knowledgePaths?: string[];
+  specialistBanks?: FabricBankSpec[];
+  initialTier?: MalleabilityTier;
+}
+
+export interface RunningConnectApiBridge {
+  port: number;
+  url: string;
+  runtime: TornusHttpRuntime;
+  close: () => Promise<void>;
+}
+
+/**
+ * Lightweight localhost HTTP API sidecar for Mode 3 (`tornus connect --api-port <port>`):
+ * Exposes the exact same host-agnostic endpoints (`/api/tornus/character/compile`,
+ * `/api/tornus/character/glb/*`, `/api/npc/tts`, `/api/npc/decide-batch`, `/api/npc/speak`,
+ * `/api/tornus/assets/*`) to native engines like Blender, Unreal, Godot, and Python tools!
+ */
+export async function startConnectApiBridge(
+  opts: ConnectApiBridgeOptions
+): Promise<RunningConnectApiBridge> {
+  const runtime = createTornusHttpRuntime({
+    mode: "wrap",
+    repoRoot: opts.repoRoot,
+    targetDir: opts.targetDir,
+    targetMaxTokens: opts.targetMaxTokens,
+    knowledgePaths: opts.knowledgePaths,
+    specialistBanks: opts.specialistBanks,
+    initialTier: opts.initialTier,
+  });
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const handled = await runtime.handleHttpRequest(req, res);
+      if (handled) return;
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ error: "Not found on Tornus Connect API bridge." }));
+    } catch (err) {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+    }
+  });
+
+  const boundPort = await listenWithFallbackPort(server, opts.port ?? 0, false);
+  const url = `http://127.0.0.1:${boundPort}`;
+  return {
+    port: boundPort,
+    url,
+    runtime,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

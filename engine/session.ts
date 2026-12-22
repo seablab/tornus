@@ -1187,7 +1187,7 @@ export class TornusSession {
           scopeConfidence: snapRoute?.scopeConfidence,
           existingModules: this.getLiveMalleableModules(),
           liveInventory: this.formatLiveInventorySummary(liveState),
-          groundingContext: formatGroundingForExpander(activeGrounding, this.packed.mode),
+          groundingContext: formatGroundingForExpander(activeGrounding, this.packed.mode, this.capabilities),
           signal,
         });
         if (exp.estimatedUsd > 0) {
@@ -2137,7 +2137,7 @@ export class TornusSession {
       scopeConfidence: snapRoute?.scopeConfidence,
       existingModules: liveModules,
       liveInventory,
-      groundingContext: formatGroundingForExpander(grounding, this.packed.mode),
+      groundingContext: formatGroundingForExpander(grounding, this.packed.mode, this.capabilities),
       signal,
     });
     if (exp.estimatedUsd > 0) {
@@ -2298,7 +2298,7 @@ export class TornusSession {
       }
 
       const providersBlock = this.assetBridge
-        ? `\nAVAILABLE LAYER-1 ASSET BRIDGE SOURCES: Poly Haven CC0 (877 PBR textures, 1,002 HDRIs, 522 GLTF 3D models), AmbientCG CC0 (2,500+ photographed PBR texture sets), and Wikimedia Commons open images via /api/tornus/assets/search, /resolve, and batch /pack (capabilities: ${JSON.stringify(this.capabilities)}).`
+        ? `\nAVAILABLE LAYER-1 ASSET & CHARACTER SERVICES: Poly Haven CC0 (877 PBR textures, 1,002 HDRIs, 522 GLTF models), AmbientCG CC0 (2,500+ photographed PBR textures), Wikimedia Commons open images via /api/tornus/assets/*, Host-Agnostic Rigged GLB Character Compiler via /api/tornus/character/compile, Multilingual/Classical Latin Neural TTS + Viseme JSON via /api/npc/tts, and Batched Snap Crowd Decisions via /api/npc/decide-batch (capabilities: ${JSON.stringify(this.capabilities)}).`
         : "";
       const assetBlock =
         assetHits.length > 0

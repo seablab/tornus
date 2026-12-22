@@ -67,6 +67,7 @@
         "paths": [
           "tornus://playbooks/interactive-spaces-and-foley",
           "tornus://playbooks/living-characters-mocap-and-voice",
+          "tornus://playbooks/host-agnostic-characters-and-crowds",
           "tornus://playbooks/procedural-animation-and-staging",
           "tornus://playbooks/procedural-foliage-and-live-systems",
           "tornus://playbooks/webgpu-gaussian-splatting",

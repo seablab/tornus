@@ -17,12 +17,18 @@ export interface SpxfBankConfig {
  * textures, polycount-safe GLTF models, GPU instancing, and real-world DEM/GIS grounding for 3D apps).
  */
 export interface TornusCapabilities {
-  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom" | "blender" | "unreal";
+  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom" | "blender" | "unreal" | "godot";
   pbrTextures?: boolean;
   gltfModels?: boolean;
   gpuInstancing?: boolean;
   foliageScatter?: boolean;
   realTerrainDem?: boolean;
+  /** True when the host can load engine-neutral rigged `.glb` characters from `/api/tornus/character/compile`. */
+  characterGlb?: boolean;
+  /** True when the host supports batched Snap crowd coordination via `/api/npc/decide-batch`. */
+  npcCrowd?: boolean;
+  /** True when the host can consume local multilingual neural audio & viseme JSON via `/api/npc/tts`. */
+  multilingualTts?: boolean;
   /** True when the host runtime can render an unbiased path-traced reference oracle (WebGPUPathTracer, Cycles, Unreal Path Tracer). */
   pathTracing?: boolean;
   /** Short target-specific API hint shown to Savant when pre-fetched PBR/GLTF assets are handed off. */
@@ -304,7 +310,8 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       rawR === "canvas2d" ||
       rawR === "dom" ||
       rawR === "blender" ||
-      rawR === "unreal"
+      rawR === "unreal" ||
+      rawR === "godot"
         ? rawR
         : undefined;
     capabilities = {
@@ -314,6 +321,9 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       ...(typeof c.gpuInstancing === "boolean" ? { gpuInstancing: c.gpuInstancing } : {}),
       ...(typeof c.foliageScatter === "boolean" ? { foliageScatter: c.foliageScatter } : {}),
       ...(typeof c.realTerrainDem === "boolean" ? { realTerrainDem: c.realTerrainDem } : {}),
+      ...(typeof c.characterGlb === "boolean" ? { characterGlb: c.characterGlb } : {}),
+      ...(typeof c.npcCrowd === "boolean" ? { npcCrowd: c.npcCrowd } : {}),
+      ...(typeof c.multilingualTts === "boolean" ? { multilingualTts: c.multilingualTts } : {}),
       ...(typeof c.pathTracing === "boolean" ? { pathTracing: c.pathTracing } : {}),
       ...(typeof c.assetApiHint === "string" && c.assetApiHint.trim() ? { assetApiHint: c.assetApiHint.trim() } : {}),
     };
@@ -384,6 +394,9 @@ export function resolveAppCapabilities(
       gpuInstancing: true,
       foliageScatter: false,
       realTerrainDem: false,
+      characterGlb: true,
+      npcCrowd: true,
+      multilingualTts: true,
       pathTracing: true,
       ...manifest?.capabilities,
     };
@@ -424,8 +437,25 @@ export function resolveAppCapabilities(
     // Ignore inspection errors; explicit manifest overrides always win.
   }
 
-  return {
+  const merged: TornusCapabilities = {
     ...inferred,
     ...manifest?.capabilities,
   };
+  const is3dRenderer =
+    merged.renderer === "threejs" ||
+    merged.renderer === "webgpu-custom" ||
+    merged.renderer === "webgl-custom" ||
+    merged.renderer === "blender" ||
+    merged.renderer === "unreal" ||
+    merged.renderer === "godot";
+  if (merged.characterGlb === undefined) {
+    merged.characterGlb = Boolean(merged.gltfModels || is3dRenderer);
+  }
+  if (merged.npcCrowd === undefined) {
+    merged.npcCrowd = is3dRenderer;
+  }
+  if (merged.multilingualTts === undefined) {
+    merged.multilingualTts = true;
+  }
+  return merged;
 }

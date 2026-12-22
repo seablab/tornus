@@ -1,0 +1,122 @@
+# Host-Agnostic Living Characters, Multilingual Voice & Batched Snap Crowds (`SPxF` Playbook)
+
+Tornus exposes a single renderer-independent HTTP + standard-format contract across **Mode 1 (`world`)**, **Mode 2 (`wrap` / `proxyWrap` — Three.js, custom WebGPU like `mote`, Babylon, PlayCanvas)**, and **Mode 3 (`connect --api-port` — Blender, Unreal, Godot, Python)**. Never build per-renderer hacks or crude box-figure humans when these universal primitives exist.
+
+## 1. Compile Standard Rigged `.glb` Characters (`POST /api/tornus/character/compile`)
+
+Compiles any character specification in pure Node into a cached, spec-compliant **binary glTF 2.0 (`.glb`)** with a canonical 23-bone skeleton (`Root`, `pelvis`, `spine_01..03`, `neck_01`, `head`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_*`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`), PBR `metallicRoughness` multi-material meshes (feet strictly flush at `y = 0`, relaxed standing bind pose so even non-skinning instanced glTF loaders look natural immediately!), and embedded looping glTF `animations` (`idle`, `walk`, `run`, `talk`, `salute`, `sit`).
+
+```ts
+const centurion = await fetch("/api/tornus/character/compile", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    name: "Centurion Marcus",
+    role: "Roman Centurion",
+    gender: "male",
+    heightMeters: 1.82,
+    garment: "armor",          // "armor" | "tunic" | "robe" | "frock_coat" | "suit_jacket" | "blazer" | "uniform" | "casual"
+    headgear: "crest_helmet",  // "crest_helmet" | "galea" | "helmet" | "stovepipe" | "fedora" | "hood" | "none"
+    primaryColor: "#8e939a",
+    secondaryColor: "#8b2323",
+    accentColor: "#c89b3c",
+    language: "la",            // Classical Latin voice casting
+    animations: ["idle", "walk", "talk", "salute"],
+  }),
+}).then((r) => r.json());
+
+// Universal outputs:
+// - centurion.glbUrl     -> "/api/tornus/character/glb/<hash>.glb" (same-origin HTTP for web/WebGPU engines)
+// - centurion.diskPath   -> "/abs/path/.tornus-cache/characters/<hash>.glb" (direct file import for Blender/Unreal/Godot)
+// - centurion.voice      -> { primaryVoice, blend, speed, label, language }
+```
+
+- **Custom WebGPU / `mote`:** pass `centurion.glbUrl` directly into the host's glTF loader (`loadGltfModel`) and instance across crowds by role/archetype.
+- **Blender Mode 3:** `bpy.ops.import_scene.gltf(filepath=centurion["diskPath"])`.
+- **Three.js / Babylon / Godot / Unreal:** load `centurion.glbUrl` or `centurion.diskPath` directly with standard glTF 2.0 skinning and animation clips.
+
+## 2. Batched SubQ Snap Autonomous Crowds (`POST /api/npc/decide-batch`)
+
+Drive 1–64 autonomous personas (e.g., an entire Roman fort garrison of centurions, optiones, legionaries, smiths, and merchants) in **one batched HTTP request** backed by multi-question SubQ Snap (`/v1/systemone`) calls:
+- Packs up to 8 agents per Snap request (3 parallel chunks = 24 live agents in ~250–350 ms).
+- Applies calibrated temperature sampling + repeat decay so 15 identical-role legionaries diversify organically across duties instead of cloning identically.
+- Automatically computes spatial neighborhood & rank hierarchy cues (e.g., subordinates within `socialRadiusMeters` notice a nearby higher-rank `centurion` and naturally salute/report).
+- Arbitrates social pairs (`isSpeaker: true` vs listener) so nearby conversationalists face each other and never talk over one another, and returns staggered `nextDecisionInSec` dwell timers.
+
+```ts
+const batch = await fetch("/api/npc/decide-batch", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    worldContext: "Roman auxiliary fort at Segontium, rain lifting before watch change",
+    socialRadiusMeters: 14,
+    temperature: 0.85,
+    generateDialogue: true,
+    pointsOfInterest: [
+      { id: "west_gate", label: "West Gatehouse", kind: "gate", position: [-42, 0, 12] },
+      { id: "principia", label: "Principia Headquarters", kind: "hq", position: [0, 0, 0] },
+    ],
+    agents: [
+      {
+        id: "centurion_1",
+        name: "Marcus Valerius",
+        role: "centurion",
+        faction: "rome",
+        rank: 3,
+        language: "la",
+        persona: "Stern veteran of the XX Valeria Victrix keeping watch discipline sharp.",
+        position: [-38, 0, 10],
+        priorities: ["inspect_gate", "brief_troops", "maintain_discipline"],
+        choices: ["inspect_gate", "patrol_rampart", "brief_troops", "consult_principia"],
+      },
+      {
+        id: "legionary_1",
+        name: "Gaius Rufus",
+        role: "legionary",
+        faction: "rome",
+        rank: 1,
+        language: "la",
+        persona: "Young auxiliary soldier tired of Welsh rain but loyal to his centurion.",
+        position: [-40, 0, 11],
+        priorities: ["salute_officer", "guard_gate", "chat_with_comrade"],
+        choices: ["salute_officer", "guard_gate", "patrol_rampart", "chat_with_comrade", "sharpen_gladius"],
+      },
+    ],
+  }),
+}).then((r) => r.json());
+```
+
+## 3. Multilingual / Classical Latin Neural Voice + Engine-Neutral Viseme JSON (`POST /api/npc/tts`)
+
+Local-first Apache-2.0 Kokoro-82M synthesis (54 bundled voices + 256-dim style blending) with deterministic IPA transcription for **Classical Latin (`la`)**, **Ecclesiastical Latin (`la-eccl`)**, **Welsh/Brythonic (`cy`)**, **Italian (`it`)**, **Spanish (`es`)**, **French (`fr`)**, **Portuguese (`pt`)**, **German (`de`)**, **English (`en-us`, `en-gb`)**, or direct raw IPA via `phonemes`:
+
+```ts
+const speech = await fetch("/api/npc/tts", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    text: "Salve, centurio! Cohortem ad vallum duc!",
+    character: "Marcus Valerius Centurion",
+    language: "la",
+    format: "json", // returns audioUrl + diskPath + 30 fps timestamped viseme JSON!
+  }),
+}).then((r) => r.json());
+
+// speech.audioUrl      -> "/api/npc/tts/cache/<hash>.wav"
+// speech.visemesUrl    -> "/api/npc/tts/cache/<hash>.visemes.json"
+// speech.visemes.frames -> [{ t, amplitude, jawOpen, aa, ee, ou, speaking }, ...]
+```
+
+For in-character spoken lines in any language, pass `language` to `POST /api/npc/speak`:
+```ts
+const line = await fetch("/api/npc/speak", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    name: "Marcus Valerius",
+    persona: "Veteran Roman centurion inspecting the western gate.",
+    language: "la",
+    situation: "A legionary salutes as rain clears over the fort walls.",
+  }),
+}).then((r) => r.json());
+```

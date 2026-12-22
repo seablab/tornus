@@ -261,7 +261,8 @@ export function parseGroundingProbeJson(
 
 export function formatGroundingForExpander(
   bundle: PreBuildGroundingBundle | null | undefined,
-  mode: "world" | "wrap"
+  mode: "world" | "wrap",
+  capabilities?: TornusCapabilities | null
 ): string {
   if (!bundle) return "";
   const parts: string[] = [];
@@ -309,7 +310,14 @@ export function formatGroundingForExpander(
 
   if (mode === "world") {
     parts.push(
-      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear.`
+      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear. For large crowds (10+ agents) or non-English/Latin dialogue, also use \`POST /api/npc/decide-batch\` and \`POST /api/npc/tts\` (\`language: "la" | "cy" | "it" | "es" | "fr" | "en-us"\`).`
+    );
+  } else if (capabilities?.characterGlb || capabilities?.gltfModels || capabilities?.npcCrowd) {
+    parts.push(
+      `HOST-AGNOSTIC LIVING CHARACTERS, MULTILINGUAL VOICE & CROWD CONTRACT (Wrap/Connect Mode — Renderer-Independent):\n` +
+        `- NEVER hand-code crude box/cylinder stick-figure people or request mismatched Poly Haven props for humans! Instead, compile standard binary glTF 2.0 rigged characters via \`POST /api/tornus/character/compile\` (\`{ name, role, gender, heightMeters, garment: "armor" | "tunic" | "robe" | "frock_coat" | "suit_jacket" | "blazer" | "uniform" | "casual", headgear: "crest_helmet" | "galea" | "helmet" | "hood" | "stovepipe" | "fedora" | "none", primaryColor, secondaryColor, accentColor, language, animations: ["idle","walk","talk","salute"] }\`) -> returns same-origin \`glbUrl\` (and local \`diskPath\` for native engines) containing a 23-bone rigged PBR \`.glb\` with embedded animations loadable natively by ANY glTF 2.0 loader (custom WebGPU, Three.js, Blender, Unreal, Godot).\n` +
+        `- For autonomous crowds (legionaries, centurions, townsfolk, crews), drive up to 64 agents per tick via \`POST /api/npc/decide-batch\` (\`{ worldContext, agents: [{ id, name, role, persona, faction, rank, language, position, priorities, choices }], pointsOfInterest, generateDialogue }\`) -> single batched SubQ Snap call with calibrated non-cloned sampling, officer hierarchy awareness, social turn-taking, and staggered dwell timers.\n` +
+        `- For spoken dialogue & lip-sync in ANY language (including Classical Latin \`"la"\`, Welsh \`"cy"\`, Italian \`"it"\`, French \`"fr"\`, Spanish \`"es"\`, English \`"en-us"\`/\`"en-gb"\`, or raw IPA \`phonemes\`), call \`POST /api/npc/tts\` with \`format: "json"\` -> returns \`audioUrl\`, \`diskPath\`, and engine-neutral 30 fps \`visemes.frames\` (\`{ t, amplitude, jawOpen, aa, ee, ou, speaking }\`) plus \`POST /api/npc/speak\` with \`language\` for in-character lines.`
     );
   }
 
@@ -423,7 +431,14 @@ export function formatGroundingForExecutor(
 
   if (mode === "world") {
     parts.push(
-      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear.`
+      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear. For large crowds (10+ agents) or non-English/Latin dialogue, also use \`POST /api/npc/decide-batch\` and \`POST /api/npc/tts\` (\`language: "la" | "cy" | "it" | "es" | "fr" | "en-us"\`).`
+    );
+  } else if (capabilities?.characterGlb || capabilities?.gltfModels || capabilities?.npcCrowd) {
+    parts.push(
+      `HOST-AGNOSTIC LIVING CHARACTERS, MULTILINGUAL VOICE & CROWD CONTRACT (Wrap/Connect Mode — Renderer-Independent):\n` +
+        `- NEVER hand-code crude box/cylinder stick-figure people or request mismatched Poly Haven props for humans! Instead, compile standard binary glTF 2.0 rigged characters via \`POST /api/tornus/character/compile\` (\`{ name, role, gender, heightMeters, garment: "armor" | "tunic" | "robe" | "frock_coat" | "suit_jacket" | "blazer" | "uniform" | "casual", headgear: "crest_helmet" | "galea" | "helmet" | "hood" | "stovepipe" | "fedora" | "none", primaryColor, secondaryColor, accentColor, language, animations: ["idle","walk","talk","salute"] }\`) -> returns same-origin \`glbUrl\` (and local \`diskPath\` for native engines) containing a 23-bone rigged PBR \`.glb\` with embedded animations loadable natively by ANY glTF 2.0 loader (custom WebGPU, Three.js, Blender, Unreal, Godot).\n` +
+        `- For autonomous crowds (legionaries, centurions, townsfolk, crews), drive up to 64 agents per tick via \`POST /api/npc/decide-batch\` (\`{ worldContext, agents: [{ id, name, role, persona, faction, rank, language, position, priorities, choices }], pointsOfInterest, generateDialogue }\`) -> single batched SubQ Snap call with calibrated non-cloned sampling, officer hierarchy awareness, social turn-taking, and staggered dwell timers.\n` +
+        `- For spoken dialogue & lip-sync in ANY language (including Classical Latin \`"la"\`, Welsh \`"cy"\`, Italian \`"it"\`, French \`"fr"\`, Spanish \`"es"\`, English \`"en-us"\`/\`"en-gb"\`, or raw IPA \`phonemes\`), call \`POST /api/npc/tts\` with \`format: "json"\` -> returns \`audioUrl\`, \`diskPath\`, and engine-neutral 30 fps \`visemes.frames\` (\`{ t, amplitude, jawOpen, aa, ee, ou, speaking }\`) plus \`POST /api/npc/speak\` with \`language\` for in-character lines.`
     );
   }
 

@@ -13,7 +13,7 @@ import { KnowledgePipeline } from "../engine/knowledgePipeline";
 import { LookDevRunner, type LookDevStreamEvent } from "../engine/lookDevLoop";
 import { packWorldContext, packWrappedAppContext } from "../engine/packer";
 import { loadManifest, type MalleabilityTier } from "../engine/manifest";
-import { startProxyWrapServer } from "../engine/proxyWrap";
+import { startConnectApiBridge, startProxyWrapServer } from "../engine/proxyWrap";
 import { TornusSession } from "../engine/session";
 import { SnapClient } from "../engine/snapClient";
 import { SnapRouter } from "../engine/snapRouter";
@@ -81,8 +81,9 @@ Usage:
       Launch Mode 2: Wrap ANY existing Vite/web codebase (or proxy any framework dev server) so you can talk live features directly into it.
       Use --knowledge to proactively preload SDK source, platform docs, or domain corpora into leftover Layer 1 context.
 
-  tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--once "<prompt>"] [--lookdev <passes>] [--goal "<art direction>"] [--pathtrace] [--dry-run]
-      Launch Mode 3: Connect Tornus to ANY non-browser runtime (Python, Blender, Unreal, TUI, local service) speaking tornus.json + HttpHostAdapter!
+  tornus connect <target-app-dir> [--tier content|systems] [--knowledge <dir1,dir2>] [--specialist <dir1,dir2>] [--api-port <port>] [--once "<prompt>"] [--lookdev <passes>] [--goal "<art direction>"] [--pathtrace] [--dry-run]
+      Launch Mode 3: Connect Tornus to ANY non-browser runtime (Python, Blender, Unreal, Godot, TUI, local service) speaking tornus.json + HttpHostAdapter!
+      Pass --api-port <port> to expose Tornus's host-agnostic Character GLB, Multilingual TTS, Batched Snap Crowd, and Asset Bridge HTTP APIs locally.
 
   tornus lookdev [target-app-dir] [--passes 3] [--target-score 88] [--goal "<art direction>"] [--pathtrace] [--samples 32] [--target-module <name>] [--scenario courtyard|dam] [--max-usd 0.50] [--dry-run]
       Run the engine-agnostic closed-loop Look-Dev Refiner (renderProbe + deterministic/VLM Vision Critic + Keep-Best checkpoint rollback).
@@ -213,7 +214,7 @@ async function runWrap(args: string[]): Promise<void> {
  */
 async function runConnect(args: string[]): Promise<void> {
   const flagValues = new Set([
-    ...["--max-tokens", "--knowledge", "--tier", "--once", "--lookdev", "--goal", "--samples", "--target-module", "--max-usd"]
+    ...["--max-tokens", "--knowledge", "--tier", "--once", "--api-port", "--lookdev", "--goal", "--samples", "--target-module", "--max-usd"]
       .map((f) => parseFlag(args, f))
       .filter((v): v is string => Boolean(v)),
     ...parseAllFlags(args, "--specialist"),
@@ -231,6 +232,7 @@ async function runConnect(args: string[]): Promise<void> {
   const specialistBanks = parseSpecialistBanks(args);
   const initialTier = parseTierFlag(args);
   const onceInstruction = parseFlag(args, "--once");
+  const apiPortFlag = parseFlag(args, "--api-port");
   const lookdevPassesFlag = parseFlag(args, "--lookdev");
   const lookdevGoalFlag = parseFlag(args, "--goal");
   const lookdevPathtrace = args.includes("--pathtrace");
@@ -248,9 +250,27 @@ async function runConnect(args: string[]): Promise<void> {
   const lookDevRunner = new LookDevRunner(session, visionCritic);
   if (initialTier) session.setTier(initialTier);
 
+  const apiBridge =
+    apiPortFlag !== undefined
+      ? await startConnectApiBridge({
+          port: Number(apiPortFlag) || 0,
+          repoRoot,
+          targetDir,
+          targetMaxTokens: maxTokens,
+          knowledgePaths,
+          specialistBanks,
+          initialTier,
+        })
+      : null;
+
   console.log(
     `\n[Tornus CONNECT] App=${packed.manifest?.name ?? path.basename(targetDir)} | Adapter=${adapter.kind} | Tier=${session.getTier()} | Packed ${packed.totalFiles} files (~${packed.estTokens.toLocaleString()} tok)`
   );
+  if (apiBridge) {
+    console.log(
+      `[Tornus CONNECT] Host-Agnostic API Bridge: ${apiBridge.url} (/api/tornus/character/compile, /api/npc/tts, /api/npc/decide-batch, /api/tornus/assets/*)`
+    );
+  }
   if (packed.manifest?.verify?.command) {
     console.log(`[Tornus CONNECT] Verifier: ${packed.manifest.verify.command}`);
   }
@@ -310,6 +330,7 @@ async function runConnect(args: string[]): Promise<void> {
 
   if (onceInstruction) {
     await runTurn(onceInstruction);
+    if (apiBridge) await apiBridge.close();
     session.destroy();
     return;
   }
@@ -356,6 +377,7 @@ async function runConnect(args: string[]): Promise<void> {
       },
       logLookDevEvent
     );
+    if (apiBridge) await apiBridge.close();
     session.destroy();
     return;
   }
@@ -405,6 +427,7 @@ async function runConnect(args: string[]): Promise<void> {
     rl.prompt();
   }
   rl.close();
+  if (apiBridge) await apiBridge.close();
   session.destroy();
 }
 

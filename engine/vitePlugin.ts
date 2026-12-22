@@ -5,7 +5,9 @@ import type { Plugin, ViteDevServer } from "vite";
 import { createHostAdapter, ViteBrowserAdapter, type RenderProbeResult } from "./adapter";
 import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProviderId, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
+import { TornusCharacterCompiler, type CharacterCompileRequest } from "./characterCompiler";
 import { loadTornusConfig } from "./config";
+import { TornusCrowdEngine, type CrowdDecideBatchRequest } from "./crowdEngine";
 import { GeoPipeline } from "./geoPipeline";
 import { exportStandaloneWorldHtml } from "./htmlExporter";
 import { buildHudScript } from "./hudInject";
@@ -197,6 +199,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   };
   const assets = new AssetBridge(packed.rootDir);
   const ttsEngine = new TornusTtsEngine(packed.rootDir);
+  const characterCompiler = new TornusCharacterCompiler(packed.rootDir, assets);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
   const sharedRooms = new SharedRoomHub();
@@ -295,6 +298,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   }
 
   const dialogueClient = new SavantClient(cfg);
+  const crowdEngine = new TornusCrowdEngine(snapClient, dialogueClient);
 
   const fabricSt = cacheFabric.hasBanks() ? cacheFabric.getStatus(packed.estTokens) : null;
   const specTag = fabricSt
@@ -1625,6 +1629,47 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           }
           return;
         }
+        // Host-agnostic binary glTF 2.0 (.glb) rigged character compiler (works across Three.js, WebGPU, Blender, Unreal, Godot)
+        if (pathname === "/api/tornus/character/compile" && req.method === "POST") {
+          try {
+            const body = (await readJsonBody(req)) as CharacterCompileRequest;
+            const compiled = await characterCompiler.compile(body ?? {});
+            sendJson(res, 200, compiled);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/character/glb/") && (req.method === "GET" || req.method === "HEAD")) {
+          try {
+            const fileName = pathname.slice("/api/tornus/character/glb/".length);
+            const file = characterCompiler.resolveCachedGlb(fileName);
+            if (!file) {
+              sendJson(res, 404, { error: "Compiled character GLB not found." });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "model/gltf-binary");
+            res.setHeader("Content-Length", String(file.size));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/character/")) {
+          const isTraversal = /(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(rawUrl);
+          sendJson(res, isTraversal ? 400 : 404, {
+            error: isTraversal ? "Path traversal rejected by Character Compiler." : "Unknown character compiler route.",
+          });
+          return;
+        }
         if (pathname === "/api/tornus/assets/pack" && req.method === "POST") {
           try {
             const body = await readJsonBody(req);
@@ -1671,7 +1716,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
-        // SubQ Snap (/v1/systemone) real-time calibrated NPC decision cortex
+        // SubQ Snap (/v1/systemone) real-time calibrated NPC decision cortex (single agent)
         if (pathname === "/api/npc/decide" && req.method === "POST") {
           try {
             const body = await readJsonBody(req);
@@ -1688,24 +1733,45 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
-        // Short in-character NPC dialogue endpoint (stateless small prompt so it stays fast!)
+        // Host-agnostic Batched SubQ Snap Crowd Decision & Social Coordination Cortex (up to 64 agents per call)
+        if (pathname === "/api/npc/decide-batch" && req.method === "POST") {
+          try {
+            const body = (await readJsonBody(req)) as CrowdDecideBatchRequest;
+            if (!Array.isArray(body?.agents)) {
+              sendJson(res, 400, { error: "Provide an `agents` array for /api/npc/decide-batch." });
+              return;
+            }
+            const result = await crowdEngine.decideBatch(body);
+            sendJson(res, 200, result);
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // Short in-character NPC dialogue endpoint (stateless small prompt so it stays fast; supports multilingual/Latin!)
         if (pathname === "/api/npc/speak" && req.method === "POST") {
           try {
             const body = await readJsonBody(req);
             const name = String(body.name ?? "Character");
             const persona = String(body.persona ?? "");
+            const language = typeof body.language === "string" ? body.language.trim() : "";
             const knowledgeText = String(body.knowledge ?? "").slice(0, 24_000);
             const situation = String(body.situation ?? "");
             const recent = Array.isArray(body.recentDialogue)
               ? body.recentDialogue.slice(-6).map(String).join("\n")
               : "";
+            const langInstruction =
+              language && !/^en(-us|-gb)?$/i.test(language)
+                ? ` Speak strictly in ${language === "la" ? "Classical Latin" : language === "la-eccl" ? "Ecclesiastical Latin" : language === "cy" ? "Welsh" : language} with no English translation or parentheses.`
+                : "";
 
             const t0 = performance.now();
             const reply = await dialogueClient.chatStream(
               [
                 {
                   role: "system",
-                  content: `You are roleplaying ${name} inside a live interactive world. Stay strictly in character, grounded in the provided historical/biographical context. Respond with 1–2 punchy, memorable spoken sentences (under 32 words total). Output ONLY the spoken line with no quotes or stage directions.`,
+                  content: `You are roleplaying ${name} inside a live interactive world. Stay strictly in character, grounded in the provided historical/biographical context. Respond with 1–2 punchy, memorable spoken sentences (under 32 words total).${langInstruction} Output ONLY the spoken line with no quotes or stage directions.`,
                 },
                 {
                   role: "user",
@@ -1729,6 +1795,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             );
             sendJson(res, 200, {
               text: reply.content.trim().replace(/^["']|["']$/g, "") || "...",
+              language: language || "en-us",
               latencyMs: Math.round(performance.now() - t0),
               model: reply.model,
             });
@@ -1743,11 +1810,43 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           return;
         }
 
-        // Local-first neural TTS (/api/npc/tts -> WAV audio via Kokoro-82M or optional cloud provider)
+        // Local-first multilingual neural TTS (/api/npc/tts -> WAV audio + engine-neutral viseme timeline JSON)
         if (pathname === "/api/npc/voices" && req.method === "GET") {
           sendJson(res, 200, {
             provider: "kokoro",
             voices: ttsEngine.listVoices(),
+            languages: ttsEngine.listLanguages(),
+          });
+          return;
+        }
+
+        if (pathname.startsWith("/api/npc/tts/cache/") && (req.method === "GET" || req.method === "HEAD")) {
+          try {
+            const fileName = pathname.slice("/api/npc/tts/cache/".length);
+            const file = ttsEngine.resolveCachedFile(fileName);
+            if (!file) {
+              sendJson(res, 404, { error: "Cached TTS artifact not found." });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader("Content-Type", file.contentType);
+            res.setHeader("Content-Length", String(file.size));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/npc/tts/")) {
+          const isTraversal = /(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(rawUrl);
+          sendJson(res, isTraversal ? 400 : 404, {
+            error: isTraversal ? "Path traversal rejected by TTS Engine." : "Unknown TTS route.",
           });
           return;
         }
@@ -1756,24 +1855,55 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
           try {
             const body = await readJsonBody(req);
             const text = String(body.text ?? "").trim();
-            if (!text) {
-              sendJson(res, 400, { error: "Provide non-empty `text` for neural TTS synthesis." });
+            const phonemes = typeof body.phonemes === "string" ? body.phonemes.trim() : undefined;
+            if (!text && !phonemes) {
+              sendJson(res, 400, { error: "Provide non-empty `text` or `phonemes` for neural TTS synthesis." });
               return;
             }
             const synth = await ttsEngine.synthesize({
               text,
+              phonemes,
+              language: typeof body.language === "string" ? body.language : undefined,
               voice: typeof body.voice === "string" ? body.voice : undefined,
               voiceBlend: Array.isArray(body.voiceBlend) ? body.voiceBlend : undefined,
               voiceStyle: typeof body.voiceStyle === "string" ? body.voiceStyle : undefined,
               character: typeof body.character === "string" ? body.character : undefined,
               rate: typeof body.rate === "number" ? body.rate : undefined,
+              visemeFps: typeof body.visemeFps === "number" ? body.visemeFps : undefined,
             });
+            const wantsJson =
+              String(body.format ?? "").toLowerCase() === "json" ||
+              String(req.headers.accept ?? "").toLowerCase().includes("application/json");
+            if (wantsJson) {
+              sendJson(res, 200, {
+                ok: true,
+                hash: synth.hash,
+                audioUrl: synth.audioUrl,
+                diskPath: synth.diskPath,
+                visemesUrl: synth.visemesUrl,
+                provider: synth.provider,
+                voiceLabel: synth.voiceLabel,
+                language: synth.language,
+                ...(synth.phonemes ? { phonemes: synth.phonemes } : {}),
+                sampleRate: synth.sampleRate,
+                durationSec: synth.durationSec,
+                cached: synth.cached,
+                latencyMs: synth.latencyMs,
+                visemes: synth.visemes,
+              });
+              return;
+            }
             res.statusCode = 200;
             res.setHeader("Content-Type", "audio/wav");
             res.setHeader("Content-Length", String(synth.wavBuffer.length));
             res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
             res.setHeader("X-Tornus-Tts-Provider", synth.provider);
             res.setHeader("X-Tornus-Tts-Voice", synth.voiceLabel);
+            res.setHeader("X-Tornus-Tts-Language", synth.language);
+            res.setHeader("X-Tornus-Tts-Duration-Sec", String(synth.durationSec));
+            res.setHeader("X-Tornus-Audio-Url", synth.audioUrl);
+            res.setHeader("X-Tornus-Visemes-Url", synth.visemesUrl);
             res.setHeader("X-Tornus-Tts-Cached", synth.cached ? "1" : "0");
             res.setHeader("X-Tornus-Tts-Latency-Ms", String(synth.latencyMs));
             res.end(synth.wavBuffer);

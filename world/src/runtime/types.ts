@@ -1081,6 +1081,10 @@ export interface SpeakOptions {
   voiceStyle?: string;
   /** Character name/role hint for automatic distinct voice casting (e.g. `"Abraham Lincoln"`, `"stand-up comedian"`). */
   character?: string;
+  /** Optional language tag (`"en-us"`, `"en-gb"`, `"la"`, `"la-eccl"`, `"cy"`, `"it"`, `"es"`, `"fr"`, `"pt"`, `"de"`). */
+  language?: string;
+  /** Optional explicit Kokoro-compatible IPA phoneme string. */
+  phonemes?: string;
   /** Attach 3D HRTF spatial audio directly to this moving Object3D (tracks its live world position each frame). */
   sourceObject?: THREE.Object3D;
   /** Static 3D world position for HRTF spatial audio when no `sourceObject` is given. */

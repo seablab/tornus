@@ -1193,6 +1193,8 @@ export function createTornusAudio(): TornusAudio {
                 voiceBlend: opts?.voiceBlend,
                 voiceStyle: opts?.voiceStyle,
                 character: opts?.character ?? opts?.humanoid?.group?.name,
+                language: opts?.language,
+                phonemes: opts?.phonemes,
                 rate: opts?.rate,
               }),
               signal: abortCtrl.signal,
