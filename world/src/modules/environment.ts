@@ -39,118 +39,6 @@ function createSoftBokehSprite(): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-DPI alpha-cutout Mediterranean olive/oak botanical leaf-sprig cluster texture (casts real dappled leaf shadows!). */
-function createBotanicalLeafSprigTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext("2d")!;
-  ctx.clearRect(0, 0, 256, 256);
-
-  // Twigs
-  ctx.strokeStyle = "#483a2b";
-  ctx.lineWidth = 3.2;
-  ctx.lineCap = "round";
-  const branches: Array<[number, number, number, number]> = [
-    [128, 244, 128, 38],
-    [128, 185, 62, 118],
-    [128, 170, 196, 108],
-    [128, 115, 72, 58],
-    [128, 105, 184, 54],
-  ];
-  for (const [x0, y0, x1, y1] of branches) {
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.quadraticCurveTo((x0 + x1) * 0.5 + 6, (y0 + y1) * 0.5, x1, y1);
-    ctx.stroke();
-  }
-
-  // Cluster of 42 lanceolate Mediterranean olive/laurel leaves with sunlit top & silvery-sage underside variation
-  let s = 9187;
-  const rnd = () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-  const palette = ["#475f36", "#587242", "#68824e", "#3d532e", "#768e5a"];
-  for (let i = 0; i < 46; i++) {
-    const t = rnd();
-    const ang = rnd() * Math.PI * 2;
-    const rad = 18 + Math.pow(t, 0.7) * 86;
-    const cx = 128 + Math.cos(ang) * rad * 0.92;
-    const cy = 126 + Math.sin(ang) * rad * 0.88;
-    const leafLen = 20 + rnd() * 15;
-    const leafW = 6.5 + rnd() * 4.2;
-    const rot = Math.atan2(cy - 148, cx - 128) + (rnd() - 0.5) * 0.9;
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(rot);
-    ctx.fillStyle = palette[i % palette.length];
-    ctx.beginPath();
-    ctx.ellipse(0, 0, leafLen, leafW, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Subtle central midrib vein
-    ctx.strokeStyle = "rgba(188, 204, 152, 0.36)";
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(-leafLen * 0.75, 0);
-    ctx.lineTo(leafLen * 0.75, 0);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Build a crossed 3-plane botanical sprig cluster card so foliage has full 3D volume from every angle. */
-function createCrossedSprigGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const planes = [
-    { yaw: 0, tilt: 0.22 },
-    { yaw: 2.094, tilt: -0.18 },
-    { yaw: 4.188, tilt: 0.25 },
-  ];
-  let base = 0;
-  const hw = 0.72;
-  for (const pl of planes) {
-    const cy = Math.cos(pl.yaw);
-    const sy = Math.sin(pl.yaw);
-    const ct = Math.cos(pl.tilt);
-    const st = Math.sin(pl.tilt);
-    const corners: Array<[number, number, number, number]> = [
-      [-hw, -hw * 0.2, 0, 0],
-      [hw, -hw * 0.2, 1, 0],
-      [hw, hw * 1.5, 1, 1],
-      [-hw, hw * 1.5, 0, 1],
-    ];
-    for (const [lx, ly, u, v] of corners) {
-      const ty = ly * ct;
-      const tz = ly * st;
-      const rx = lx * cy - tz * sy;
-      const rz = lx * sy + tz * cy;
-      positions.push(rx, ty, rz);
-      // Outward hemispherical normal for soft lush canopy shading!
-      const nVec = new THREE.Vector3(rx, ty + 0.65, rz).normalize();
-      normals.push(nVec.x, nVec.y, nVec.z);
-      uvs.push(u, v);
-    }
-    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    base += 4;
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return geo;
-}
-
 /** Build a classical 20-flute carved Doric/Tuscan column shaft geometry for crisp grazing sunlight flutes. */
 function createFlutedShaftGeometry(
   topRadius: number,
@@ -381,7 +269,9 @@ export const environmentModule: WorldModule = {
     grassMesh.instanceMatrix.needsUpdate = true;
     scope.addObject(grassMesh);
 
-    // 4. GPU-Instanced Alpha-Cutout Mediterranean Olive Trees & Real Photogrammetry Mossy Boulders!
+    // 4. Curved-Branch Volumetric Mediterranean Olive & Oak Trees + Real Photogrammetry CC0 Shrubs & Boulders!
+    // Uses Layer-1 botanical trees (multi-order curved boughs, volumetric canopy normals, sky-visibility AO, shared TSL wind)
+    // paired with lightweight scanned Poly Haven CC0 shrubs (shrub_03 / shrub_02, <800 KB) — zero primitive Y-stick cylinders!
     const treeGroup = new THREE.Group();
     treeGroup.name = "meadow_perimeter_trees";
     scope.addObject(treeGroup);
@@ -400,78 +290,31 @@ export const environmentModule: WorldModule = {
       { angle: 5.82, r: 23.4, scale: 1.02, yaw: 0.7 },
     ];
 
-    const barkMat = runtime.materials.createDressedStoneMaterial({
-      baseColor: "#5b4b3c",
-      mortarColor: "#382d23",
-      blockSize: [0.18, 0.95],
-      polish: 0.05,
-      weathering: 0.48,
-    });
-    const sprigTex = createBotanicalLeafSprigTexture();
-    const sprigMat = new THREE.MeshStandardMaterial({
-      map: sprigTex,
-      alphaTest: 0.42,
-      side: THREE.DoubleSide,
-      roughness: 0.76,
-      metalness: 0.0,
-    });
-    const sprigGeo = createCrossedSprigGeometry();
-    const sprigsPerTree = 34;
-    const sprigInstanced = new THREE.InstancedMesh(sprigGeo, sprigMat, treeSpots.length * sprigsPerTree);
-    sprigInstanced.name = "meadow_olive_canopies";
-    sprigInstanced.castShadow = true;
-    sprigInstanced.receiveShadow = true;
-
-    let sprigIdx = 0;
+    const createdTrees: Array<{ dispose(): void }> = [];
     for (let ti = 0; ti < treeSpots.length; ti++) {
       const spot = treeSpots[ti];
       const tx = Math.cos(spot.angle) * spot.r;
       const tz = Math.sin(spot.angle) * spot.r;
-      const ty = sampleTerrainHeight(tx, tz) - 0.1;
-
-      // Gnarled main trunk + 3 spreading primary boughs
-      const trunkRoot = new THREE.Group();
-      trunkRoot.name = `meadow_tree_trunk_${ti + 1}`;
-      trunkRoot.position.set(tx, ty, tz);
-      trunkRoot.rotation.y = spot.yaw;
-      trunkRoot.scale.setScalar(spot.scale);
-
-      const mainTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 2.25, 10), barkMat);
-      mainTrunk.position.y = 1.1;
-      mainTrunk.rotation.z = 0.07;
-      mainTrunk.castShadow = true;
-      mainTrunk.receiveShadow = true;
-      trunkRoot.add(mainTrunk);
-
-      const boughs: Array<[number, number, number, number, number]> = [
-        [-0.45, 2.35, 0.25, 0.52, -0.28],
-        [0.48, 2.42, -0.22, -0.48, 0.24],
-        [0.08, 2.50, 0.45, 0.12, 0.46],
-      ];
-      for (const [bx, by, bz, rz, rx] of boughs) {
-        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.16, 1.45, 8), barkMat);
-        bough.position.set(bx, by, bz);
-        bough.rotation.set(rx, 0, rz);
-        bough.castShadow = true;
-        trunkRoot.add(bough);
-      }
-      treeGroup.add(trunkRoot);
-
-      // Populate dense organic 3D alpha-cutout olive leaf crown
-      for (let si = 0; si < sprigsPerTree; si++) {
-        const ca = rand() * Math.PI * 2;
-        const cr = Math.pow(rand(), 0.55) * 1.95 * spot.scale;
-        const ch = (2.45 + Math.sin((si / sprigsPerTree) * Math.PI) * 1.45 + (rand() - 0.5) * 0.65) * spot.scale;
-        dummy.position.set(tx + Math.cos(ca) * cr, ty + ch, tz + Math.sin(ca) * cr);
-        dummy.rotation.set((rand() - 0.5) * 0.45, rand() * Math.PI * 2, (rand() - 0.5) * 0.45);
-        const ss = (0.78 + rand() * 0.52) * spot.scale;
-        dummy.scale.set(ss, ss, ss);
-        dummy.updateMatrix();
-        sprigInstanced.setMatrixAt(sprigIdx++, dummy.matrix);
-      }
+      const ty = sampleTerrainHeight(tx, tz) - 0.12;
+      const species = ti % 3 === 0 ? "oak" : "olive";
+      const tree = runtime.foliage.createTree({
+        species,
+        height: (species === "oak" ? 6.6 : 5.4) * spot.scale,
+        seed: 101 + ti * 23,
+        lod: 1,
+        windStrength: 0.34,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      tree.group.name = `meadow_tree_${species}_${ti + 1}`;
+      tree.group.position.set(tx, ty, tz);
+      tree.group.rotation.y = spot.yaw;
+      treeGroup.add(tree.group);
+      createdTrees.push(tree);
     }
-    sprigInstanced.instanceMatrix.needsUpdate = true;
-    treeGroup.add(sprigInstanced);
+    scope.onCleanup(() => {
+      for (const t of createdTrees) t.dispose();
+    });
 
     const rockSpots: Array<{ angle: number; r: number; scale: number; yaw: number }> = [
       { angle: 0.22, r: 16.4, scale: 1.15, yaw: 0.5 },
@@ -482,10 +325,21 @@ export const environmentModule: WorldModule = {
       { angle: 5.98, r: 17.0, scale: 0.90, yaw: 5.0 },
     ];
 
-    // Load locally cached real photogrammetry CC0 mossy boulders & ground rock PBR maps (zero network errors, unique node names!)
+    const shrubSpots: Array<{ angle: number; r: number; scale: number; yaw: number; variant: 0 | 1 }> = [
+      { angle: 0.62, r: 16.5, scale: 1.25, yaw: 0.8, variant: 0 },
+      { angle: 1.18, r: 17.2, scale: 1.15, yaw: 2.6, variant: 1 },
+      { angle: 2.22, r: 16.8, scale: 1.32, yaw: 4.0, variant: 0 },
+      { angle: 3.18, r: 17.0, scale: 1.22, yaw: 1.1, variant: 1 },
+      { angle: 4.34, r: 16.6, scale: 1.28, yaw: 5.4, variant: 0 },
+      { angle: 5.52, r: 16.9, scale: 1.18, yaw: 2.2, variant: 1 },
+    ];
+
+    // Load locally cached real photogrammetry CC0 mossy boulders, real scanned shrubs (<800KB each!), & ground rock PBR maps
     void (async () => {
-      const [rockAsset, groundPbr] = await Promise.all([
+      const [rockAsset, shrubA, shrubB, groundPbr] = await Promise.all([
         runtime.assets.loadModel("rock_moss_set_02", { maxDimension: 2.3, groundBase: true }).catch(() => null),
+        runtime.assets.loadModel("shrub_03", { maxDimension: 1.55, groundBase: true }).catch(() => null),
+        runtime.assets.loadModel("shrub_02", { maxDimension: 1.75, groundBase: true }).catch(() => null),
         runtime.assets.loadPBRMaterial("dry_ground_rocks", { resolution: "1k" }).catch(() => null),
       ]);
       if (disposed) return;
@@ -506,6 +360,25 @@ export const environmentModule: WorldModule = {
           clone.scale.multiplyScalar(rs.scale);
           treeGroup.add(clone);
         }
+      }
+
+      const shrubModels = [shrubA, shrubB];
+      for (let si = 0; si < shrubSpots.length; si++) {
+        const ss = shrubSpots[si];
+        const src = shrubModels[ss.variant] ?? shrubA ?? shrubB;
+        if (!src) continue;
+        const clone = src.group.clone(true);
+        let subIdx = 0;
+        clone.traverse((node) => {
+          node.name = `meadow_scanned_shrub_${si + 1}_${subIdx++}`;
+        });
+        const sx = Math.cos(ss.angle) * ss.r;
+        const sz = Math.sin(ss.angle) * ss.r;
+        const sy = sampleTerrainHeight(sx, sz) - 0.06;
+        clone.position.set(sx, sy, sz);
+        clone.rotation.y = ss.yaw;
+        clone.scale.multiplyScalar(ss.scale);
+        treeGroup.add(clone);
       }
 
       if (groundPbr && (groundPbr.map || groundPbr.normalMap)) {

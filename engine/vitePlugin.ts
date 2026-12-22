@@ -16,6 +16,8 @@ import { IntentClarifier } from "./intentClarifier";
 import { KnowledgePipeline } from "./knowledgePipeline";
 import { LookDevRunner, type LookDevRunReport } from "./lookDevLoop";
 import { resolveAppCapabilities, type MalleabilityTier } from "./manifest";
+import { TornusMesh3dGenerator, type Mesh3dGenerateRequest } from "./meshGenerator";
+import { FIDELITY_PROFILES, type FidelityProfile } from "./preBuildGrounding";
 import { packWorldContext, packWrappedAppContext, type PackedContext } from "./packer";
 import { SavantClient } from "./savantClient";
 import { TornusSession, type GuardrailsMode } from "./session";
@@ -198,6 +200,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
     return trimmed;
   };
   const assets = new AssetBridge(packed.rootDir);
+  const mesh3d = new TornusMesh3dGenerator(packed.rootDir, { assets });
   const ttsEngine = new TornusTtsEngine(packed.rootDir);
   const characterCompiler = new TornusCharacterCompiler(packed.rootDir, assets);
   const knowledge = new KnowledgePipeline(options.repoRoot);
@@ -442,6 +445,37 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const mode: GuardrailsMode = body?.mode === "relaxed" ? "relaxed" : "auto";
             const status = session.setGuardrails(mode);
             sendJson(res, 200, { guardrails: mode, status });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
+        // User-controlled Visual Fidelity & Performance Profile (zero KV-cache bust)
+        if (pathname === "/api/tornus/fidelity" && req.method === "GET") {
+          const active = session.getFidelityProfile();
+          sendJson(res, 200, {
+            fidelityProfile: active,
+            spec: FIDELITY_PROFILES[active],
+            profiles: FIDELITY_PROFILES,
+          });
+          return;
+        }
+        if (pathname === "/api/tornus/fidelity" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const raw = String(body?.profile ?? "").trim().toLowerCase();
+            if (raw !== "performance" && raw !== "balanced" && raw !== "cinematic") {
+              sendJson(res, 400, { error: 'profile must be "performance", "balanced", or "cinematic".' });
+              return;
+            }
+            const profile = raw as FidelityProfile;
+            const status = session.setFidelityProfile(profile);
+            sendJson(res, 200, {
+              fidelityProfile: profile,
+              spec: FIDELITY_PROFILES[profile],
+              status,
+            });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }
@@ -1573,6 +1607,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               rawProv === "ambientcg" ||
               rawProv === "paintedworlds" ||
               rawProv === "wikimedia" ||
+              rawProv === "smithsonian" ||
               rawProv === "cmu-mocap" ||
               rawProv === "makehuman"
                 ? rawProv
@@ -1599,6 +1634,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               rawProv === "ambientcg" ||
               rawProv === "paintedworlds" ||
               rawProv === "wikimedia" ||
+              rawProv === "smithsonian" ||
               rawProv === "cmu-mocap" ||
               rawProv === "makehuman"
                 ? rawProv
@@ -1613,6 +1649,73 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               maxPolycount,
             });
             sendJson(res, 200, bundle);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/assets/generate-3d/status" && req.method === "GET") {
+          sendJson(res, 200, mesh3d.getStatus());
+          return;
+        }
+        if (pathname === "/api/tornus/assets/generate-3d" && req.method === "POST") {
+          try {
+            const body = (await readJsonBody(req)) as Mesh3dGenerateRequest;
+            if (!String(body?.prompt ?? "").trim()) {
+              sendJson(res, 400, { error: "Missing non-empty prompt for 3D mesh generation." });
+              return;
+            }
+            const out = await mesh3d.generate(body);
+            sendJson(res, out.ok ? 200 : out.configured ? 502 : 503, out);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/assets/generated-3d/") && (req.method === "GET" || req.method === "HEAD")) {
+          try {
+            const fileName = pathname.slice("/api/tornus/assets/generated-3d/".length);
+            const file = mesh3d.resolveCachedGlb(fileName);
+            if (!file) {
+              sendJson(res, 404, { error: "Generated 3D GLB not found." });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "model/gltf-binary");
+            res.setHeader("Content-Length", String(file.size));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/character/community/search" && req.method === "GET") {
+          try {
+            const q = parsedUrl.searchParams.get("q") ?? "";
+            const rawType = (parsedUrl.searchParams.get("type") ?? "any").toLowerCase();
+            const type =
+              rawType === "clothes" || rawType === "skin" || rawType === "hair" || rawType === "shoes"
+                ? rawType
+                : "any";
+            const limit = Number(parsedUrl.searchParams.get("limit") ?? 8) || 8;
+            const hits = await assets.searchMakeHumanCommunityAssets(q, { type, limit });
+            sendJson(res, 200, { query: q, type, hits });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname === "/api/tornus/character/community/resolve" && req.method === "POST") {
+          try {
+            const body = await readJsonBody(req);
+            const resolved = await assets.resolveMakeHumanCommunityAsset(String(body?.id ?? ""));
+            sendJson(res, 200, resolved);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

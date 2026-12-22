@@ -10,6 +10,7 @@ export type AssetProviderId =
   | "ambientcg"
   | "paintedworlds"
   | "wikimedia"
+  | "smithsonian"
   | "cmu-mocap"
   | "makehuman";
 
@@ -130,6 +131,10 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
   "commons.wikimedia.org",
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
+  "3d-api.si.edu",
+  "www.makehumancommunity.org",
+  "files.makehumancommunity.org",
+  "static.makehumancommunity.org",
   "huggingface.co",
   "kennethfal-painted-worlds.static.hf.space",
   "cas-bridge.xethub.hf.co",
@@ -242,6 +247,73 @@ export interface CmuMotionCatalogEntry {
   description: string;
   subjectSummary: string;
 }
+
+export interface MakeHumanCommunityAssetEntry {
+  id: string;
+  title: string;
+  type: "clothes" | "skin" | "material" | "target" | "pose" | "expression" | "proxy" | "rig" | "model";
+  category: string;
+  description: string;
+  author: string;
+  license: string;
+  files: Record<string, string>;
+}
+
+export interface MakeHumanCommunityAssetHit {
+  id: string;
+  title: string;
+  type: MakeHumanCommunityAssetEntry["type"];
+  category: string;
+  author: string;
+  license: string;
+  hasMhclo: boolean;
+  hasObj: boolean;
+  hasDiffuse: boolean;
+  score: number;
+}
+
+export interface ResolvedMakeHumanCommunityAsset {
+  id: string;
+  title: string;
+  type: MakeHumanCommunityAssetEntry["type"];
+  category: string;
+  license: string;
+  attribution: string;
+  cached: boolean;
+  diskPaths: {
+    obj?: string;
+    mhclo?: string;
+    mhmat?: string;
+    diffuse?: string;
+    normals?: string;
+  };
+  urls: {
+    obj?: string;
+    mhclo?: string;
+    mhmat?: string;
+    diffuse?: string;
+    normals?: string;
+  };
+  errors: Record<string, string>;
+}
+
+const MH_NSFW_DENY_RE =
+  /\b(genital\w*|vulva|penis|phall\w*|nude|naked|nipple\w*|breast\w*|lingerie|bra|panties|thong|bikini|underwear|underpant\w*|sexy|bdsm|slave|fetish|erotic|nsfw|porn\w*|pubic|topless|corset|swimsuit|stripper|crotch|anatomic\w*\s+sex|adult\s+only|g-string|boob\w*)\b/i;
+
+/** Strict SFW + CC0 license filter for MakeHuman Community assets so only clean public-domain assets surface. */
+export function isMakeHumanCommunityAssetSfw(entry: {
+  title?: string;
+  category?: string;
+  description?: string;
+  license?: string;
+}): boolean {
+  if (!String(entry.license ?? "").toLowerCase().includes("cc0")) return false;
+  const hay = `${entry.title ?? ""} ${entry.category ?? ""} ${entry.description ?? ""}`;
+  return !MH_NSFW_DENY_RE.test(hay);
+}
+
+const SMITHSONIAN_HINT_RE =
+  /\b(museum|smithsonian|historical|ancient|roman|greek|medieval|viking|samurai|knight|helmet|armor|armour|cuirass|sword|shield|bust|statue|sculpture|fossil|skeleton|artifact|artefact|cannon|musket|amphora|urn|column\s+capital|relief|coin)\b/i;
 
 export interface CharacterBaseBundle {
   provider: "makehuman";
@@ -959,6 +1031,16 @@ export class AssetBridge {
     fetchedAt: number;
     entries: CmuMotionCatalogEntry[];
   } | null = null;
+  private mhCommunityCatalogCache: {
+    fetchedAt: number;
+    entries: MakeHumanCommunityAssetEntry[];
+    byId: Map<string, MakeHumanCommunityAssetEntry>;
+  } | null = null;
+  private readonly smithsonianQueryCache = new Map<
+    string,
+    { fetchedAt: number; hits: Array<AssetSearchHit & { glbUrl: string }> }
+  >();
+  private readonly smithsonianUrlById = new Map<string, { title: string; glbUrl: string }>();
 
   constructor(rootDir: string) {
     this.cacheRoot = path.join(rootDir, ".tornus-cache", "assets");
@@ -992,6 +1074,13 @@ export class AssetBridge {
         name: "Wikimedia Commons (Open CC / Public Domain Images)",
         kinds: ["image"],
         license: "CC / Public Domain (attribution included)",
+        requiresKey: false,
+      },
+      {
+        id: "smithsonian",
+        name: "Smithsonian Open Access 3D (CC0 Museum-Scanned GLB Models)",
+        kinds: ["model"],
+        license: "CC0 1.0 Public Domain",
         requiresKey: false,
       },
       {
@@ -1145,6 +1234,10 @@ export class AssetBridge {
       return this.searchCmuMotions(cleanQuery || "walk", clampedLimit);
     }
 
+    if (kind === "model" && provider === "smithsonian") {
+      return this.searchSmithsonianModels(cleanQuery || "helmet", clampedLimit);
+    }
+
     if (kind === "texture" && provider === "ambientcg") {
       return this.searchAmbientCgTextures(cleanQuery || "stone", clampedLimit);
     }
@@ -1201,6 +1294,23 @@ export class AssetBridge {
         hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
       } catch {
         // Keep Poly Haven results if AmbientCG is momentarily unreachable
+      }
+    }
+
+    // When Poly Haven has weak/no 3D model hits on historical/museum queries, supplement from Smithsonian Open Access 3D (CC0)!
+    if (
+      kind === "model" &&
+      provider === "auto" &&
+      cleanQuery &&
+      (hits.length === 0 || (hits[0]?.score ?? 0) < 28) &&
+      SMITHSONIAN_HINT_RE.test(cleanQuery)
+    ) {
+      try {
+        const siHits = await this.searchSmithsonianModels(cleanQuery, clampedLimit);
+        hits.push(...siHits);
+        hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
+      } catch {
+        // Non-fatal if Smithsonian API is momentarily unreachable
       }
     }
 
@@ -1741,6 +1851,10 @@ export class AssetBridge {
       return this.resolveCmuMotion(opts.id, opts.query);
     }
 
+    if (kind === "model" && opts.provider === "smithsonian") {
+      return this.resolveSmithsonianModel(opts.id, opts.query);
+    }
+
     if (kind === "texture" && opts.provider === "ambientcg") {
       let acgId = (opts.id ?? "").trim();
       if (!acgId) {
@@ -1783,6 +1897,9 @@ export class AssetBridge {
       meta = hits[0];
       if (meta.provider === "ambientcg" && kind === "texture") {
         return this.resolveAmbientCgTexture(meta.id, resolution);
+      }
+      if (meta.provider === "smithsonian" && kind === "model") {
+        return this.resolveSmithsonianModel(meta.id, opts.query);
       }
       if (meta.provider === "paintedworlds" && kind === "texture") {
         return this.resolvePaintedWorldsTexture(meta.id, resolution);
@@ -2243,6 +2360,346 @@ export class AssetBridge {
       resolvedAt: new Date().toISOString(),
       urls,
       errors,
+    };
+  }
+
+  /**
+   * Fetch and locally cache the MakeHuman Community CC0 catalog (`files.makehumancommunity.org/sites/default/files/assets.json`)
+   * filtered strictly to SFW CC0 1.0 clothes, hair, shoes, and UV-mapped human skins.
+   */
+  private async getMakeHumanCommunityCatalog(): Promise<{
+    entries: MakeHumanCommunityAssetEntry[];
+    byId: Map<string, MakeHumanCommunityAssetEntry>;
+  }> {
+    const now = Date.now();
+    if (this.mhCommunityCatalogCache && now - this.mhCommunityCatalogCache.fetchedAt < 24 * 60 * 60_000) {
+      return {
+        entries: this.mhCommunityCatalogCache.entries,
+        byId: this.mhCommunityCatalogCache.byId,
+      };
+    }
+
+    const diskPath = resolveSafeCachePath(this.cacheRoot, "makehuman-community/catalog.json");
+    let rawDict: Record<string, any> | null = null;
+    if (fs.existsSync(diskPath)) {
+      try {
+        const stat = fs.statSync(diskPath);
+        if (now - stat.mtimeMs < 7 * 24 * 60 * 60_000) {
+          rawDict = JSON.parse(fs.readFileSync(diskPath, "utf-8"));
+        }
+      } catch {
+        rawDict = null;
+      }
+    }
+
+    if (!rawDict) {
+      const catalogUrls = [
+        "https://files.makehumancommunity.org/sites/default/files/assets.json",
+        "https://www.makehumancommunity.org/sites/default/files/assets.json",
+      ];
+      let lastErr = "MakeHuman Community catalog fetch failed";
+      for (const u of catalogUrls) {
+        try {
+          assertAllowedUpstreamUrl(u);
+          const resp = await fetch(u, {
+            headers: { "User-Agent": USER_AGENT },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!resp.ok) {
+            lastErr = `HTTP ${resp.status}`;
+            continue;
+          }
+          const txt = await resp.text();
+          rawDict = JSON.parse(txt);
+          fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+          const tmp = `${diskPath}.${process.pid}.tmp`;
+          fs.writeFileSync(tmp, txt, "utf-8");
+          fs.renameSync(tmp, diskPath);
+          break;
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (!rawDict) {
+        if (fs.existsSync(diskPath)) {
+          rawDict = JSON.parse(fs.readFileSync(diskPath, "utf-8"));
+        } else {
+          throw new Error(lastErr);
+        }
+      }
+    }
+
+    const entries: MakeHumanCommunityAssetEntry[] = [];
+    const byId = new Map<string, MakeHumanCommunityAssetEntry>();
+    for (const [id, v] of Object.entries(rawDict ?? {})) {
+      if (!v || typeof v !== "object") continue;
+      if (!isMakeHumanCommunityAssetSfw(v)) continue;
+      const filesRaw = (v.files && typeof v.files === "object" ? v.files : {}) as Record<string, unknown>;
+      const files: Record<string, string> = {};
+      for (const [fk, fv] of Object.entries(filesRaw)) {
+        if (typeof fv === "string" && fv.trim()) {
+          // Upgrade legacy http://files.makehumancommunity.org URLs to strict https://
+          files[fk] = fv.trim().replace(/^http:\/\/(files|www|static)\.makehumancommunity\.org\//i, "https://$1.makehumancommunity.org/");
+        }
+      }
+      const entry: MakeHumanCommunityAssetEntry = {
+        id: String(id),
+        title: String(v.title ?? id).trim(),
+        type: String(v.type ?? "clothes").toLowerCase() as MakeHumanCommunityAssetEntry["type"],
+        category: String(v.category ?? "").trim(),
+        description: String(v.description ?? "").trim(),
+        author: String(v.username ?? "MakeHuman Community").trim(),
+        license: "CC0 1.0",
+        files,
+      };
+      entries.push(entry);
+      byId.set(entry.id, entry);
+    }
+
+    this.mhCommunityCatalogCache = { fetchedAt: now, entries, byId };
+    return { entries, byId };
+  }
+
+  /**
+   * Search SFW CC0 MakeHuman Community assets (real artist-modeled `.mhclo`/`.obj` clothes, hair,
+   * footwear, and photographed UV-mapped human skin diffuse textures).
+   */
+  async searchMakeHumanCommunityAssets(
+    query: string,
+    filter?: { type?: "clothes" | "skin" | "hair" | "shoes" | "any"; limit?: number }
+  ): Promise<MakeHumanCommunityAssetHit[]> {
+    const { entries } = await this.getMakeHumanCommunityCatalog();
+    const tokens = tokenizeQuery(query);
+    const kindFilter = filter?.type ?? "any";
+    const limit = Math.max(1, Math.min(25, Math.round(filter?.limit ?? 8)));
+    const scored: MakeHumanCommunityAssetHit[] = [];
+
+    for (const e of entries) {
+      const hasMhclo = Boolean(e.files.mhclo);
+      const hasObj = Boolean(e.files.obj);
+      const hasDiffuse = Boolean(e.files.diffuse);
+      const catLow = e.category.toLowerCase();
+
+      if (kindFilter === "skin") {
+        if (e.type !== "skin" || !hasDiffuse) continue;
+      } else if (kindFilter === "hair") {
+        if (e.type !== "clothes" || !hasMhclo || !hasObj || !catLow.includes("hair")) continue;
+      } else if (kindFilter === "shoes") {
+        if (e.type !== "clothes" || !hasMhclo || !hasObj || !/shoe|boot|sock|sandal/.test(catLow)) continue;
+      } else if (kindFilter === "clothes") {
+        if (e.type !== "clothes" || !hasMhclo || !hasObj) continue;
+      }
+
+      const titleLow = e.title.toLowerCase();
+      const descLow = e.description.toLowerCase();
+      let score = 0;
+      if (tokens.length === 0) {
+        score = hasDiffuse ? 25 : 15;
+      } else {
+        for (const tok of tokens) {
+          if (titleLow.includes(tok)) score += 32;
+          else if (catLow.includes(tok)) score += 18;
+          else if (descLow.includes(tok)) score += 8;
+        }
+      }
+      if (score <= 0) continue;
+      // Prefer assets with real diffuse/normal textures and avoid entries explicitly labelled "crude"
+      if (hasDiffuse) score += 10;
+      if (e.files.normals || e.files.bump) score += 6;
+      if (/\bcrude\b|\btest\b|\bannotated\b|\bxray\b|\bhulk\b|\bork\b/i.test(titleLow)) score -= 18;
+
+      scored.push({
+        id: e.id,
+        title: e.title,
+        type: e.type,
+        category: e.category,
+        author: e.author,
+        license: e.license,
+        hasMhclo,
+        hasObj,
+        hasDiffuse,
+        score,
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit);
+  }
+
+  /**
+   * Download & locally cache a specific SFW CC0 MakeHuman Community asset (`.obj`, `.mhclo`,
+   * `.mhmat`, `diffuse`, `normals`) returning BOTH local disk paths (for pure-Node GLB baking)
+   * and zero-CORS same-origin `/api/tornus/assets/files/...` URLs (for browser Mode 1).
+   */
+  async resolveMakeHumanCommunityAsset(assetId: string): Promise<ResolvedMakeHumanCommunityAsset> {
+    const cleanId = String(assetId || "").trim();
+    if (!/^[0-9]{1,8}$/.test(cleanId)) {
+      throw new Error(`Invalid MakeHuman Community asset ID "${assetId}".`);
+    }
+    const { byId } = await this.getMakeHumanCommunityCatalog();
+    const entry = byId.get(cleanId);
+    if (!entry) {
+      throw new Error(`SFW CC0 MakeHuman Community asset "${cleanId}" not found.`);
+    }
+
+    const keysToFetch: Array<keyof ResolvedMakeHumanCommunityAsset["urls"]> = [
+      "obj",
+      "mhclo",
+      "mhmat",
+      "diffuse",
+      "normals",
+    ];
+    const diskPaths: ResolvedMakeHumanCommunityAsset["diskPaths"] = {};
+    const urls: ResolvedMakeHumanCommunityAsset["urls"] = {};
+    const errors: Record<string, string> = {};
+    let allCached = true;
+
+    await Promise.all(
+      keysToFetch.map(async (k) => {
+        const rawUrl = entry.files[k];
+        if (!rawUrl) return;
+        const extMatch = /\.([a-z0-9]{2,6})(?:\?|$)/i.exec(rawUrl);
+        const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : k === "diffuse" || k === "normals" ? ".png" : `.${k}`;
+        const rel = `makehuman-community/${cleanId}/${k}${ext}`;
+        try {
+          const dl = await this.downloadToCache(rawUrl, rel);
+          if (!dl.fromCache) allCached = false;
+          diskPaths[k] = resolveSafeCachePath(this.cacheRoot, dl.relPath);
+          urls[k] = this.toPublicFileUrl(dl.relPath);
+        } catch (err) {
+          errors[k] = err instanceof Error ? err.message : String(err);
+        }
+      })
+    );
+
+    return {
+      id: entry.id,
+      title: entry.title,
+      type: entry.type,
+      category: entry.category,
+      license: "CC0 1.0 Public Domain",
+      attribution: `MakeHuman Community — ${entry.title} by ${entry.author} (CC0)`,
+      cached: allCached,
+      diskPaths,
+      urls,
+      errors,
+    };
+  }
+
+  /**
+   * Search Smithsonian Open Access 3D CC0 museum-scanned `.glb` models (`3d-api.si.edu`, zero auth).
+   */
+  private async searchSmithsonianModels(query: string, limit: number): Promise<AssetSearchHit[]> {
+    const clean = query.trim().slice(0, 100);
+    if (!clean) return [];
+    const cacheKey = `${clean.toLowerCase()}::${limit}`;
+    const cached = this.smithsonianQueryCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 30 * 60_000) {
+      return cached.hits.slice(0, limit);
+    }
+
+    const searchUrl = `https://3d-api.si.edu/api/v1.0/content/file/search?q=${encodeURIComponent(clean)}&file_type=glb&rows=${Math.min(24, limit * 4)}`;
+    assertAllowedUpstreamUrl(searchUrl);
+    const resp = await fetch(searchUrl, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!resp.ok) {
+      throw new Error(`Smithsonian 3D API search failed (${resp.status})`);
+    }
+    const json = (await resp.json()) as {
+      rows?: Array<{
+        title?: string;
+        content?: {
+          uri?: string;
+          quality?: string;
+          draco_compressed?: boolean;
+          model_url?: string;
+        };
+      }>;
+    };
+
+    const tokens = tokenizeQuery(clean);
+    const qualityRank: Record<string, number> = { Low: 4, Medium: 3, Thumb: 2, AR: 1, High: 0 };
+    const byPkg = new Map<string, { title: string; glbUrl: string; qScore: number; draco: boolean }>();
+
+    for (const row of json.rows ?? []) {
+      const c = row.content;
+      if (!c?.uri || !c.uri.startsWith("https://3d-api.si.edu/")) continue;
+      const pkgKey = (c.model_url || c.uri).replace(/[^a-zA-Z0-9_-]+/g, "_").slice(-40);
+      const qScore = qualityRank[String(c.quality ?? "")] ?? 1;
+      const draco = Boolean(c.draco_compressed);
+      const prev = byPkg.get(pkgKey);
+      // Prefer uncompressed glTF first, then Web3D Low/Medium (~1-8 MB) over 4K High
+      if (!prev || (!draco && prev.draco) || (draco === prev.draco && qScore > prev.qScore)) {
+        byPkg.set(pkgKey, { title: String(row.title ?? pkgKey).trim(), glbUrl: c.uri, qScore, draco });
+      }
+    }
+
+    const out: Array<AssetSearchHit & { glbUrl: string }> = [];
+    for (const [pkgId, info] of byPkg.entries()) {
+      const titleLow = info.title.toLowerCase();
+      let score = 20;
+      for (const tok of tokens) {
+        if (titleLow.includes(tok)) score += 26;
+      }
+      if (!info.draco) score += 8;
+      this.smithsonianUrlById.set(pkgId, { title: info.title, glbUrl: info.glbUrl });
+      out.push({
+        id: pkgId,
+        provider: "smithsonian",
+        kind: "model",
+        name: info.title,
+        description: `Smithsonian Open Access 3D scan (${info.draco ? "Draco GLB" : "standard GLB"})`,
+        tags: [...tokenizeQuery(info.title), "smithsonian", "museum", "historical"],
+        categories: ["historical", "museum", "3d-scan"],
+        license: "CC0 1.0 Public Domain",
+        attribution: `Smithsonian Open Access 3D — ${info.title} (CC0)`,
+        score,
+        glbUrl: info.glbUrl,
+      });
+    }
+
+    out.sort((a, b) => b.score - a.score);
+    this.smithsonianQueryCache.set(cacheKey, { fetchedAt: Date.now(), hits: out });
+    return out.slice(0, limit);
+  }
+
+  private async resolveSmithsonianModel(id?: string, query?: string): Promise<ResolvedAssetBundle> {
+    let pkgId = (id ?? "").trim();
+    let info = pkgId ? this.smithsonianUrlById.get(pkgId) : undefined;
+    if (!info) {
+      const q = (query ?? pkgId).trim();
+      if (!q) throw new Error("Provide 'id' or 'query' to resolve a Smithsonian 3D model.");
+      const hits = await this.searchSmithsonianModels(q, 5);
+      if (hits.length === 0) throw new Error(`No Smithsonian 3D GLB models matched "${q}".`);
+      pkgId = hits[0].id;
+      info = this.smithsonianUrlById.get(pkgId);
+    }
+    if (!info) throw new Error(`Smithsonian 3D package "${pkgId}" could not be resolved.`);
+
+    const safeId = pkgId.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48);
+    const dl = await this.downloadToCache(info.glbUrl, `smithsonian/${safeId}/model.glb`);
+    const absPath = resolveSafeCachePath(this.cacheRoot, dl.relPath);
+    const buf = fs.readFileSync(absPath);
+    if (buf.byteLength < 12 || buf.readUInt32LE(0) !== 0x46546c67) {
+      fs.unlinkSync(absPath);
+      throw new Error(`Downloaded Smithsonian asset "${info.title}" is not a valid binary glTF 2.0 (.glb).`);
+    }
+
+    return {
+      id: safeId,
+      provider: "smithsonian",
+      kind: "model",
+      name: info.title,
+      resolution: "1k",
+      license: "CC0 1.0 Public Domain",
+      attribution: `Smithsonian Open Access 3D — ${info.title} (CC0)`,
+      cached: dl.fromCache,
+      resolvedAt: new Date().toISOString(),
+      urls: { gltf: this.toPublicFileUrl(dl.relPath) },
+      files: [dl.relPath],
+      totalBytes: dl.bytes,
     };
   }
 

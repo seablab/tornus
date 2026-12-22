@@ -3,6 +3,7 @@ import {
   type AssetBridge,
   type AssetKind,
   type AssetProviderId,
+  type AssetResolution,
   type ResolvedAssetBundle,
 } from "./assetBridge";
 import type { TornusConfig } from "./config";
@@ -17,6 +18,90 @@ import { SavantClient } from "./savantClient";
 import { SNAP_CASCADE_CONFIDENCE_THRESHOLD, type SnapRouteDecision } from "./snapRouter";
 
 export type SceneIntent = "additive" | "replace_world" | "replace_feature";
+
+export type FidelityProfile = "performance" | "balanced" | "cinematic";
+
+export interface FidelityProfileSpec {
+  id: FidelityProfile;
+  label: string;
+  shortLabel: string;
+  maxPolycount: number;
+  textureResolution: AssetResolution;
+  foliageLod: 1 | 2 | 3;
+  allowHeavyScans: boolean;
+  laptopFpsExpectation: string;
+  dedicatedGpuFpsExpectation: string;
+  tradeoffSummary: string;
+}
+
+export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfileSpec>> = {
+  performance: {
+    id: "performance",
+    label: "Fast · 60 fps",
+    shortLabel: "Fast",
+    maxPolycount: 60_000,
+    textureResolution: "1k",
+    foliageLod: 3,
+    allowHeavyScans: false,
+    laptopFpsExpectation: "~50–60 fps on MacBook Air / integrated GPU",
+    dedicatedGpuFpsExpectation: "60+ fps locked on dedicated GPU",
+    tradeoffSummary:
+      "Smooth frame rate first: real MakeHuman silhouettes, lean curved-branch trees (LOD 3), 1K PBR textures, lightweight CC0 props (<=60k tris), and dynamic resolution scaling.",
+  },
+  balanced: {
+    id: "balanced",
+    label: "Balanced",
+    shortLabel: "Balanced",
+    maxPolycount: 150_000,
+    textureResolution: "1k",
+    foliageLod: 2,
+    allowHeavyScans: false,
+    laptopFpsExpectation: "~35–60 fps on MacBook Air / integrated GPU",
+    dedicatedGpuFpsExpectation: "60+ fps on dedicated GPU",
+    tradeoffSummary:
+      "Recommended everyday balance: MakeHuman + .mhclo characters with UV skin, volumetric curved-branch trees (LOD 2), 1K PBR, and scanned CC0 shrubs/props (<=150k tris).",
+  },
+  cinematic: {
+    id: "cinematic",
+    label: "Ultra · High Detail",
+    shortLabel: "Ultra",
+    maxPolycount: 600_000,
+    textureResolution: "2k",
+    foliageLod: 1,
+    allowHeavyScans: true,
+    laptopFpsExpectation: "~15–30 fps on MacBook Air / integrated GPU (heavier load)",
+    dedicatedGpuFpsExpectation: "~45–60+ fps on dedicated GPU",
+    tradeoffSummary:
+      "Maximum representation fidelity: 2K PBR maps, high-poly Poly Haven & Smithsonian CC0 scans (<=600k tris), full-richness foliage (LOD 1), full native resolution, and Tier-3 Reference-to-3D hero meshes.",
+  },
+};
+
+export interface FidelityIntentAssessment {
+  activeProfile: FidelityProfile;
+  suggestedProfile: FidelityProfile;
+  userExplicitlySignaled: boolean;
+  signalReason: string;
+  spec: FidelityProfileSpec;
+  representationSummary: string;
+  experienceForecast: string;
+}
+
+export type GeometryAssetClass =
+  | "structural"
+  | "organic_scanned"
+  | "human_character"
+  | "bespoke_hero";
+
+export interface GeometryIntentPlan {
+  classes: GeometryAssetClass[];
+  structuralSubjects: string[];
+  organicSubjects: string[];
+  humanSubjects: string[];
+  bespokeSubjects: string[];
+  recommendTier2Catalogs: boolean;
+  recommendTier3Generation: boolean;
+  routingGuidance: string;
+}
 
 export interface GroundingReferenceQuery {
   topic: string;
@@ -71,6 +156,8 @@ export interface GroundedAsset {
 export interface PreBuildGroundingBundle {
   sceneIntent: SceneIntent;
   sceneIntentReason: string;
+  geometryIntent?: GeometryIntentPlan;
+  fidelity?: FidelityIntentAssessment;
   fidelityChecklist?: string[];
   visualPalette?: VisualPaletteSample;
   referenceImages?: ReferenceImagePreview[];
@@ -97,6 +184,169 @@ const STYLIZED_ART_STYLE_RE =
 
 const STYLIZED_WORLD_THEME_RE =
   /\b(fantasy\s+(?:rpg|world|dungeon|cavern|cave|village|tavern|town|castle|market|forest|sanctum|temple)|magic(?:al)?\s+(?:cavern|cave|crystal|sanctum|forest|ruins|dungeon|tower|portal|runes?)|enchanted|eldritch|crystal\s+(?:cavern|cave|sanctum|grotto|mine)|spore\s+garden|bioluminescent\s+(?:cavern|cave|forest|fungus)|wizard(?:'s)?\s+tower|alchemist(?:'s)?|glowing\s+(?:corruption|runes?|crystals?|veins?)|alien\s+(?:infestation|hive|flora|cavern|ruins|hull|starship)|crashed\s+(?:alien\s+)?starship|lantern\s+market)\b/i;
+
+const HUMAN_SUBJECT_RE =
+  /\b(human(?:s|oid)?|person|people|character(?:s)?|npc(?:s)?|crowd(?:s)?|garrison|soldier(?:s)?|guard(?:s)?|legionary|legionaries|centurion(?:s)?|optio(?:nes)?|gladiator(?:s)?|knight(?:s)?|warrior(?:s)?|archer(?:s)?|villager(?:s)?|civilian(?:s)?|citizen(?:s)?|merchant(?:s)?|blacksmith(?:s)?|smith(?:s)?|priest(?:s)?|monk(?:s)?|comedian(?:s)?|lincoln|napoleon|caesar|socrates|einstein|pilot(?:s)?|astronaut(?:s)?|detective|scientist(?:s)?|dancer(?:s)?|musician(?:s)?|crew|squad|patrol|avatar(?:s)?)\b/gi;
+
+const ORGANIC_SCANNED_RE =
+  /\b(tree(?:s)?|olive(?:\s+tree)?s?|oak(?:s)?|pine(?:s)?|birch(?:es)?|cypress(?:es)?|willow(?:s)?|cedar(?:s)?|palm(?:s)?|redwood(?:s)?|forest|woods|grove|orchard|shrub(?:s)?|bush(?:es)?|hedge(?:s)?|fern(?:s)?|foliage|vegetation|vine(?:s)?|ivy|flower(?:s)?|garden|boulder(?:s)?|rock(?:s)?|cliff(?:s)?|statue(?:s)?|bust(?:s)?|sculpture(?:s)?|amphora(?:e)?|pottery|urn(?:s)?|relic(?:s)?|fossil(?:s)?|artifact(?:s)?|museum\s+piece)\b/gi;
+
+const BESPOKE_HERO_RE =
+  /\b(horse(?:s)?|warhorse(?:s)?|dog(?:s)?|wolf|wolves|deer|stag|bear(?:s)?|lion(?:s)?|eagle(?:s)?|hawk(?:s)?|raven(?:s)?|bird(?:s)?|flock|sheep|goat(?:s)?|ox(?:en)?|cattle|livestock|elephant(?:s)?|whale(?:s)?|shark(?:s)?|dragon(?:s)?|monster(?:s)?|creature(?:s)?|dinosaur(?:s)?|animal(?:s)?|chariot(?:s)?|trireme|galleon|frigate|spaceship|starship|mech(?:a)?|gargoyle(?:s)?|throne|ornate\s+(?:armor|helmet|shield|fountain|chandelier)|custom\s+(?:creature|model|sculpt|vehicle))\b/gi;
+
+const STRUCTURAL_SUBJECT_RE =
+  /\b(building(?:s)?|fort(?:ress)?|castle|wall(?:s)?|rampart(?:s)?|tower(?:s)?|gate(?:house)?|bridge|dam|road(?:s)?|street(?:s)?|plaza|courtyard|room|interior|bunker|house(?:s)?|barracks|granary|principia|temple|arena|stadium|dock(?:s)?|pier|roof|stair(?:s|case)?|arch(?:way)?|pillar(?:s)?|column(?:s)?|alley|city|town|village|facility|base|hangar|cockpit|warehouse)\b/gi;
+
+function collectUniqueMatches(text: string, re: RegExp): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  re.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const token = m[0].trim().toLowerCase();
+    if (token && !seen.has(token)) {
+      seen.add(token);
+      out.push(token);
+      if (out.length >= 8) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministic Geometry-Class Intent Router:
+ * Distinguishes architectural/structural geometry (where engine polygons + PBR textures excel)
+ * from organic/anatomical/sculpted subjects (humans, trees, animals, historical artifacts) that
+ * MUST route to MakeHuman CC0, Layer-1 volumetric foliage, Tier-2 open CC0 scans (Poly Haven /
+ * Smithsonian / MakeHuman Community), or Tier-3 Reference-to-3D generation instead of crude
+ * code-generated cylinder/tube/capsule proxies.
+ */
+export function classifyGeometryIntent(instruction: string): GeometryIntentPlan {
+  const clean = instruction.trim();
+  const structuralSubjects = collectUniqueMatches(clean, STRUCTURAL_SUBJECT_RE);
+  const organicSubjects = collectUniqueMatches(clean, ORGANIC_SCANNED_RE);
+  const humanSubjects = collectUniqueMatches(clean, HUMAN_SUBJECT_RE);
+  const bespokeSubjects = collectUniqueMatches(clean, BESPOKE_HERO_RE);
+
+  const classes: GeometryAssetClass[] = [];
+  if (structuralSubjects.length > 0) classes.push("structural");
+  if (organicSubjects.length > 0) classes.push("organic_scanned");
+  if (humanSubjects.length > 0) classes.push("human_character");
+  if (bespokeSubjects.length > 0) classes.push("bespoke_hero");
+
+  const guidanceParts: string[] = [];
+  if (structuralSubjects.length > 0) {
+    guidanceParts.push(
+      `STRUCTURAL (${structuralSubjects.slice(0, 4).join(", ")}): build clean architectural geometry with real photographed PBR materials (Poly Haven / AmbientCG CC0) and proper bevels/trim — polygons excel here.`
+    );
+  }
+  if (organicSubjects.length > 0) {
+    guidanceParts.push(
+      `ORGANIC / SCANNED (${organicSubjects.slice(0, 4).join(", ")}): NEVER build cylinder-stick trees or sphere/cone foliage lollipops! Use Layer-1 \`runtime.foliage.createTree({ species, height, lod: 2 })\` for trees, lightweight Poly Haven CC0 (\`maxPolycount <= 150000\` for laptop GPU safety, e.g. shrubs/ferns/rocks), and Smithsonian Open Access 3D CC0 (\`provider: "smithsonian"\`) for historical sculptures/artifacts.`
+    );
+  }
+  if (humanSubjects.length > 0) {
+    guidanceParts.push(
+      `HUMAN CHARACTERS (${humanSubjects.slice(0, 4).join(", ")}): NEVER assemble people from capsules, boxes, or pinched math tubes! Use Layer-1 \`runtime.createHumanoid(...)\` (Mode 1) or \`POST /api/tornus/character/compile\` (Mode 2/3, backed by MakeHuman CC0 sculpted body-conformal meshes + MakeHuman Community CC0 \`.mhclo\` garments/hair/boots/UV skins via \`/api/tornus/character/community/*\`).`
+    );
+  }
+  if (bespokeSubjects.length > 0) {
+    guidanceParts.push(
+      `BESPOKE SCULPTED HEROES (${bespokeSubjects.slice(0, 4).join(", ")}): check Tier-2 open CC0 catalogs first (Poly Haven / Smithsonian \`provider: "smithsonian"\`); for unique animals, creatures, custom period armor, or sculpted vehicles absent from Tier-2 catalogs, check \`GET /api/tornus/assets/generate-3d/status\` and call Tier-3 \`POST /api/tornus/assets/generate-3d\` (passing any pre-fetched Wikimedia \`referenceImageUrl\`).`
+    );
+  }
+
+  return {
+    classes,
+    structuralSubjects,
+    organicSubjects,
+    humanSubjects,
+    bespokeSubjects,
+    recommendTier2Catalogs: organicSubjects.length > 0 || humanSubjects.length > 0 || bespokeSubjects.length > 0,
+    recommendTier3Generation: bespokeSubjects.length > 0,
+    routingGuidance: guidanceParts.join("\n- "),
+  };
+}
+
+const ULTRA_FIDELITY_SIGNAL_RE =
+  /\b(ultra[- ]?(?:real(?:istic)?|detailed|high)|museum[- ]?(?:grade|quality)|cinematic|hero[- ]?(?:detail|quality|close[- ]?up)|4k|2k\s+pbr|maximum\s+(?:detail|fidelity|realism)|highest\s+(?:detail|fidelity|quality)|photogrammetry\s+trees?|full\s+scanned\s+trees?)\b/i;
+
+const PERFORMANCE_FIDELITY_SIGNAL_RE =
+  /\b(fast|lightweight|60\s*fps|smooth\s+frame\s*rate|low[- ]?poly|performance\s+mode|battery|lag[- ]?free|huge\s+crowd|hundreds?\s+of\s+(?:people|soldiers|trees|agents)|massive\s+crowd|macbook\s+air\s+friendly)\b/i;
+
+/**
+ * Understand user fidelity intent alongside active profile so the user has both direct control
+ * and an honest, plain-English preview of the visual quality vs. performance experience they'll get.
+ */
+export function resolveFidelityIntent(
+  instruction: string,
+  activeProfile: FidelityProfile = "balanced",
+  geometryIntent?: GeometryIntentPlan
+): FidelityIntentAssessment {
+  const clean = instruction.trim();
+  const safeActive: FidelityProfile =
+    activeProfile === "performance" || activeProfile === "cinematic" ? activeProfile : "balanced";
+  const geo = geometryIntent ?? classifyGeometryIntent(clean);
+
+  let suggestedProfile: FidelityProfile = safeActive;
+  let userExplicitlySignaled = false;
+  let signalReason = `Using your active ${FIDELITY_PROFILES[safeActive].label} detail profile.`;
+
+  if (ULTRA_FIDELITY_SIGNAL_RE.test(clean)) {
+    suggestedProfile = "cinematic";
+    userExplicitlySignaled = true;
+    signalReason =
+      safeActive === "cinematic"
+        ? "Prompt asks for maximum visual detail — Ultra mode is active."
+        : "Prompt asks for ultra/hero visual detail (switch to Ultra for 2K PBR & high-poly scans, or keep Balanced for faster laptop FPS).";
+  } else if (PERFORMANCE_FIDELITY_SIGNAL_RE.test(clean)) {
+    suggestedProfile = "performance";
+    userExplicitlySignaled = true;
+    signalReason =
+      safeActive === "performance"
+        ? "Prompt emphasizes speed/large scale — Fast 60 fps mode is active."
+        : "Prompt emphasizes speed or large crowd scale (Fast mode keeps 50–60 fps on laptops).";
+  }
+
+  const spec = FIDELITY_PROFILES[safeActive];
+  const repParts: string[] = [];
+  if (geo.structuralSubjects.length > 0) {
+    repParts.push(`Structures: polygons + ${spec.textureResolution.toUpperCase()} PBR`);
+  }
+  if (geo.humanSubjects.length > 0) {
+    repParts.push(
+      safeActive === "performance"
+        ? "Humans: lean MakeHuman CC0 rigs"
+        : "Humans: MakeHuman CC0 + .mhclo clothes/hair/UV skin"
+    );
+  }
+  if (geo.organicSubjects.length > 0) {
+    repParts.push(
+      safeActive === "cinematic"
+        ? "Foliage/Scans: full-detail LOD 1 trees + high-poly CC0/Smithsonian scans"
+        : `Foliage/Scans: curved-branch trees (LOD ${spec.foliageLod}) + CC0 props (<=${Math.round(spec.maxPolycount / 1000)}k tris)`
+    );
+  }
+  if (geo.bespokeSubjects.length > 0) {
+    repParts.push("Bespoke heroes: Tier-2 CC0 scan -> Tier-3 Reference-to-3D if configured");
+  }
+  const representationSummary =
+    repParts.length > 0
+      ? repParts.join(" · ")
+      : `${spec.label} (${spec.textureResolution.toUpperCase()} PBR, <=${Math.round(spec.maxPolycount / 1000)}k tris/model)`;
+
+  const experienceForecast = `${spec.label}: ${spec.laptopFpsExpectation} | ${spec.dedicatedGpuFpsExpectation}.`;
+
+  return {
+    activeProfile: safeActive,
+    suggestedProfile,
+    userExplicitlySignaled,
+    signalReason,
+    spec,
+    representationSummary,
+    experienceForecast,
+  };
+}
 
 /**
  * Deterministic art-direction guardrail:
@@ -241,6 +491,10 @@ export function parseGroundingProbeJson(
               } else if (rawProv === "polyhaven" || rawProv === "ambientcg") {
                 provider = rawProv as AssetProviderId;
               }
+            } else if (kind === "model") {
+              if (rawProv === "polyhaven" || rawProv === "smithsonian" || rawProv === "auto") {
+                provider = rawProv as AssetProviderId | "auto";
+              }
             }
             return {
               query,
@@ -318,6 +572,19 @@ export function formatGroundingForExpander(
         `- NEVER hand-code crude box/cylinder stick-figure people or request mismatched Poly Haven props for humans! Instead, compile standard binary glTF 2.0 rigged characters via \`POST /api/tornus/character/compile\` (\`{ name, role, gender, heightMeters, garment: "armor" | "tunic" | "robe" | "frock_coat" | "suit_jacket" | "blazer" | "uniform" | "casual", headgear: "crest_helmet" | "galea" | "helmet" | "hood" | "stovepipe" | "fedora" | "none", primaryColor, secondaryColor, accentColor, language, animations: ["idle","walk","talk","salute"] }\`) -> returns same-origin \`glbUrl\` (and local \`diskPath\` for native engines) containing a 23-bone rigged PBR \`.glb\` with embedded animations loadable natively by ANY glTF 2.0 loader (custom WebGPU, Three.js, Blender, Unreal, Godot).\n` +
         `- For autonomous crowds (legionaries, centurions, townsfolk, crews), drive up to 64 agents per tick via \`POST /api/npc/decide-batch\` (\`{ worldContext, agents: [{ id, name, role, persona, faction, rank, language, position, priorities, choices }], pointsOfInterest, generateDialogue }\`) -> single batched SubQ Snap call with calibrated non-cloned sampling, officer hierarchy awareness, social turn-taking, and staggered dwell timers.\n` +
         `- For spoken dialogue & lip-sync in ANY language (including Classical Latin \`"la"\`, Welsh \`"cy"\`, Italian \`"it"\`, French \`"fr"\`, Spanish \`"es"\`, English \`"en-us"\`/\`"en-gb"\`, or raw IPA \`phonemes\`), call \`POST /api/npc/tts\` with \`format: "json"\` -> returns \`audioUrl\`, \`diskPath\`, and engine-neutral 30 fps \`visemes.frames\` (\`{ t, amplitude, jawOpen, aa, ee, ou, speaking }\`) plus \`POST /api/npc/speak\` with \`language\` for in-character lines.`
+    );
+  }
+
+  if (bundle.fidelity && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    const f = bundle.fidelity;
+    parts.push(
+      `USER FIDELITY PROFILE: "${f.activeProfile}" (${f.spec.label}) — textureResolution="${f.spec.textureResolution}", maxPolycount=${f.spec.maxPolycount}, foliageLod=${f.spec.foliageLod}, allowHeavyScans=${f.spec.allowHeavyScans}. ${f.representationSummary}. Respect the user's chosen visual-detail vs. frame-rate tradeoff cleanly.`
+    );
+  }
+
+  if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    parts.push(
+      `GEOMETRY-CLASS ASSET ROUTING (never use raw math primitives for organic/anatomical subjects):\n- ${bundle.geometryIntent.routingGuidance}`
     );
   }
 
@@ -442,6 +709,21 @@ export function formatGroundingForExecutor(
     );
   }
 
+  if (bundle.fidelity && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    const f = bundle.fidelity;
+    parts.push(
+      `ACTIVE USER FIDELITY PROFILE ("${f.activeProfile}" · ${f.spec.label}):\n` +
+        `- Representation budget: ${f.representationSummary}\n` +
+        `- Pass \`lod: ${f.spec.foliageLod}\` to \`runtime.foliage.createTree\`, \`resolution: "${f.spec.textureResolution}"\` to PBR loads, and \`maxPolycount: ${f.spec.maxPolycount}\` on scanned model searches (${f.spec.allowHeavyScans ? "high-poly hero scans permitted by user" : "keep scanned props lightweight and instanced for smooth laptop FPS"}).`
+    );
+  }
+
+  if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    parts.push(
+      `GEOMETRY-CLASS ASSET ROUTING DIRECTIVE (match geometry strategy to subject class — NEVER fabricate primitive cylinder/capsule/tube proxies for organic subjects!):\n- ${bundle.geometryIntent.routingGuidance}`
+    );
+  }
+
   if (bundle.assets.length > 0) {
     const isMoody = bundle.visualPalette?.mood === "dark_moody";
     const assetLines = bundle.assets.map((a) => {
@@ -515,6 +797,7 @@ export class PreBuildGrounder {
     mode: "world" | "wrap";
     manifestName?: string | null;
     capabilities?: TornusCapabilities | null;
+    fidelityProfile?: FidelityProfile;
     scope?: SnapRouteDecision["scope"];
     scopeConfidence?: number;
     liveInventory?: string;
@@ -523,6 +806,8 @@ export class PreBuildGrounder {
     const clean = params.instruction.trim();
     const t0 = performance.now();
     const explicit = detectExplicitSceneIntent(clean, params.mode);
+    const geometryIntent = classifyGeometryIntent(clean);
+    const fidelity = resolveFidelityIntent(clean, params.fidelityProfile ?? "balanced", geometryIntent);
     const highConfQuickTweak =
       params.scope === "quick_tweak" &&
       (params.scopeConfidence ?? 0) >= SNAP_CASCADE_CONFIDENCE_THRESHOLD;
@@ -531,6 +816,8 @@ export class PreBuildGrounder {
       return {
         sceneIntent: explicit?.intent ?? "additive",
         sceneIntentReason: explicit?.reason ?? "Quick tweak or short prompt — additive.",
+        ...(geometryIntent.classes.length > 0 ? { geometryIntent } : {}),
+        fidelity,
         references: [],
         assets: [],
         elapsedMs: 0,
@@ -544,7 +831,7 @@ export class PreBuildGrounder {
     const stylizedArt = isStylizedArtDirection(clean);
 
     const assetHint = supports3dAssets
-      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets ONLY when genuinely needed: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" ONLY for static environment props that exist in a generic CC0 library (e.g. "barrel", "crate", "bench", "fern", "shrub", "street lamp", "rock", "ship", "fire pit"). NEVER request "model" assets for human characters, clothing, hats (like stovepipe/top hats), hairstyles, microphones, or small handheld props—Layer-1 runtime.createHumanoid already builds full humans and headgear natively! Return [] if the prompt only adds characters/NPCs/dialogue/UI onto the existing courtyard.` +
+      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets ONLY when genuinely needed: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" ONLY for static environment props or museum artifacts that exist in Tier-2 open CC0 libraries (Poly Haven: "barrel", "crate", "bench", "fern", "shrub", "street lamp", "rock", "fire pit"; or set "provider":"smithsonian" for historical museum 3D scans like "roman bust", "amphora", "marble statue", "fossil", "helmet", "relic"). Avoid massive multi-million-poly photogrammetry full trees in Poly Haven (trees use Layer-1 runtime.foliage.createTree + lightweight Poly Haven shrubs/ferns!). NEVER request "model" assets for human characters, clothing, hats (like stovepipe/top hats), hairstyles, microphones, or small handheld props—Layer-1 runtime.createHumanoid and /api/tornus/character/compile already build MakeHuman CC0 humans + .mhclo clothes/hair/boots natively! Return [] if the prompt only adds characters/NPCs/dialogue/UI onto the existing courtyard.` +
         (stylizedArt
           ? ` Stylized/fantasy art direction detected: "texture" queries will search Painted Worlds (500 hand-painted 1K PBR surfaces across magic/crystal caverns, lantern market, castle walls, timber, shingles, foliage, sci-fi starship, and alien spores — e.g. "gold veined azurite crystal", "painted cedar shingles", "mossy temple floor", "alien hull spores"); keep "hdri" and "model" as simple Poly Haven CC0 terms.`
           : "")
@@ -677,7 +964,13 @@ export class PreBuildGrounder {
     const assetsPromise: Promise<GroundedAsset[]> =
       this.assetBridge && probe.assetQueries.length > 0
         ? this.assetBridge
-            .preFetch(probe.assetQueries)
+            .preFetch(
+              probe.assetQueries.map((q) => ({
+                ...q,
+                resolution: fidelity.spec.textureResolution,
+                ...(q.kind === "model" ? { maxPolycount: fidelity.spec.maxPolycount } : {}),
+              }))
+            )
             .then((bundles) =>
               bundles.map((b) => ({
                 id: b.id,
@@ -741,6 +1034,8 @@ export class PreBuildGrounder {
     return {
       sceneIntent: probe.sceneIntent,
       sceneIntentReason: probe.sceneIntentReason,
+      ...(geometryIntent.classes.length > 0 ? { geometryIntent } : {}),
+      fidelity,
       fidelityChecklist: probe.fidelityChecklist,
       ...(visualPalette ? { visualPalette } : {}),
       ...(referenceImages.length > 0 ? { referenceImages: referenceImages.slice(0, 4) } : {}),

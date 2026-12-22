@@ -1081,6 +1081,106 @@ export function buildHudScript(mode: "world" | "wrap"): string {
         border: 1px solid rgba(255, 255, 255, 0.12);
         cursor: pointer;
       }
+      .fidelity-card {
+        position: fixed;
+        top: 66px;
+        right: 16px;
+        width: min(410px, calc(100vw - 32px));
+        display: none;
+        flex-direction: column;
+        gap: 9px;
+        padding: 13px 15px;
+        border-radius: 16px;
+        background: rgba(11, 15, 23, 0.94);
+        border: 1px solid rgba(125, 211, 252, 0.32);
+        backdrop-filter: blur(18px);
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
+        color: #e2e8f0;
+        z-index: 42;
+      }
+      .fidelity-card.open { display: flex; }
+      .fidelity-hw-line {
+        font-size: 11px;
+        color: #93c5fd;
+        background: rgba(30, 58, 138, 0.28);
+        border: 1px solid rgba(96, 165, 250, 0.25);
+        border-radius: 9px;
+        padding: 6px 9px;
+        line-height: 1.4;
+      }
+      .fidelity-options {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .fidelity-opt {
+        text-align: left;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        background: rgba(15, 23, 42, 0.65);
+        color: #e2e8f0;
+        cursor: pointer;
+        transition: border-color 0.15s, background 0.15s;
+      }
+      .fidelity-opt:hover {
+        border-color: rgba(125, 211, 252, 0.55);
+        background: rgba(30, 41, 59, 0.85);
+      }
+      .fidelity-opt.active {
+        border-color: rgba(56, 189, 248, 0.85);
+        background: rgba(14, 116, 144, 0.26);
+      }
+      .fidelity-opt-hdr {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .fidelity-opt-fps {
+        font-size: 10.5px;
+        font-weight: 500;
+        color: #7dd3fc;
+      }
+      .fidelity-opt-desc {
+        margin-top: 3px;
+        font-size: 10.8px;
+        color: rgba(203, 213, 225, 0.85);
+        line-height: 1.35;
+      }
+      .plan-fidelity-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(148, 163, 184, 0.16);
+        font-size: 10.8px;
+        color: #cbd5e1;
+      }
+      .plan-fidelity-pills {
+        display: inline-flex;
+        gap: 4px;
+      }
+      .plan-fidelity-pill {
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(15, 23, 42, 0.65);
+        color: #cbd5e1;
+        cursor: pointer;
+      }
+      .plan-fidelity-pill.active {
+        border-color: rgba(56, 189, 248, 0.85);
+        background: rgba(14, 116, 144, 0.36);
+        color: #e0f2fe;
+        font-weight: 600;
+      }
     </style>
     <style id="hud-theme-override"></style>
 
@@ -1092,6 +1192,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="prime-btn" class="btn-sm" title="Warm Turn-1 prefix in Savant KV cache">Prime</button>
       <button id="mute-btn" class="btn-sm" title="Mute/unmute world audio and NPC speech">Audio: On</button>
       <button id="tier-btn" class="btn-sm" title="Toggle Malleability Tier: Layer 2A (Content Only) vs Layer 2A+2B (Full Systems) without busting cache">Tier: 2A+2B</button>
+      <button id="fidelity-btn" class="btn-sm" style="border-color:rgba(125,211,252,0.45);color:#bae6fd;" title="Choose your visual detail vs. frame-rate profile (Fast / Balanced / Ultra) with live GPU forecast — zero cache bust">Detail: Balanced</button>
       <button id="spxf-btn" class="btn-sm spxf-btn" style="display:none;" title="Staged Prefix Fusion (SPxF) — expand live Staged Context Set across disjoint prefix banks">SPxF</button>
       <button id="lookdev-btn" class="btn-sm" style="border-color:rgba(52,211,153,0.45);color:#a7f3d0;" title="Open Closed-Loop Look-Dev Refiner (live render probe, optional path-tracer oracle, Vision Critic &amp; Keep-Best rollback)">Look-Dev</button>
       <button id="save-btn" class="btn-sm" disabled title="Save accepted live mutations as a local git checkpoint">Save</button>
@@ -1102,6 +1203,29 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       <button id="hud-collapse-btn" class="btn-sm" title="Minimize or expand Tornus HUD">−</button>
     </div>
     <button id="hud-pill-restore" class="btn-sm interactive" style="display:none;position:fixed;bottom:14px;right:64px;background:rgba(11,15,23,0.88);backdrop-filter:blur(14px);border:1px solid rgba(99,179,237,0.45);border-radius:999px;padding:6px 12px;box-shadow:0 8px 24px rgba(0,0,0,0.4);" title="Expand Tornus HUD">⚡ Tornus</button>
+
+    <div id="fidelity-card" class="fidelity-card interactive">
+      <div id="fidelity-hdr" class="card-hdr">
+        <strong style="font-size:13px;color:#bae6fd;">Visual Detail &amp; Experience Forecast</strong>
+        <button id="fidelity-close-btn" class="btn-sm" title="Close Detail selector">×</button>
+      </div>
+      <div id="fidelity-hw-line" class="fidelity-hw-line">Detecting GPU capabilities...</div>
+      <div id="fidelity-options" class="fidelity-options">
+        <button class="fidelity-opt" data-fidelity="performance">
+          <div class="fidelity-opt-hdr"><span>Fast · 60 fps</span><span class="fidelity-opt-fps" data-fps-slot="performance">~50–60 fps laptop</span></div>
+          <div class="fidelity-opt-desc">Smooth frame rate first: real MakeHuman silhouettes, lean curved-branch trees (LOD 3), 1K PBR, lightweight CC0 props (&le;60k tris), and dynamic scaling.</div>
+        </button>
+        <button class="fidelity-opt active" data-fidelity="balanced">
+          <div class="fidelity-opt-hdr"><span>Balanced · Default</span><span class="fidelity-opt-fps" data-fps-slot="balanced">~35–60 fps laptop</span></div>
+          <div class="fidelity-opt-desc">Recommended for MacBook Air &amp; laptops: MakeHuman + .mhclo characters &amp; UV skin, curved-branch trees (LOD 2), 1K PBR, and scanned CC0 props (&le;150k tris).</div>
+        </button>
+        <button class="fidelity-opt" data-fidelity="cinematic">
+          <div class="fidelity-opt-hdr"><span>Ultra · High Detail</span><span class="fidelity-opt-fps" data-fps-slot="cinematic">~15–30 fps laptop · 50+ dGPU</span></div>
+          <div class="fidelity-opt-desc">Maximum visual craft: 2K PBR maps, high-poly Poly Haven &amp; Smithsonian CC0 scans (&le;600k tris), full-richness foliage (LOD 1), full native resolution, and Tier-3 Reference-to-3D.</div>
+        </button>
+      </div>
+      <div style="font-size:10.5px;color:rgba(148,163,184,0.88);line-height:1.35;">Switching detail level updates asset budgets and runtime scaling live with zero KV-cache reset.</div>
+    </div>
 
     <div id="drawer" class="drawer interactive">
       <div id="drawer-hdr" class="card-hdr drag-handle" title="Drag to move · Double-click to reset position">
@@ -1328,6 +1452,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   const primeBtn = $("prime-btn");
   const muteBtn = $("mute-btn");
   const tierBtn = $("tier-btn");
+  const fidelityBtn = $("fidelity-btn");
+  const fidelityCard = $("fidelity-card");
+  const fidelityCloseBtn = $("fidelity-close-btn");
+  const fidelityHwLine = $("fidelity-hw-line");
+  const fidelityOptBtns = Array.from(shadow.querySelectorAll(".fidelity-opt"));
+  let currentFidelityProfile = "balanced";
+  let detectedGpuInfo = { label: "WebGPU / Integrated", isDedicated: false };
   const spxfBtn = $("spxf-btn");
   const spxfCard = $("spxf-card");
   const spxfHdr = $("spxf-hdr");
@@ -2147,6 +2278,18 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     guardrailsBtn.style.color = isLax ? "#fbd38d" : "";
     if (window.__TORNUS_CORE__ && typeof window.__TORNUS_CORE__.setGuardrailsMode === "function") {
       window.__TORNUS_CORE__.setGuardrailsMode(isLax ? "relaxed" : "auto");
+    }
+    const fProf = st.fidelityProfile === "performance" || st.fidelityProfile === "cinematic" ? st.fidelityProfile : "balanced";
+    currentFidelityProfile = fProf;
+    const fLabel = fProf === "performance" ? "Fast" : fProf === "cinematic" ? "Ultra" : "Balanced";
+    fidelityBtn.textContent = "Detail: " + fLabel;
+    fidelityBtn.style.borderColor = fProf === "cinematic" ? "rgba(246, 173, 85, 0.7)" : fProf === "performance" ? "rgba(72, 187, 120, 0.65)" : "rgba(125, 211, 252, 0.45)";
+    fidelityBtn.style.color = fProf === "cinematic" ? "#fbd38d" : fProf === "performance" ? "#9ae6b4" : "#bae6fd";
+    fidelityOptBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-fidelity") === fProf);
+    });
+    if (window.__TORNUS_CORE__ && typeof window.__TORNUS_CORE__.setFidelityProfile === "function") {
+      window.__TORNUS_CORE__.setFidelityProfile(fProf);
     }
     saveBtn.disabled = busy || !st.unsavedMutations;
     saveBtn.textContent = st.unsavedMutations ? "Save (" + st.unsavedMutations + ")" : "Save";
@@ -3305,11 +3448,13 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       planSceneModeBtn.style.display = "none";
     }
 
-    // Pre-Build Grounding strip (Reference Blueprints + Pre-fetched CC0/Wikimedia Assets)
+    // Pre-Build Grounding strip (Reference Blueprints + Pre-fetched CC0/Wikimedia Assets + Geometry & Detail Forecast)
     const g = pendingReviewPlan.grounding;
     const refs = g && Array.isArray(g.references) ? g.references : [];
     const assets = g && Array.isArray(g.assets) ? g.assets : [];
-    if (refs.length > 0 || assets.length > 0) {
+    const fid = g && g.fidelity ? g.fidelity : null;
+    const geo = g && g.geometryIntent ? g.geometryIntent : null;
+    if (refs.length > 0 || assets.length > 0 || fid || (geo && geo.classes && geo.classes.length > 0)) {
       const chips = [];
       for (const r of refs) {
         const tip = (r.keyFacts && r.keyFacts[0]) || r.summary || r.title;
@@ -3366,14 +3511,39 @@ export function buildHudScript(mode: "world" | "wrap"): string {
             (checklist.length > 3 ? " (+" + (checklist.length - 3) + " more)" : "") +
           "</div>"
         : "";
+      const activeProf = currentFidelityProfile || (fid && fid.activeProfile) || "balanced";
+      const hwFps = fid && fid.spec
+        ? (detectedGpuInfo.isDedicated ? fid.spec.dedicatedGpuFpsExpectation : fid.spec.laptopFpsExpectation)
+        : "";
+      const fidLine = fid
+        ? '<div class="plan-fidelity-row">' +
+            '<div style="flex:1;min-width:180px;line-height:1.35;">' +
+              '<strong style="color:#93c5fd;">Detail Plan:</strong> ' + escapeHtml(fid.representationSummary || "") +
+              (hwFps ? '<div style="color:rgba(148,163,184,0.92);font-size:10.2px;margin-top:2px;">' + escapeHtml(detectedGpuInfo.label + " · " + hwFps) + (fid.userExplicitlySignaled && fid.suggestedProfile !== activeProf ? " · " + escapeHtml(fid.signalReason) : "") + "</div>" : "") +
+            "</div>" +
+            '<div class="plan-fidelity-pills">' +
+              ["performance", "balanced", "cinematic"].map((p) => {
+                const lbl = p === "performance" ? "Fast" : p === "cinematic" ? "Ultra" : "Balanced";
+                return '<button type="button" class="plan-fidelity-pill' + (activeProf === p ? " active" : "") + '" data-plan-fidelity="' + p + '">' + lbl + "</button>";
+              }).join("") +
+            "</div>" +
+          "</div>"
+        : "";
       planGroundingEl.innerHTML =
         '<div style="color:#7dd3fc;font-weight:600;font-size:10.5px;">Pre-Build Grounding Ready (' +
           refs.length + ' ref' + (refs.length === 1 ? '' : 's') +
           (refImgs.length > 0 ? ' · ' + refImgs.length + ' ref photo' + (refImgs.length === 1 ? '' : 's') : '') +
           ' · ' + assets.length + ' cached asset' + (assets.length === 1 ? '' : 's') + ')</div>' +
-        '<div class="grounding-chips">' + chips.join("") + "</div>" +
+        (chips.length > 0 ? '<div class="grounding-chips">' + chips.join("") + "</div>" : "") +
         palLine +
-        checkLine;
+        checkLine +
+        fidLine;
+      planGroundingEl.querySelectorAll("[data-plan-fidelity]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextP = btn.getAttribute("data-plan-fidelity");
+          if (nextP) void applyFidelityProfile(nextP);
+        });
+      });
       planGroundingEl.classList.add("visible");
     } else {
       planGroundingEl.innerHTML = "";
@@ -3840,6 +4010,73 @@ export function buildHudScript(mode: "world" | "wrap"): string {
       });
       if (r.ok) renderStatus((await r.json()).status);
     } catch {}
+  });
+
+  function refreshFidelityHardwareSummary() {
+    let liveSuffix = "";
+    try {
+      const core = window.__TORNUS_CORE__;
+      if (core && typeof core.getDiagnostics === "function") {
+        const d = core.getDiagnostics();
+        if (d && d.renderBudget) {
+          const trisK = Math.round((d.renderBudget.triangles || 0) / 1000);
+          const fpsVal = Math.round(d.fps || 0);
+          liveSuffix = (fpsVal > 0 ? " · Live: " + fpsVal + " fps" : "") + (trisK > 0 ? ", ~" + trisK + "k tris" : "");
+        }
+      }
+    } catch {}
+    fidelityHwLine.textContent = "Detected GPU: " + detectedGpuInfo.label + (detectedGpuInfo.isDedicated ? " (Dedicated GPU)" : " (Integrated / Laptop GPU)") + liveSuffix;
+  }
+
+  (async function detectClientGpu() {
+    try {
+      if (navigator.gpu && typeof navigator.gpu.requestAdapter === "function") {
+        const adapter = await navigator.gpu.requestAdapter();
+        const info = adapter && adapter.info ? adapter.info : null;
+        const desc = [info && info.vendor, info && info.architecture, info && info.description].filter(Boolean).join(" ").trim();
+        if (desc) {
+          const isDedicated = /\b(rtx|gtx|radeon\s+rx|geforce|nvidia|quadro|arc\s+a|m[234]\s+(?:max|ultra))\b/i.test(desc);
+          detectedGpuInfo = { label: desc.slice(0, 48), isDedicated };
+        }
+      }
+    } catch {}
+    refreshFidelityHardwareSummary();
+  })();
+
+  async function applyFidelityProfile(profile) {
+    try {
+      const r = await fetch("/api/tornus/fidelity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile }),
+      });
+      if (r.ok) {
+        const data = await r.json();
+        if (data.status) renderStatus(data.status);
+        if (pendingReviewPlan && pendingReviewPlan.grounding && pendingReviewPlan.grounding.fidelity && data.spec) {
+          pendingReviewPlan.grounding.fidelity.activeProfile = profile;
+          pendingReviewPlan.grounding.fidelity.spec = data.spec;
+          renderPlanReview();
+        }
+        refreshFidelityHardwareSummary();
+      }
+    } catch {}
+  }
+
+  fidelityBtn.addEventListener("click", () => {
+    const opening = !fidelityCard.classList.contains("open");
+    fidelityCard.classList.toggle("open", opening);
+    if (opening) {
+      fidelityCard.style.zIndex = String(++topPanelZ);
+      refreshFidelityHardwareSummary();
+    }
+  });
+  fidelityCloseBtn.addEventListener("click", () => fidelityCard.classList.remove("open"));
+  fidelityOptBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.getAttribute("data-fidelity");
+      if (p) void applyFidelityProfile(p);
+    });
   });
 
   clarifySkipBtn.addEventListener("click", () => {

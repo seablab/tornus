@@ -223,10 +223,10 @@ export function bakeFoliageCardTexture(opts?: FoliageCardBakeOptions): FoliageCa
     FoliageLeafKind,
     { dark: [number, number, number]; lit: [number, number, number]; stem: [number, number, number]; aspect: number }
   > = {
-    broadleaf: { dark: [42, 74, 34], lit: [112, 162, 68], stem: [76, 62, 42], aspect: 1.75 },
-    small_ovate: { dark: [52, 88, 38], lit: [138, 182, 76], stem: [96, 86, 68], aspect: 1.45 },
-    conifer_needle: { dark: [24, 54, 32], lit: [68, 118, 64], stem: [72, 54, 38], aspect: 5.4 },
-    olive_lance: { dark: [56, 78, 48], lit: [132, 154, 104], stem: [82, 72, 54], aspect: 2.9 },
+    broadleaf: { dark: [38, 68, 30], lit: [108, 152, 66], stem: [74, 58, 40], aspect: 1.85 },
+    small_ovate: { dark: [46, 82, 34], lit: [132, 174, 72], stem: [92, 82, 66], aspect: 1.65 },
+    conifer_needle: { dark: [22, 50, 30], lit: [64, 112, 60], stem: [70, 52, 36], aspect: 5.6 },
+    olive_lance: { dark: [52, 74, 46], lit: [144, 162, 120], stem: [80, 68, 52], aspect: 3.35 },
   };
   const pal = palette[kind];
 
@@ -312,8 +312,11 @@ export function bakeFoliageCardTexture(opts?: FoliageCardBakeOptions): FoliageCa
     }
   };
 
-  // Central woody stem rising from lower base toward upper spray crown
-  drawSegment(size * 0.5, size * 0.1, size * 0.5 + (rand() - 0.5) * size * 0.08, size * 0.84, size * 0.013, pal.stem);
+  // Delicate forked woody twig skeleton (main shoot + two spreading upper fork twigs)
+  const mainTopX = size * (0.5 + (rand() - 0.5) * 0.08);
+  drawSegment(size * 0.5, size * 0.10, mainTopX, size * 0.84, size * 0.011, pal.stem);
+  drawSegment(size * 0.5, size * 0.34, size * 0.24, size * 0.68, size * 0.008, pal.stem);
+  drawSegment(size * 0.5, size * 0.36, size * 0.76, size * 0.70, size * 0.008, pal.stem);
 
   const measureCoverage = (): number => {
     let solid = 0;
@@ -329,46 +332,51 @@ export function bakeFoliageCardTexture(opts?: FoliageCardBakeOptions): FoliageCa
   const drawSprigCluster = (layerLightBase: number, count: number) => {
     for (let s = 0; s < count; s++) {
       shootsDrawn++;
-      // Pack density toward upper 75% of the card so distant mipmaps stay lush
+      // Radiate crisp branching sub-twigs across an airy organic crown spray so outer leaves separate sharply against sky
       const side = s % 2 === 0 ? 1 : -1;
-      const hFrac = 0.18 + 0.7 * Math.pow(rand(), 0.78);
-      const sx = size * 0.5;
+      const hFrac = 0.16 + 0.72 * Math.pow(rand(), 0.82);
+      const sx = size * (0.5 + (rand() - 0.5) * 0.24);
       const sy = size * hFrac;
-      const branchLen = size * (0.18 + 0.2 * (1 - Math.abs(hFrac - 0.56)));
-      const bAngle = Math.PI * 0.5 + side * (0.45 + rand() * 0.55);
-      const ex = Math.max(interiorMin + margin, Math.min(interiorMax - margin, sx + Math.cos(bAngle) * branchLen));
-      const ey = Math.max(interiorMin + margin, Math.min(interiorMax - margin, sy + Math.sin(bAngle) * branchLen * 0.65));
-      drawSegment(sx, sy, ex, ey, size * 0.007, pal.stem);
+      const branchLen = size * (0.16 + 0.24 * (1 - Math.abs(hFrac - 0.54)));
+      const bAngle = Math.PI * 0.5 + side * (0.38 + rand() * 0.72) + (rand() - 0.5) * 0.25;
+      const ex = Math.max(interiorMin + margin + 2, Math.min(interiorMax - margin - 2, sx + Math.cos(bAngle) * branchLen));
+      const ey = Math.max(interiorMin + margin + 2, Math.min(interiorMax - margin - 2, sy + Math.sin(bAngle) * branchLen * 0.72));
+      drawSegment(sx, sy, ex, ey, size * 0.005, pal.stem);
 
-      const leavesPerShoot = kind === "conifer_needle" ? 18 : 7;
+      // Finer individual botanical leaf blades (instead of oversized overlapping paddles!)
+      const leavesPerShoot = kind === "conifer_needle" ? 22 : kind === "olive_lance" ? 13 : 11;
       const bladeLen =
         kind === "conifer_needle"
-          ? size * (0.11 + rand() * 0.05)
-          : kind === "small_ovate"
-            ? size * (0.11 + rand() * 0.04)
-            : size * (0.145 + rand() * 0.055);
+          ? size * (0.085 + rand() * 0.038)
+          : kind === "olive_lance"
+            ? size * (0.088 + rand() * 0.032)
+            : kind === "small_ovate"
+              ? size * (0.072 + rand() * 0.028)
+              : size * (0.088 + rand() * 0.034);
 
       for (let l = 0; l < leavesPerShoot; l++) {
-        const t = (l + 0.35) / leavesPerShoot;
-        const lx = sx + (ex - sx) * t + (rand() - 0.5) * size * 0.04;
-        const ly = sy + (ey - sy) * t + (rand() - 0.5) * size * 0.04;
-        const fan = (l % 2 === 0 ? 1 : -1) * (0.42 + rand() * 0.45);
-        const light = Math.max(0.05, Math.min(0.98, layerLightBase + hFrac * 0.28 + (rand() - 0.5) * 0.16));
-        drawLeafBlade(lx, ly, bAngle + fan, bladeLen * (1.06 - 0.28 * t), light);
+        const t = (l + 0.25) / leavesPerShoot;
+        const lx = sx + (ex - sx) * t + (rand() - 0.5) * size * 0.025;
+        const ly = sy + (ey - sy) * t + (rand() - 0.5) * size * 0.025;
+        const fan = (l % 2 === 0 ? 1 : -1) * (0.46 + rand() * 0.42);
+        // Stronger light-to-shadow modulation across individual blades for lacy botanical sparkle
+        const light = Math.max(0.04, Math.min(0.98, layerLightBase + hFrac * 0.24 + (l % 2 === 0 ? 0.11 : -0.09) + (rand() - 0.5) * 0.18));
+        drawLeafBlade(lx, ly, bAngle + fan, bladeLen * (1.08 - 0.30 * t), light);
       }
     }
   };
 
-  // Pass 1: Dark interior under-sprigs, then sunlit outer crown shoots
-  drawSprigCluster(0.14, kind === "conifer_needle" ? 10 : 9);
-  drawSprigCluster(0.48, kind === "conifer_needle" ? 12 : 11);
+  // Pass 1: Deep shaded under-twigs, mid-canopy shoots, then sunlit silvery-tip outer shoots
+  drawSprigCluster(0.10, kind === "conifer_needle" ? 14 : 14);
+  drawSprigCluster(0.38, kind === "conifer_needle" ? 14 : 15);
+  drawSprigCluster(0.64, kind === "conifer_needle" ? 12 : 12);
 
   // Pass 2: Adaptive coverage guarantee (`alphaCoverage >= minCoverage`)
   let coverage = measureCoverage();
   let guard = 0;
-  while (coverage < minCoverage && guard < 18) {
+  while (coverage < minCoverage && guard < 24) {
     guard++;
-    drawSprigCluster(0.32 + 0.35 * (guard / 18), 4);
+    drawSprigCluster(0.28 + 0.42 * (guard / 24), 5);
     coverage = measureCoverage();
   }
 
@@ -469,10 +477,59 @@ export function createTornusFoliage(): TornusFoliageKit {
   const getSharedCard = (kind: FoliageLeafKind): FoliageCardBakeResult => {
     let hit = cardCache.get(kind);
     if (!hit) {
-      hit = bakeFoliageCardTexture({ kind, size: 256, seed: kind.length * 37 + 11 });
+      // Crisp 384px botanical sprig texture (2.25x finer leaf detail than 256px while fast to bake & light on VRAM)
+      hit = bakeFoliageCardTexture({ kind, size: 384, borderMarginPx: 12, seed: kind.length * 37 + 11 });
       cardCache.set(kind, hit);
     }
     return hit;
+  };
+
+  const barkTexCache = new Map<string, THREE.DataTexture>();
+  const getSharedBarkTexture = (species: BotanicalSpecies, hexColor: string): THREE.DataTexture => {
+    const key = `${species}:${hexColor}`;
+    let tex = barkTexCache.get(key);
+    if (tex) return tex;
+    const w = 128;
+    const h = 128;
+    const data = new Uint8Array(w * h * 4);
+    const base = new THREE.Color(hexColor);
+    const r0 = Math.round(base.r * 255);
+    const g0 = Math.round(base.g * 255);
+    const b0 = Math.round(base.b * 255);
+    const rand = createMulberry32(species.length * 91 + 7);
+    const colNoise = new Float32Array(w);
+    for (let x = 0; x < w; x++) colNoise[x] = rand();
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        // Organic vertical furrowed bark ridges (or horizontal lenticels on birch)
+        const nx = (x / w) * Math.PI * 2;
+        const ny = (y / h) * Math.PI * 2;
+        let ridge: number;
+        if (species === "birch") {
+          const lenticel = Math.sin(ny * 14 + Math.sin(nx * 3) * 1.4) > 0.86 ? -0.34 : 0;
+          ridge = 0.94 + lenticel + (rand() - 0.5) * 0.06;
+        } else {
+          const warp = Math.sin(ny * 3 + Math.cos(nx * 4) * 1.2) * 1.6;
+          const furrow = Math.sin(nx * 14 + warp) * 0.16 + Math.sin(nx * 29 - warp * 0.7) * 0.08;
+          const gnarl = (colNoise[(x + Math.floor(Math.sin(ny * 2) * 3) + w) % w] - 0.5) * 0.14;
+          ridge = 0.86 + furrow + gnarl + (rand() - 0.5) * 0.05;
+        }
+        const idx = (y * w + x) * 4;
+        data[idx] = clampByte(r0 * ridge);
+        data[idx + 1] = clampByte(g0 * ridge);
+        data[idx + 2] = clampByte(b0 * ridge);
+        data[idx + 3] = 255;
+      }
+    }
+    tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 3);
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    barkTexCache.set(key, tex);
+    return tex;
   };
 
   const getSharedCanopyMaterial = (kind: FoliageLeafKind, windStrength: number): MeshPhysicalNodeMaterial => {
@@ -483,10 +540,11 @@ export function createTornusFoliage(): TornusFoliageKit {
       const card = getSharedCard(kind);
       mat = new MeshPhysicalNodeMaterial({
         map: card.texture,
-        alphaTest: 0.48,
+        alphaTest: 0.44,
         side: THREE.DoubleSide,
-        roughness: kind === "olive_lance" ? 0.62 : 0.74,
+        roughness: kind === "olive_lance" ? 0.78 : 0.84,
         metalness: 0.0,
+        specularIntensity: 0.2,
         vertexColors: true,
       });
       if (bucketWind > 0.01) {
@@ -510,9 +568,11 @@ export function createTornusFoliage(): TornusFoliageKit {
     const key = `${species}:${hexColor}`;
     let mat = barkMaterialCache.get(key);
     if (!mat) {
+      const barkTex = getSharedBarkTexture(species, hexColor);
       mat = new MeshPhysicalNodeMaterial({
-        color: new THREE.Color(hexColor),
-        roughness: species === "birch" ? 0.68 : 0.88,
+        color: new THREE.Color("#ffffff"),
+        map: barkTex,
+        roughness: species === "birch" ? 0.72 : 0.90,
         metalness: 0.0,
         vertexColors: true,
       });
@@ -663,7 +723,8 @@ export function createTornusFoliage(): TornusFoliageKit {
     const cIdx: number[] = [];
     const leafTint = new THREE.Color().setHSL((rand() - 0.5) * 0.03, 0.04, 0.96);
 
-    const cardSize = Math.max(1.15, (1.35 + lod * 0.32) * Math.sqrt(Math.max(1, crownW / 3.4)));
+    // Scale foliage sprig cards proportionally to crown size so compact 4-6m olive trees stay feathery instead of 2m paper slabs!
+    const cardSize = Math.max(0.58, Math.min(1.48, (0.48 + lod * 0.14) * Math.sqrt(Math.max(0.45, crownW))));
 
     if (profile.droop !== undefined && profile.coniferPow !== undefined) {
       // Conifer architecture: straight tapered spire + whorled drooping bough tiers
@@ -832,7 +893,7 @@ export function createTornusFoliage(): TornusFoliageKit {
       for (const lobe of lobes) {
         const w = lw * lobe.scale;
         const v = lv * lobe.scale;
-        const cards = Math.max(8, Math.ceil((4.6 / lod) * w * v));
+        const cards = Math.max(11, Math.ceil((7.4 / lod) * w * v));
         for (let j = 0; j < cards; j++) {
           const dir = new THREE.Vector3(rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1);
           if (dir.lengthSq() < 1e-4) dir.set(0, 1, 0);

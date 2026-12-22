@@ -166,6 +166,16 @@ export interface RuntimeDiagnostics {
   spatial: SpatialSceneReport;
   kinematics: KinematicsSceneReport;
   feel: FeelSceneReport;
+  organicAudit: {
+    flags: Array<{
+      name: string;
+      subjectKind: "human" | "tree_foliage" | "animal_creature" | "sculpted_organic";
+      primitiveTypes: string[];
+      meshCount: number;
+      reason: string;
+    }>;
+    warnings: string[];
+  };
   audioFeel: AudioFeelTelemetry;
   performanceWhy: PerformanceWhyReport;
   splats: SplatDiagnostics;
@@ -262,6 +272,7 @@ export class TornusCore implements TornusRuntime {
   private fpsFrames = 0;
   private fpsWindowStart = performance.now();
   private guardrailsMode: GuardrailsMode = "auto";
+  private fidelityProfile: "performance" | "balanced" | "cinematic" = "balanced";
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -780,6 +791,18 @@ export class TornusCore implements TornusRuntime {
     return this.guardrailsMode;
   }
 
+  /** Live user-controlled Visual Fidelity & Performance Profile (`performance` | `balanced` | `cinematic`). */
+  setFidelityProfile(profile: "performance" | "balanced" | "cinematic"): void {
+    const clean = profile === "performance" || profile === "cinematic" ? profile : "balanced";
+    this.fidelityProfile = clean;
+    this.shared.set("tornus:fidelityProfile", clean);
+    this.setGuardrailsMode(clean === "cinematic" ? "relaxed" : "auto");
+  }
+
+  getFidelityProfile(): "performance" | "balanced" | "cinematic" {
+    return this.fidelityProfile;
+  }
+
   getMountedModules(): string[] {
     return Array.from(this.modules.keys()).sort();
   }
@@ -1130,6 +1153,10 @@ export class TornusCore implements TornusRuntime {
     for (const fw of feel.warnings) {
       warnings.push(fw);
     }
+    const organicAudit = this.inspectOrganicFidelity();
+    for (const ow of organicAudit.warnings) {
+      warnings.push(ow);
+    }
     const audioFeel = this.audio.getTelemetry();
     for (const aw of audioFeel.warnings) {
       warnings.push(aw);
@@ -1177,6 +1204,7 @@ export class TornusCore implements TornusRuntime {
       spatial,
       kinematics,
       feel,
+      organicAudit,
       audioFeel,
       performanceWhy,
       splats: this.internalSplats.getDiagnostics(),
@@ -1190,6 +1218,98 @@ export class TornusCore implements TornusRuntime {
 
   clearErrors(): void {
     this.errors.length = 0;
+  }
+
+  /**
+   * Fast deterministic scan of visible organic-named scene roots to flag primitive-only proxies
+   * (e.g., CylinderGeometry/ConeGeometry stick trees or CapsuleGeometry/SphereGeometry people)
+   * while passing real MakeHuman skinned meshes, Layer-1 `runtime.foliage` curved trees, and loaded glTF scans.
+   */
+  private inspectOrganicFidelity(): RuntimeDiagnostics["organicAudit"] {
+    const PRIMITIVES = new Set([
+      "CylinderGeometry",
+      "ConeGeometry",
+      "SphereGeometry",
+      "CapsuleGeometry",
+      "BoxGeometry",
+      "IcosahedronGeometry",
+      "DodecahedronGeometry",
+      "OctahedronGeometry",
+      "TorusGeometry",
+    ]);
+    const HUMAN_RE =
+      /(?:^|[\s_-])(human|humanoid|person|npc|guard|soldier|legionary|centurion|knight|villager|citizen|civilian|merchant|comedian|lincoln|character|avatar)(?:$|[\s_-\d])/i;
+    const TREE_RE =
+      /(?:^|[\s_-])(tree|olive|oak|pine|birch|cypress|willow|palm|bush|shrub|hedge|sapling)(?:$|[\s_-\d])/i;
+    const CREATURE_RE =
+      /(?:^|[\s_-])(horse|warhorse|dog|wolf|deer|stag|bear|lion|eagle|bird|dragon|creature|monster|animal)(?:$|[\s_-\d])/i;
+    const SCULPTED_RE = /(?:^|[\s_-])(statue|bust|sculpture|gargoyle|amphora|relic)(?:$|[\s_-\d])/i;
+
+    const flags: RuntimeDiagnostics["organicAudit"]["flags"] = [];
+    const warnings: string[] = [];
+
+    const checkNode = (root: THREE.Object3D): void => {
+      if (!root.visible || !root.name) return;
+      const name = root.name.trim();
+      let subjectKind: "human" | "tree_foliage" | "animal_creature" | "sculpted_organic" | null = null;
+      if (HUMAN_RE.test(name)) subjectKind = "human";
+      else if (TREE_RE.test(name)) subjectKind = "tree_foliage";
+      else if (CREATURE_RE.test(name)) subjectKind = "animal_creature";
+      else if (SCULPTED_RE.test(name)) subjectKind = "sculpted_organic";
+      if (!subjectKind) return;
+
+      let hasSkinned = false;
+      let hasSculpted = false;
+      let meshCount = 0;
+      const prims = new Set<string>();
+
+      root.traverse((child) => {
+        if (!child.visible) return;
+        const m = child as THREE.Mesh & { isSkinnedMesh?: boolean };
+        if (m.isSkinnedMesh) hasSkinned = true;
+        if (
+          child.userData?.tornusHumanoid ||
+          child.userData?.foliageSpecies ||
+          child.userData?.source === "gltf"
+        ) {
+          hasSculpted = true;
+        }
+        if (m.isMesh && m.geometry) {
+          meshCount++;
+          const gType = m.geometry.type || "";
+          const posAttr = m.geometry.getAttribute?.("position");
+          const vCount = posAttr ? posAttr.count : 0;
+          if (PRIMITIVES.has(gType)) {
+            prims.add(gType);
+          } else if (vCount >= 300) {
+            hasSculpted = true;
+          }
+        }
+      });
+
+      if (!hasSkinned && !hasSculpted && prims.size > 0 && meshCount > 0) {
+        const primitiveTypes = Array.from(prims);
+        const reason =
+          subjectKind === "human"
+            ? `Human subject "${name}" uses raw primitives (${primitiveTypes.join(", ")}) instead of MakeHuman/glTF.`
+            : subjectKind === "tree_foliage"
+              ? `Botanical subject "${name}" uses raw primitives (${primitiveTypes.join(", ")}) instead of runtime.foliage or scanned CC0.`
+              : `Organic/sculpted subject "${name}" uses raw primitives (${primitiveTypes.join(", ")}).`;
+        flags.push({ name, subjectKind, primitiveTypes, meshCount, reason });
+        warnings.push(`Organic proxy: ${reason}`);
+      }
+    };
+
+    for (const child of this.scene.children) {
+      checkNode(child);
+      if (child.children.length > 0 && child.children.length <= 24) {
+        for (const sub of child.children) {
+          checkNode(sub);
+        }
+      }
+    }
+
+    return { flags: flags.slice(0, 8), warnings: warnings.slice(0, 6) };
   }
 
   private recordError(moduleId: string, err: unknown): void {

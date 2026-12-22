@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { AssetBridge } from "./assetBridge";
+import zlib from "node:zlib";
+import type { AssetBridge, ResolvedMakeHumanCommunityAsset } from "./assetBridge";
 import { pickVoiceForCharacter, type VoiceBlendWeight } from "./ttsEngine";
 
 export type UniversalGarmentPreset =
@@ -62,12 +63,16 @@ export interface CharacterCompileRequest {
   garment?: UniversalGarmentPreset;
   headgear?: UniversalHeadgearPreset;
   headgearColor?: string;
+  /** Optional MakeHuman Community CC0 asset IDs (`.mhclo`/`.obj` clothes, hair, boots, or skin) to fit onto the morphed body. */
+  communityAssetIds?: string[];
+  /** Disable automatic online Tier-2 MakeHuman Community CC0 skin/hair/garment downloads (offline/deterministic mode). */
+  offlineOnly?: boolean;
   /** Optional language tag (e.g. "en-us", "la", "la-eccl", "it", "es", "fr", "cy") for voice casting. */
   language?: string;
   voiceStyle?: string;
   /** Embedded glTF 2.0 animation clips (defaults to ["idle", "walk", "talk"]). */
   animations?: UniversalAnimationSlot[];
-  /** Skip MakeHuman CC0 geometry and compile purely from the fast parametric skinned rig. */
+  /** Skip MakeHuman CC0 geometry and compile purely from the fast procedural skinned rig. */
   useProceduralOnly?: boolean;
 }
 
@@ -91,6 +96,8 @@ export interface CharacterCompileResult {
   vertexCount: number;
   triangleCount: number;
   materialNames: string[];
+  embeddedTextures: number;
+  fittedCommunityAssets: string[];
   boneNames: string[];
   animationNames: string[];
   voice: CharacterVoiceCast;
@@ -162,6 +169,12 @@ interface PrimitiveBuilder {
   metallic: number;
   roughness: number;
   doubleSided?: boolean;
+  alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+  alphaCutoff?: number;
+  /** Optional embedded PNG/JPEG albedo texture bytes baked straight into the GLB BIN chunk! */
+  baseColorPng?: Buffer;
+  /** Optional embedded PNG normal map bytes baked straight into the GLB BIN chunk! */
+  normalPng?: Buffer;
   pos: number[];
   norm: number[];
   uv: number[];
@@ -174,7 +187,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function parseHexColor(input: string | undefined, fallbackHex: string): [number, number, number, number] {
+function hexToRgb255(input: string | undefined, fallbackHex: string): [number, number, number] {
   const raw = (input || fallbackHex).trim().replace(/^#/, "");
   let hex = raw;
   if (/^[0-9a-f]{3}$/i.test(hex)) {
@@ -184,11 +197,120 @@ function parseHexColor(input: string | undefined, fallbackHex: string): [number,
     hex = fallbackHex.replace(/^#/, "");
   }
   const n = parseInt(hex, 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+function parseHexColor(input: string | undefined, fallbackHex: string): [number, number, number, number] {
+  const [r8, g8, b8] = hexToRgb255(input, fallbackHex);
   const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  const r = srgbToLinear(((n >> 16) & 0xff) / 255);
-  const g = srgbToLinear(((n >> 8) & 0xff) / 255);
-  const b = srgbToLinear((n & 0xff) / 255);
-  return [Number(r.toFixed(4)), Number(g.toFixed(4)), Number(b.toFixed(4)), 1];
+  return [
+    Number(srgbToLinear(r8 / 255).toFixed(4)),
+    Number(srgbToLinear(g8 / 255).toFixed(4)),
+    Number(srgbToLinear(b8 / 255).toFixed(4)),
+    1,
+  ];
+}
+
+/* ============================================================================
+ * Pure-Node Seamless PBR PNG Generator (woven cloth, brushed steel, leather)
+ * Zero external image libraries — produces ~2–4 KB PNGs embedded in GLB BIN!
+ * ============================================================================ */
+
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, "ascii");
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+export function encodeRgbaToPng(width: number, height: number, rgba: Uint8Array): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // 8-bit
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0; // filter None
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
+  }
+  const idat = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makePngChunk("IHDR", ihdr),
+    makePngChunk("IDAT", idat),
+    makePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function hash2d(x: number, y: number, seed: number): number {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Generate a seamless 128×128 tactile PBR surface PNG (fabric twill, brushed lorica steel, grained leather). */
+function generateSurfaceTexturePng(
+  kind: "wool" | "linen" | "armor_steel" | "leather" | "brass",
+  hexColor: string
+): Buffer {
+  const size = 128;
+  const [br, bg, bb] = hexToRgb255(hexColor, "#606060");
+  const rgba = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let mod = 1.0;
+      if (kind === "wool" || kind === "linen") {
+        // Twill diagonal weave + organic thread micro-variation
+        const warp = Math.sin((x + y * (kind === "wool" ? 0.5 : 0)) * (Math.PI * 2 / 4)) * 0.055;
+        const weft = Math.sin(y * (Math.PI * 2 / 4)) * 0.045;
+        const fold = Math.sin((y / size) * Math.PI * 4) * 0.035 + Math.cos((x / size) * Math.PI * 2) * 0.025;
+        const grain = (hash2d(x, y, 17) - 0.5) * 0.06;
+        mod = 1.0 + warp + weft + fold + grain;
+      } else if (kind === "armor_steel" || kind === "brass") {
+        // Brushed hammered horizontal armor bands + subtle dark overlap seams!
+        const bandPhase = (y % 26) / 26;
+        const seamDark = bandPhase < 0.08 ? -0.26 : bandPhase > 0.92 ? 0.10 : 0;
+        const brush = (hash2d(x >> 2, y, 41) - 0.5) * 0.09 + Math.sin(x * 0.14) * 0.03;
+        const hammer = (hash2d(x >> 3, y >> 3, 99) - 0.5) * 0.07;
+        mod = 1.0 + seamDark + brush + hammer;
+      } else if (kind === "leather") {
+        const pebble = (hash2d(x >> 1, y >> 1, 73) - 0.5) * 0.12;
+        const crease = Math.sin((x * 0.08 + y * 0.05)) * 0.04;
+        mod = 1.0 + pebble + crease;
+      }
+      const off = (y * size + x) * 4;
+      rgba[off] = clamp(Math.round(br * mod), 0, 255);
+      rgba[off + 1] = clamp(Math.round(bg * mod), 0, 255);
+      rgba[off + 2] = clamp(Math.round(bb * mod), 0, 255);
+      rgba[off + 3] = 255;
+    }
+  }
+  return encodeRgbaToPng(size, size, rgba);
 }
 
 function v3Sub(a: Vec3, b: Vec3): Vec3 {
@@ -234,7 +356,8 @@ function makePrim(
   baseColor: [number, number, number, number],
   metallic: number,
   roughness: number,
-  doubleSided = false
+  doubleSided = false,
+  baseColorPng?: Buffer
 ): PrimitiveBuilder {
   return {
     name,
@@ -242,6 +365,7 @@ function makePrim(
     metallic,
     roughness,
     doubleSided,
+    ...(baseColorPng ? { baseColorPng } : {}),
     pos: [],
     norm: [],
     uv: [],
@@ -287,7 +411,38 @@ function pushVertex(
   return idx;
 }
 
-/** Append a smooth UV ellipsoid anchored to one or two bones. */
+/** Recompute welded smooth normals for any indexed PrimitiveBuilder cleanly. */
+function recomputeSmoothNormals(pb: PrimitiveBuilder): void {
+  const vCount = Math.floor(pb.pos.length / 3);
+  const acc = new Float32Array(vCount * 3);
+  for (let i = 0; i + 2 < pb.indices.length; i += 3) {
+    const i0 = pb.indices[i];
+    const i1 = pb.indices[i + 1];
+    const i2 = pb.indices[i + 2];
+    const ax = pb.pos[i1 * 3] - pb.pos[i0 * 3];
+    const ay = pb.pos[i1 * 3 + 1] - pb.pos[i0 * 3 + 1];
+    const az = pb.pos[i1 * 3 + 2] - pb.pos[i0 * 3 + 2];
+    const bx = pb.pos[i2 * 3] - pb.pos[i0 * 3];
+    const by = pb.pos[i2 * 3 + 1] - pb.pos[i0 * 3 + 1];
+    const bz = pb.pos[i2 * 3 + 2] - pb.pos[i0 * 3 + 2];
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    for (const vi of [i0, i1, i2]) {
+      acc[vi * 3] += nx;
+      acc[vi * 3 + 1] += ny;
+      acc[vi * 3 + 2] += nz;
+    }
+  }
+  for (let v = 0; v < vCount; v++) {
+    const l = Math.hypot(acc[v * 3], acc[v * 3 + 1], acc[v * 3 + 2]) || 1;
+    pb.norm[v * 3] = acc[v * 3] / l;
+    pb.norm[v * 3 + 1] = acc[v * 3 + 1] / l;
+    pb.norm[v * 3 + 2] = acc[v * 3 + 2] / l;
+  }
+}
+
+/** Append a smooth UV ellipsoid anchored to one or two bones (eyes, helmet domes, hair, procedural fallback). */
 function appendEllipsoid(
   pb: PrimitiveBuilder,
   center: Vec3,
@@ -345,7 +500,6 @@ function appendEllipsoid(
       const b = a + 1;
       const c = a + stride;
       const d = c + 1;
-      // Outward CCW winding when u goes +X -> -X around +Y and v goes top (+Y) -> bottom (-Y)
       pb.indices.push(a, c, b);
       pb.indices.push(b, c, d);
     }
@@ -361,14 +515,10 @@ interface LoftRing {
   boneB: number;
   weightB: number;
   frontGapRad?: number;
-  /** Smoothly split coat/tunic skirt skinning between pelvis, thigh_l, and thigh_r so strides never clip! */
   thighSplit?: { mix: number; pelvisIdx: number; thighLIdx: number; thighRIdx: number };
 }
 
-/**
- * Append a smooth indexed lofted tube along any 3D bone chain with verified outward CCW normals,
- * optional open front V-neck/slit, and optional split-thigh skirt skinning.
- */
+/** Lofted tube helper (used for hats, belts, greaves, cloaks, and offline procedural fallback ONLY — never for MakeHuman torsos!). */
 function appendLoftedTube(
   pb: PrimitiveBuilder,
   rings: LoftRing[],
@@ -389,7 +539,6 @@ function appendLoftedTube(
       fwd = v3Sub(alt, v3Scale(tan, v3Dot(alt, tan)));
     }
     fwd = v3Norm(fwd);
-    // right = cross(tan, fwd): when tan=+Y and fwd=+Z, right = +X
     const right = v3Norm(v3Cross(tan, fwd));
     fwd = v3Norm(v3Cross(right, tan));
     frames.push({ right, fwd, tan });
@@ -432,8 +581,6 @@ function appendLoftedTube(
     }
   }
 
-  // Verified outward CCW winding: (a -> b) is +right (+X at front), (a -> c) is +tan (+Y).
-  // cross(+X, +Y) = +Z (OUTWARD!), so (a, b, d) and (a, d, c) face strictly outward!
   for (let r = 0; r < rings.length - 1; r++) {
     for (let s = 0; s < radialSegs; s++) {
       const a = baseIdx + r * stride + s;
@@ -454,7 +601,6 @@ function appendLoftedTube(
       pb.indices.push(cIdx, baseIdx + s + 1, baseIdx + s);
     }
   }
-
   if (capTop && (rings[rings.length - 1].frontGapRad ?? 0) === 0) {
     const last = rings.length - 1;
     const rN = rings[last];
@@ -468,15 +614,7 @@ function appendLoftedTube(
   }
 }
 
-/** Append an oriented 3D box anchored to a single bone. */
-function appendBox(
-  pb: PrimitiveBuilder,
-  center: Vec3,
-  sx: number,
-  sy: number,
-  sz: number,
-  boneIdx: number
-): void {
+function appendBox(pb: PrimitiveBuilder, center: Vec3, sx: number, sy: number, sz: number, boneIdx: number): void {
   const hx = sx * 0.5;
   const hy = sy * 0.5;
   const hz = sz * 0.5;
@@ -500,7 +638,8 @@ function appendBox(
 }
 
 /* ============================================================================
- * Pure-Node Cached MakeHuman CC0 1.0 Loader (Real Anatomical Skin + Rig!)
+ * Pure-Node MakeHuman CC0 1.0 Loader, Conformal Body Shell Extractor,
+ * & Real Artist-Sculpted `.mhclo` + `.obj` Barycentric Garment Fitter!
  * ============================================================================ */
 
 interface ParsedMakeHumanBase {
@@ -519,6 +658,16 @@ interface ParsedMakeHumanBase {
   weightsMap: Record<string, Array<[number, number]>>;
   vgroupsJson: Record<string, unknown>;
 }
+
+interface TargetDelta {
+  index: number;
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+const parsedMakeHumanCache = new Map<string, ParsedMakeHumanBase>();
+const parsedTargetCache = new Map<string, TargetDelta[]>();
 
 function expandMhVertexRanges(ranges: unknown): number[] {
   if (!Array.isArray(ranges)) return [];
@@ -550,16 +699,6 @@ function meanMhVertexPos(vertsMeters: Float32Array, indices: readonly number[]):
   }
   return cnt > 0 ? [sx / cnt, sy / cnt, sz / cnt] : null;
 }
-
-interface TargetDelta {
-  index: number;
-  dx: number;
-  dy: number;
-  dz: number;
-}
-
-const parsedMakeHumanCache = new Map<string, ParsedMakeHumanBase>();
-const parsedTargetCache = new Map<string, TargetDelta[]>();
 
 function loadCachedMakeHumanBase(makehumanDir: string): ParsedMakeHumanBase | null {
   const cached = parsedMakeHumanCache.get(makehumanDir);
@@ -613,7 +752,8 @@ function loadCachedMakeHumanBase(makehumanDir: string): ParsedMakeHumanBase | nu
           cornerToOrigVert.push(faceV[k]);
           const ti = faceVt[k];
           if (ti >= 0 && ti * 2 + 1 < rawUvs.length) {
-            outUvs.push(rawUvs[ti * 2], rawUvs[ti * 2 + 1]);
+            // Flip V for glTF 2.0 top-left image origin!
+            outUvs.push(rawUvs[ti * 2], 1 - rawUvs[ti * 2 + 1]);
           } else {
             outUvs.push(0, 0);
           }
@@ -665,9 +805,15 @@ function loadCachedMakeHumanTarget(makehumanDir: string, relPath: string): Targe
   return out;
 }
 
-interface BuiltMakeHumanAnatomy {
+interface MorphedMakeHumanBody {
+  base: ParsedMakeHumanBase;
+  vertsMeters: Float32Array;
+  smoothNorm: Float32Array;
+  origJoints: Uint16Array;
+  origWeights: Float32Array;
+  vertBoneWeight: (v: number, boneIdx: number) => number;
   boneWorldPos: Record<UniversalBoneName, Vec3>;
-  skinPrim: PrimitiveBuilder;
+  sH: number;
   skullBounds: {
     minX: number;
     maxX: number;
@@ -691,15 +837,14 @@ interface BuiltMakeHumanAnatomy {
   };
 }
 
-function buildMakeHumanAnatomyFromCache(
+function buildMorphedMakeHumanBody(
   makehumanDir: string,
   req: CharacterCompileRequest,
   style: ReturnType<typeof resolveCharacterStyleDefaults>
-): BuiltMakeHumanAnatomy | null {
+): MorphedMakeHumanBody | null {
   const base = loadCachedMakeHumanBase(makehumanDir);
   if (!base) return null;
 
-  // Apply macrodetail morph targets if present on disk
   const morphed = new Float32Array(base.rawVertices);
   const targetList: Array<[string, number]> = [];
   if (style.gender === "male") targetList.push(["macrodetails/universal-male-young-averagemuscle-averageweight.target", 0.72]);
@@ -725,7 +870,6 @@ function buildMakeHumanAnatomyFromCache(
     }
   }
 
-  // Convert decimeters -> meters, ground strictly at y = 0, scale uniformly to target heightMeters
   let minY = Infinity;
   let maxY = -Infinity;
   for (let v = 0; v <= Math.min(MAKEHUMAN_BODY_MAX_VERTEX, base.vertexCount - 1); v++) {
@@ -742,7 +886,6 @@ function buildMakeHumanAnatomyFromCache(
     vertsMeters[v * 3 + 2] = morphed[v * 3 + 2] * 0.1 * scale;
   }
 
-  // Extract canonical 23 bone world positions from rig.game_engine.json
   const fallbackPos = computeSkeletonBindWorldPositions({
     heightMeters: style.heightMeters,
     gender: style.gender,
@@ -765,19 +908,14 @@ function buildMakeHumanAnatomyFromCache(
     }
     if (!resolved && Array.isArray(spec?.head?.default_position)) {
       const dp = spec.head.default_position;
-      // Convert Blender Z-up meters (X right, Y back, Z up) into Y-up (+Z forward) grounded at y=0
       const yShift = -minY * scale;
       resolved = [dp[0] * scale, dp[2] * scale + yShift, -dp[1] * scale];
     }
-    if (resolved) {
-      boneWorldPos[bone] = resolved;
-    }
+    if (resolved) boneWorldPos[bone] = resolved;
   }
 
-  // Build per-vertex top-4 bone weights mapped cleanly onto our 23 canonical bone indices
   const boneNameToIdx = new Map<string, number>();
   UNIVERSAL_SKELETON_BONES.forEach((b, idx) => boneNameToIdx.set(b, idx));
-  // Roll finger/toe sub-bones into hand_l/r and ball_l/r cleanly
   const resolveBoneIdx = (rawName: string): number => {
     const direct = boneNameToIdx.get(rawName);
     if (direct !== undefined) return direct;
@@ -808,26 +946,6 @@ function buildMakeHumanAnatomyFromCache(
 
   const origJoints = new Uint16Array((MAKEHUMAN_BODY_MAX_VERTEX + 1) * 4);
   const origWeights = new Float32Array((MAKEHUMAN_BODY_MAX_VERTEX + 1) * 4);
-  const vertHeadWeight = new Float32Array(MAKEHUMAN_BODY_MAX_VERTEX + 1);
-  const vertHandWeight = new Float32Array(MAKEHUMAN_BODY_MAX_VERTEX + 1);
-  const vertForearmWeight = new Float32Array(MAKEHUMAN_BODY_MAX_VERTEX + 1);
-  const vertCalfWeight = new Float32Array(MAKEHUMAN_BODY_MAX_VERTEX + 1);
-
-  const headIdx = boneNameToIdx.get("head")!;
-  const neckIdx = boneNameToIdx.get("neck_01")!;
-  const handLIdx = boneNameToIdx.get("hand_l")!;
-  const handRIdx = boneNameToIdx.get("hand_r")!;
-  const uaLIdx = boneNameToIdx.get("upperarm_l")!;
-  const uaRIdx = boneNameToIdx.get("upperarm_r")!;
-  const laLIdx = boneNameToIdx.get("lowerarm_l")!;
-  const laRIdx = boneNameToIdx.get("lowerarm_r")!;
-  const thighLIdx = boneNameToIdx.get("thigh_l")!;
-  const thighRIdx = boneNameToIdx.get("thigh_r")!;
-  const calfLIdx = boneNameToIdx.get("calf_l")!;
-  const calfRIdx = boneNameToIdx.get("calf_r")!;
-  const footLIdx = boneNameToIdx.get("foot_l")!;
-  const footRIdx = boneNameToIdx.get("foot_r")!;
-
   for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
     const top4 = Array.from(perVertAccum[v].entries())
       .sort((a, b) => b[1] - a[1])
@@ -839,20 +957,21 @@ function buildMakeHumanAnatomyFromCache(
       continue;
     }
     for (let k = 0; k < top4.length; k++) {
-      const bi = top4[k][0];
-      const nw = top4[k][1] / sum;
-      origJoints[v * 4 + k] = bi;
-      origWeights[v * 4 + k] = nw;
-      if (bi === headIdx || bi === neckIdx) vertHeadWeight[v] += nw;
-      if (bi === handLIdx || bi === handRIdx) vertHandWeight[v] += nw;
-      if (bi === uaLIdx || bi === uaRIdx || bi === laLIdx || bi === laRIdx) vertForearmWeight[v] += nw;
-      if (bi === thighLIdx || bi === thighRIdx || bi === calfLIdx || bi === calfRIdx || bi === footLIdx || bi === footRIdx) {
-        vertCalfWeight[v] += nw;
-      }
+      origJoints[v * 4 + k] = top4[k][0];
+      origWeights[v * 4 + k] = top4[k][1] / sum;
     }
   }
 
-  // Compute full smooth welded vertex normals BEFORE culling covered torso skin
+  const vertBoneWeight = (v: number, boneIdx: number): number => {
+    let w = 0;
+    const off = v * 4;
+    for (let k = 0; k < 4; k++) {
+      if (origJoints[off + k] === boneIdx) w += origWeights[off + k];
+    }
+    return w;
+  };
+
+  // Welded smooth vertex normals across the entire anatomical MakeHuman body mesh
   const smoothNorm = new Float32Array((MAKEHUMAN_BODY_MAX_VERTEX + 1) * 3);
   const triCount = Math.floor(base.cornerCount / 3);
   for (let t = 0; t < triCount; t++) {
@@ -881,7 +1000,6 @@ function buildMakeHumanAnatomyFromCache(
     smoothNorm[v * 3 + 2] /= l;
   }
 
-  // Measure real MakeHuman skull & torso dimensions for exact garment, hair & helmet fitting!
   const headW = boneWorldPos.head;
   const neckW = boneWorldPos.neck_01;
   const sH = style.heightMeters / 1.75;
@@ -919,60 +1037,6 @@ function buildMakeHumanAnatomyFromCache(
   if (!Number.isFinite(foreheadZ)) foreheadZ = headW[2] + 0.095 * sH;
   if (!Number.isFinite(chinY)) { chinY = headW[1] - 0.025 * sH; chinZ = headW[2] + 0.08 * sH; }
 
-  // Filter exposed MakeHuman anatomical skin cleanly (strict collar-safe shoulder-blade culling!)
-  const bareForearms = style.garment === "armor" || style.garment === "tunic";
-  const bareCalves = style.garment === "armor" || style.garment === "tunic";
-  const skinPrim = makePrim("skin", parseHexColor(style.skinColor, "#d6a887"), 0.0, 0.58);
-  const origToOut = new Map<number, number>();
-
-  const ensureSkinVert = (origV: number, u: number, vCoord: number): number => {
-    const existing = origToOut.get(origV);
-    if (existing !== undefined) return existing;
-    const idx = pushVertex(
-      skinPrim,
-      [vertsMeters[origV * 3], vertsMeters[origV * 3 + 1], vertsMeters[origV * 3 + 2]],
-      [smoothNorm[origV * 3], smoothNorm[origV * 3 + 1], smoothNorm[origV * 3 + 2]],
-      u,
-      vCoord,
-      [origJoints[origV * 4], origJoints[origV * 4 + 1], origJoints[origV * 4 + 2], origJoints[origV * 4 + 3]],
-      [origWeights[origV * 4], origWeights[origV * 4 + 1], origWeights[origV * 4 + 2], origWeights[origV * 4 + 3]]
-    );
-    origToOut.set(origV, idx);
-    return idx;
-  };
-
-  for (let t = 0; t < triCount; t++) {
-    const i0 = t * 3;
-    const v0 = base.cornerToOrigVert[i0];
-    const v1 = base.cornerToOrigVert[i0 + 1];
-    const v2 = base.cornerToOrigVert[i0 + 2];
-    const cx = (vertsMeters[v0 * 3] + vertsMeters[v1 * 3] + vertsMeters[v2 * 3]) / 3;
-    const cy = (vertsMeters[v0 * 3 + 1] + vertsMeters[v1 * 3 + 1] + vertsMeters[v2 * 3 + 1]) / 3;
-    const cz = (vertsMeters[v0 * 3 + 2] + vertsMeters[v1 * 3 + 2] + vertsMeters[v2 * 3 + 2]) / 3;
-
-    const wHead = (vertHeadWeight[v0] + vertHeadWeight[v1] + vertHeadWeight[v2]) / 3;
-    const wHand = (vertHandWeight[v0] + vertHandWeight[v1] + vertHandWeight[v2]) / 3;
-    const wFore = (vertForearmWeight[v0] + vertForearmWeight[v1] + vertForearmWeight[v2]) / 3;
-    const wCalf = (vertCalfWeight[v0] + vertCalfWeight[v1] + vertCalfWeight[v2]) / 3;
-
-    const inNeckColumn = Math.abs(cx) < 0.062 * sH;
-    const neckFloorY = cz < neckW[2] + 0.008 * sH ? neckW[1] - 0.004 * sH : neckW[1] - 0.018 * sH;
-    const keepHeadNeck =
-      (cy > headW[1] - 0.055 * sH && Math.abs(cx) < 0.13 * sH) ||
-      (inNeckColumn && cy > neckFloorY && (wHead > 0.22 || cy > neckW[1] - 0.002 * sH));
-    const keepHand = wHand > 0.22;
-    const armElbowCutoff = Math.abs(boneWorldPos.upperarm_l[0]) + 0.055 * sH;
-    const keepForearm = bareForearms && wFore > 0.35 && Math.abs(cx) > armElbowCutoff;
-    const keepCalf = bareCalves && wCalf > 0.35 && cy > 0.065 * sH && cy < boneWorldPos.pelvis[1] - 0.305 * sH;
-
-    if (keepHeadNeck || keepHand || keepForearm || keepCalf) {
-      const o0 = ensureSkinVert(v0, base.uvs[i0 * 2], base.uvs[i0 * 2 + 1]);
-      const o1 = ensureSkinVert(v1, base.uvs[(i0 + 1) * 2], base.uvs[(i0 + 1) * 2 + 1]);
-      const o2 = ensureSkinVert(v2, base.uvs[(i0 + 2) * 2], base.uvs[(i0 + 2) * 2 + 1]);
-      skinPrim.indices.push(o0, o1, o2);
-    }
-  }
-
   const lEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-l-eye"]));
   const rEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-r-eye"]));
   const leftEye: Vec3 = lEyeExact ?? [0.032 * sH, headW[1] + 0.033 * sH, headW[2] + 0.112 * sH];
@@ -980,8 +1044,14 @@ function buildMakeHumanAnatomyFromCache(
   const eyeY = (leftEye[1] + rightEye[1]) * 0.5;
 
   return {
+    base,
+    vertsMeters,
+    smoothNorm,
+    origJoints,
+    origWeights,
+    vertBoneWeight,
     boneWorldPos,
-    skinPrim,
+    sH,
     skullBounds: {
       minX: headMinX,
       maxX: headMaxX,
@@ -1004,6 +1074,488 @@ function buildMakeHumanAnatomyFromCache(
       shldRx: Math.max(0.175 * sH, Math.abs(boneWorldPos.upperarm_l[0])),
     },
   };
+}
+
+/**
+ * Extract an anatomically fitted garment shell DIRECTLY from MakeHuman's 13.4k sculpted body mesh!
+ * Displaces vertices along smooth anatomical normals and applies Laplacian cloth relaxation so
+ * shoulders, collarbones, ribcage, waist, hips, sleeves, and trousers follow REAL human anatomy
+ * — completely eliminating pinched math tubes and bolted-on shoulder spheres!
+ */
+function extractConformalBodyShell(
+  body: MorphedMakeHumanBody,
+  opts: {
+    name: string;
+    baseColor: [number, number, number, number];
+    metallic: number;
+    roughness: number;
+    baseColorPng?: Buffer;
+    doubleSided?: boolean;
+    thicknessMeters: number;
+    relaxPasses?: number;
+    uvScale?: number;
+    /** Optional skirt/coat hem flare factor below a given Y threshold (smooth anatomical drape!). */
+    hemFlare?: { startY: number; strength: number };
+    /** Snap bottom boundary vertices onto a crisp horizontal hem plane so edges never look sawtoothed! */
+    snapBottomHemY?: number;
+    /** Optional set to record covered body vertex indices so underlying skin can be culled cleanly! */
+    coveredBodyVerts?: Set<number>;
+    keepTriangle: (cx: number, cy: number, cz: number, v0: number, v1: number, v2: number) => boolean;
+  }
+): PrimitiveBuilder {
+  const pb = makePrim(opts.name, opts.baseColor, opts.metallic, opts.roughness, opts.doubleSided ?? true, opts.baseColorPng);
+  const { base, vertsMeters, smoothNorm, origJoints, origWeights } = body;
+  const triCount = Math.floor(base.cornerCount / 3);
+  const origToLocal = new Map<number, number>();
+  const localToOrig: number[] = [];
+  const uvScale = opts.uvScale ?? 3.5;
+
+  const ensureVert = (origV: number, rawU: number, rawV: number): number => {
+    const existing = origToLocal.get(origV);
+    if (existing !== undefined) return existing;
+    const x = vertsMeters[origV * 3];
+    const y = vertsMeters[origV * 3 + 1];
+    const z = vertsMeters[origV * 3 + 2];
+    const nx = smoothNorm[origV * 3];
+    const ny = smoothNorm[origV * 3 + 1];
+    const nz = smoothNorm[origV * 3 + 2];
+
+    let off = opts.thicknessMeters;
+    if (opts.hemFlare && y < opts.hemFlare.startY) {
+      const drop = clamp((opts.hemFlare.startY - y) / 0.35, 0, 1);
+      off += drop * opts.hemFlare.strength;
+    }
+    const px = x + nx * off;
+    const py = y + ny * off * 0.55; // keep vertical collar/hem lines crisp
+    const pz = z + nz * off;
+
+    // Seamless cylindrical/body UV for tiled cloth/armor textures
+    const u = Number.isFinite(rawU) && uvScale === 1 ? rawU : (Math.atan2(x, z) / (Math.PI * 2) + 0.5) * uvScale;
+    const v = Number.isFinite(rawV) && uvScale === 1 ? rawV : y * uvScale;
+
+    const idx = pushVertex(
+      pb,
+      [px, py, pz],
+      [nx, ny, nz],
+      u,
+      v,
+      [origJoints[origV * 4], origJoints[origV * 4 + 1], origJoints[origV * 4 + 2], origJoints[origV * 4 + 3]],
+      [origWeights[origV * 4], origWeights[origV * 4 + 1], origWeights[origV * 4 + 2], origWeights[origV * 4 + 3]]
+    );
+    origToLocal.set(origV, idx);
+    localToOrig.push(origV);
+    return idx;
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const v0 = base.cornerToOrigVert[i0];
+    const v1 = base.cornerToOrigVert[i0 + 1];
+    const v2 = base.cornerToOrigVert[i0 + 2];
+    const cx = (vertsMeters[v0 * 3] + vertsMeters[v1 * 3] + vertsMeters[v2 * 3]) / 3;
+    const cy = (vertsMeters[v0 * 3 + 1] + vertsMeters[v1 * 3 + 1] + vertsMeters[v2 * 3 + 1]) / 3;
+    const cz = (vertsMeters[v0 * 3 + 2] + vertsMeters[v1 * 3 + 2] + vertsMeters[v2 * 3 + 2]) / 3;
+
+    if (!opts.keepTriangle(cx, cy, cz, v0, v1, v2)) continue;
+    const o0 = ensureVert(v0, base.uvs[i0 * 2], base.uvs[i0 * 2 + 1]);
+    const o1 = ensureVert(v1, base.uvs[(i0 + 1) * 2], base.uvs[(i0 + 1) * 2 + 1]);
+    const o2 = ensureVert(v2, base.uvs[(i0 + 2) * 2], base.uvs[(i0 + 2) * 2 + 1]);
+    pb.indices.push(o0, o1, o2);
+    if (opts.coveredBodyVerts) {
+      opts.coveredBodyVerts.add(v0);
+      opts.coveredBodyVerts.add(v1);
+      opts.coveredBodyVerts.add(v2);
+    }
+  }
+
+  // Laplacian fabric relaxation so tailored jackets/tunics/cuirasses bridge hollows cleanly without hugging ribs like spandex!
+  const passes = opts.relaxPasses ?? 3;
+  const vCount = localToOrig.length;
+  if (passes > 0 && vCount > 12) {
+    const neighbors: Array<Set<number>> = Array.from({ length: vCount }, () => new Set<number>());
+    const edgeCount = new Map<string, number>();
+    const addEdge = (a: number, b: number) => {
+      neighbors[a].add(b);
+      neighbors[b].add(a);
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+    };
+    for (let i = 0; i + 2 < pb.indices.length; i += 3) {
+      addEdge(pb.indices[i], pb.indices[i + 1]);
+      addEdge(pb.indices[i + 1], pb.indices[i + 2]);
+      addEdge(pb.indices[i + 2], pb.indices[i]);
+    }
+    const isBoundary = new Uint8Array(vCount);
+    for (const [key, cnt] of edgeCount.entries()) {
+      if (cnt === 1) {
+        const [a, b] = key.split("_").map(Number);
+        isBoundary[a] = 1;
+        isBoundary[b] = 1;
+      }
+    }
+
+    // Snap lower boundary vertices gently onto crisp horizontal hem plane (zero sawtooth hems!)
+    if (opts.snapBottomHemY !== undefined) {
+      const hemY = opts.snapBottomHemY;
+      for (let v = 0; v < vCount; v++) {
+        if (isBoundary[v] && Math.abs(pb.pos[v * 3 + 1] - hemY) < 0.045) {
+          pb.pos[v * 3 + 1] = hemY;
+        }
+      }
+    }
+
+    const tmp = new Float32Array(pb.pos.length);
+    for (let pass = 0; pass < passes; pass++) {
+      tmp.set(pb.pos);
+      for (let v = 0; v < vCount; v++) {
+        const nb = neighbors[v];
+        if (nb.size === 0) continue;
+        if (isBoundary[v]) {
+          // Smooth boundary vertices strictly along neighboring boundary vertices to remove jagged zigzag edges!
+          let bx = 0, by = 0, bz = 0, bCnt = 0;
+          for (const n of nb) {
+            if (isBoundary[n]) {
+              bx += pb.pos[n * 3];
+              by += pb.pos[n * 3 + 1];
+              bz += pb.pos[n * 3 + 2];
+              bCnt++;
+            }
+          }
+          if (bCnt > 0) {
+            tmp[v * 3] = pb.pos[v * 3] + (bx / bCnt - pb.pos[v * 3]) * 0.45;
+            if (opts.snapBottomHemY === undefined || Math.abs(pb.pos[v * 3 + 1] - opts.snapBottomHemY) >= 0.005) {
+              tmp[v * 3 + 1] = pb.pos[v * 3 + 1] + (by / bCnt - pb.pos[v * 3 + 1]) * 0.45;
+            }
+            tmp[v * 3 + 2] = pb.pos[v * 3 + 2] + (bz / bCnt - pb.pos[v * 3 + 2]) * 0.45;
+          }
+          continue;
+        }
+        let ax = 0, ay = 0, az = 0;
+        for (const n of nb) {
+          ax += pb.pos[n * 3];
+          ay += pb.pos[n * 3 + 1];
+          az += pb.pos[n * 3 + 2];
+        }
+        const inv = 1 / nb.size;
+        const lambda = 0.42;
+        tmp[v * 3] = pb.pos[v * 3] + (ax * inv - pb.pos[v * 3]) * lambda;
+        tmp[v * 3 + 1] = pb.pos[v * 3 + 1] + (ay * inv - pb.pos[v * 3 + 1]) * (lambda * 0.65);
+        tmp[v * 3 + 2] = pb.pos[v * 3 + 2] + (az * inv - pb.pos[v * 3 + 2]) * lambda;
+      }
+      pb.pos = Array.from(tmp);
+    }
+
+    // Safety push-out: ensure no smoothed cloth vertex dips closer than 3.5 mm to the underlying skin!
+    for (let v = 0; v < vCount; v++) {
+      const ov = localToOrig[v];
+      const bx = vertsMeters[ov * 3];
+      const by = vertsMeters[ov * 3 + 1];
+      const bz = vertsMeters[ov * 3 + 2];
+      const nx = smoothNorm[ov * 3];
+      const ny = smoothNorm[ov * 3 + 1];
+      const nz = smoothNorm[ov * 3 + 2];
+      const dx = pb.pos[v * 3] - bx;
+      const dy = pb.pos[v * 3 + 1] - by;
+      const dz = pb.pos[v * 3 + 2] - bz;
+      const proj = dx * nx + dy * ny + dz * nz;
+      const minClear = Math.max(0.004, opts.thicknessMeters * 0.52);
+      if (proj < minClear) {
+        const push = minClear - proj;
+        pb.pos[v * 3] += nx * push;
+        pb.pos[v * 3 + 1] += ny * push;
+        pb.pos[v * 3 + 2] += nz * push;
+      }
+    }
+    recomputeSmoothNormals(pb);
+  }
+
+  return pb;
+}
+
+/**
+ * Pure-Node artist-sculpted MakeHuman `.mhclo` + `.obj` garment & hair fitter!
+ * Implements MakeHuman's exact `x_scale`/`y_scale`/`z_scale` barycentric fitting equation
+ * (`P = w1*V1 + w2*V2 + w3*V3 + (dx*sx, dy*sy, dz*sz)`), transfers top-4 body skinning weights,
+ * collects `delete_verts` for clean hidden-body culling, and embeds real diffuse/normal PNG maps!
+ */
+export function fitMhcloCommunityAssetToBody(
+  asset: ResolvedMakeHumanCommunityAsset,
+  body: MorphedMakeHumanBody,
+  opts?: { tintHex?: string; roughness?: number; metallic?: number; alphaMask?: boolean }
+): { primitive: PrimitiveBuilder; deletedBodyVertices: Set<number> } | null {
+  if (!asset.diskPaths.mhclo || !asset.diskPaths.obj) return null;
+  if (!fs.existsSync(asset.diskPaths.mhclo) || !fs.existsSync(asset.diskPaths.obj)) return null;
+
+  const mhcloText = fs.readFileSync(asset.diskPaths.mhclo, "utf-8");
+  const objText = fs.readFileSync(asset.diskPaths.obj, "utf-8");
+  const { vertsMeters, origJoints, origWeights } = body;
+  const maxBodyVert = Math.floor(vertsMeters.length / 3) - 1;
+
+  // 1. Parse x_scale / y_scale / z_scale + barycentric vertex bindings + delete_verts from .mhclo
+  let scaleX = 0.1 * body.sH;
+  let scaleY = 0.1 * body.sH;
+  let scaleZ = 0.1 * body.sH;
+
+  const bindings: Array<{
+    v1: number;
+    v2: number;
+    v3: number;
+    w1: number;
+    w2: number;
+    w3: number;
+    dx: number;
+    dy: number;
+    dz: number;
+  }> = [];
+  const deletedBodyVertices = new Set<number>();
+  let inVerts = false;
+  let inDelete = false;
+
+  for (const rawLine of mhcloText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line[0] === "#") continue;
+    if (!inVerts && !inDelete) {
+      const sp = line.split(/\s+/);
+      if ((sp[0] === "x_scale" || sp[0] === "y_scale" || sp[0] === "z_scale") && sp.length >= 4) {
+        const a = parseInt(sp[1], 10);
+        const b = parseInt(sp[2], 10);
+        const origDist = Math.abs(parseFloat(sp[3]));
+        if (Number.isInteger(a) && Number.isInteger(b) && a <= maxBodyVert && b <= maxBodyVert && origDist > 1e-4) {
+          const axis = sp[0] === "x_scale" ? 0 : sp[0] === "y_scale" ? 1 : 2;
+          const liveDist = Math.abs(vertsMeters[a * 3 + axis] - vertsMeters[b * 3 + axis]);
+          if (liveDist > 1e-4) {
+            const sVal = liveDist / origDist;
+            if (axis === 0) scaleX = sVal;
+            else if (axis === 1) scaleY = sVal;
+            else scaleZ = sVal;
+          }
+        }
+        continue;
+      }
+    }
+    if (line === "verts 0") {
+      inVerts = true;
+      inDelete = false;
+      continue;
+    }
+    if (line === "delete_verts") {
+      inVerts = false;
+      inDelete = true;
+      continue;
+    }
+    if (inDelete) {
+      for (const tok of line.replace(/\s*-\s*/g, "-").split(/\s+/)) {
+        if (tok.includes("-")) {
+          const [aS, bS] = tok.split("-");
+          const a = parseInt(aS, 10);
+          const b = parseInt(bS, 10);
+          if (Number.isInteger(a) && Number.isInteger(b) && a <= b) {
+            for (let v = a; v <= b; v++) deletedBodyVertices.add(v);
+          }
+        } else {
+          const v = parseInt(tok, 10);
+          if (Number.isInteger(v)) deletedBodyVertices.add(v);
+        }
+      }
+      continue;
+    }
+    if (inVerts) {
+      const p = line.split(/\s+/);
+      if (p.length === 1) {
+        const v1 = parseInt(p[0], 10);
+        if (Number.isInteger(v1)) {
+          bindings.push({ v1, v2: v1, v3: v1, w1: 1, w2: 0, w3: 0, dx: 0, dy: 0, dz: 0 });
+        }
+      } else if (p.length >= 9) {
+        bindings.push({
+          v1: parseInt(p[0], 10) || 0,
+          v2: parseInt(p[1], 10) || 0,
+          v3: parseInt(p[2], 10) || 0,
+          w1: parseFloat(p[3]) || 0,
+          w2: parseFloat(p[4]) || 0,
+          w3: parseFloat(p[5]) || 0,
+          dx: parseFloat(p[6]) || 0,
+          dy: parseFloat(p[7]) || 0,
+          dz: parseFloat(p[8]) || 0,
+        });
+      }
+    }
+  }
+
+  if (bindings.length < 3) return null;
+
+  // 2. Fit each garment vertex in meters + interpolate top-4 body skinning weights
+  const fittedPos = new Float32Array(bindings.length * 3);
+  const fittedJoints = new Uint16Array(bindings.length * 4);
+  const fittedWeights = new Float32Array(bindings.length * 4);
+
+  for (let i = 0; i < bindings.length; i++) {
+    const b = bindings[i];
+    const i1 = clamp(b.v1, 0, maxBodyVert);
+    const i2 = clamp(b.v2, 0, maxBodyVert);
+    const i3 = clamp(b.v3, 0, maxBodyVert);
+
+    fittedPos[i * 3] =
+      vertsMeters[i1 * 3] * b.w1 +
+      vertsMeters[i2 * 3] * b.w2 +
+      vertsMeters[i3 * 3] * b.w3 +
+      b.dx * scaleX;
+    fittedPos[i * 3 + 1] =
+      vertsMeters[i1 * 3 + 1] * b.w1 +
+      vertsMeters[i2 * 3 + 1] * b.w2 +
+      vertsMeters[i3 * 3 + 1] * b.w3 +
+      b.dy * scaleY;
+    fittedPos[i * 3 + 2] =
+      vertsMeters[i1 * 3 + 2] * b.w1 +
+      vertsMeters[i2 * 3 + 2] * b.w2 +
+      vertsMeters[i3 * 3 + 2] * b.w3 +
+      b.dz * scaleZ;
+
+    const accum = new Map<number, number>();
+    for (const [vi, tw] of [
+      [i1, b.w1],
+      [i2, b.w2],
+      [i3, b.w3],
+    ] as Array<[number, number]>) {
+      if (tw <= 0 || vi > MAKEHUMAN_BODY_MAX_VERTEX) continue;
+      for (let k = 0; k < 4; k++) {
+        const bw = origWeights[vi * 4 + k] * tw;
+        if (bw <= 1e-6) continue;
+        const bi = origJoints[vi * 4 + k];
+        accum.set(bi, (accum.get(bi) ?? 0) + bw);
+      }
+    }
+    const top4 = Array.from(accum.entries())
+      .sort((a, b2) => b2[1] - a[1])
+      .slice(0, 4);
+    const wSum = top4.reduce((acc, [, w]) => acc + w, 0);
+    if (wSum <= 1e-6) {
+      fittedJoints[i * 4] = 1;
+      fittedWeights[i * 4] = 1;
+    } else {
+      for (let k = 0; k < top4.length; k++) {
+        fittedJoints[i * 4 + k] = top4[k][0];
+        fittedWeights[i * 4 + k] = top4[k][1] / wSum;
+      }
+    }
+  }
+
+  // 3. Parse OBJ UVs + triangulated faces referencing fitted garment vertices
+  const rawUvs: number[] = [];
+  const faces: Array<[number, number, number, number, number, number]> = [];
+  for (const rawLine of objText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line[0] === "#") continue;
+    if (line.startsWith("vt ")) {
+      const p = line.split(/\s+/);
+      if (p.length >= 3) rawUvs.push(parseFloat(p[1]) || 0, parseFloat(p[2]) || 0);
+    } else if (line.startsWith("f ")) {
+      const toks = line.slice(2).trim().split(/\s+/);
+      if (toks.length < 3) continue;
+      const fv: number[] = [];
+      const fvt: number[] = [];
+      let ok = true;
+      for (const tok of toks) {
+        const p = tok.split("/");
+        const vi = parseInt(p[0], 10) - 1;
+        if (!Number.isInteger(vi) || vi < 0 || vi >= bindings.length) {
+          ok = false;
+          break;
+        }
+        fv.push(vi);
+        fvt.push(p.length >= 2 && p[1] ? parseInt(p[1], 10) - 1 : -1);
+      }
+      if (!ok) continue;
+      for (let i = 1; i + 1 < fv.length; i++) {
+        faces.push([fv[0], fvt[0], fv[i], fvt[i], fv[i + 1], fvt[i + 1]]);
+      }
+    }
+  }
+  if (faces.length === 0) return null;
+
+  // Load optional diffuse & normal PNGs straight from cached asset
+  let diffusePng: Buffer | undefined;
+  let normalPng: Buffer | undefined;
+  if (asset.diskPaths.diffuse && fs.existsSync(asset.diskPaths.diffuse)) {
+    const buf = fs.readFileSync(asset.diskPaths.diffuse);
+    if (buf.byteLength > 32 && buf[0] === 0x89 && buf[1] === 0x50) diffusePng = buf;
+  }
+  if (asset.diskPaths.normals && fs.existsSync(asset.diskPaths.normals)) {
+    const buf = fs.readFileSync(asset.diskPaths.normals);
+    if (buf.byteLength > 32 && buf[0] === 0x89 && buf[1] === 0x50) normalPng = buf;
+  }
+
+  const baseColor: [number, number, number, number] = diffusePng
+    ? opts?.tintHex
+      ? parseHexColor(opts.tintHex, "#ffffff")
+      : [1, 1, 1, 1]
+    : parseHexColor(opts?.tintHex, "#58606e");
+
+  const safeName = `mhclo_${asset.id}_${asset.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 24)}`;
+  const pb = makePrim(
+    safeName,
+    baseColor,
+    opts?.metallic ?? 0.04,
+    opts?.roughness ?? 0.84,
+    true,
+    diffusePng
+  );
+  if (normalPng) pb.normalPng = normalPng;
+  if (opts?.alphaMask && diffusePng) {
+    pb.alphaMode = "MASK";
+    pb.alphaCutoff = 0.42;
+  }
+
+  // Build corner-indexed mesh (deduplicating identical (vi, vti) pairs) + smooth normals across shared vi!
+  const pairToIdx = new Map<string, number>();
+  const vertNormals = new Float32Array(bindings.length * 3);
+  for (const [v0, , v1, , v2] of faces) {
+    const ax = fittedPos[v1 * 3] - fittedPos[v0 * 3];
+    const ay = fittedPos[v1 * 3 + 1] - fittedPos[v0 * 3 + 1];
+    const az = fittedPos[v1 * 3 + 2] - fittedPos[v0 * 3 + 2];
+    const bx = fittedPos[v2 * 3] - fittedPos[v0 * 3];
+    const by = fittedPos[v2 * 3 + 1] - fittedPos[v0 * 3 + 1];
+    const bz = fittedPos[v2 * 3 + 2] - fittedPos[v0 * 3 + 2];
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    for (const vi of [v0, v1, v2]) {
+      vertNormals[vi * 3] += nx;
+      vertNormals[vi * 3 + 1] += ny;
+      vertNormals[vi * 3 + 2] += nz;
+    }
+  }
+  for (let v = 0; v < bindings.length; v++) {
+    const l = Math.hypot(vertNormals[v * 3], vertNormals[v * 3 + 1], vertNormals[v * 3 + 2]) || 1;
+    vertNormals[v * 3] /= l;
+    vertNormals[v * 3 + 1] /= l;
+    vertNormals[v * 3 + 2] /= l;
+  }
+
+  const ensurePair = (vi: number, vti: number): number => {
+    const key = `${vi}_${vti}`;
+    const existing = pairToIdx.get(key);
+    if (existing !== undefined) return existing;
+    const u = vti >= 0 && vti * 2 + 1 < rawUvs.length ? rawUvs[vti * 2] : 0;
+    const v = vti >= 0 && vti * 2 + 1 < rawUvs.length ? 1 - rawUvs[vti * 2 + 1] : 0;
+    const idx = pushVertex(
+      pb,
+      [fittedPos[vi * 3], fittedPos[vi * 3 + 1], fittedPos[vi * 3 + 2]],
+      [vertNormals[vi * 3], vertNormals[vi * 3 + 1], vertNormals[vi * 3 + 2]],
+      u,
+      v,
+      [fittedJoints[vi * 4], fittedJoints[vi * 4 + 1], fittedJoints[vi * 4 + 2], fittedJoints[vi * 4 + 3]],
+      [fittedWeights[vi * 4], fittedWeights[vi * 4 + 1], fittedWeights[vi * 4 + 2], fittedWeights[vi * 4 + 3]]
+    );
+    pairToIdx.set(key, idx);
+    return idx;
+  };
+
+  for (const [v0, t0, v1, t1, v2, t2] of faces) {
+    pb.indices.push(ensurePair(v0, t0), ensurePair(v1, t1), ensurePair(v2, t2));
+  }
+
+  return { primitive: pb, deletedBodyVertices };
 }
 
 /** Infer sensible garment, headgear, and palette defaults from role/name when caller leaves them omitted. */
@@ -1057,8 +1609,7 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
   const hair: Exclude<UniversalHairStyle, "auto"> =
     req.hair && req.hair !== "auto" ? req.hair : gender === "female" ? "bob" : "short";
 
-  const facialHair: UniversalFacialHair =
-    req.facialHair ?? (isLincoln ? "chin_beard" : "none");
+  const facialHair: UniversalFacialHair = req.facialHair ?? (isLincoln ? "chin_beard" : "none");
 
   const heightMeters = clamp(
     req.heightMeters ?? (isLincoln ? 1.93 : isCenturion ? 1.82 : gender === "female" ? 1.66 : 1.77),
@@ -1130,7 +1681,6 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
   };
 }
 
-/** Anatomically balanced fallback skeleton bind world positions (realistic neck length, grounded feet). */
 function computeSkeletonBindWorldPositions(opts: {
   heightMeters: number;
   gender: "male" | "female" | "neutral";
@@ -1168,51 +1718,591 @@ function computeSkeletonBindWorldPositions(opts: {
   };
 }
 
-function buildRiggedCharacterPrimitives(
+/**
+ * Build anatomically faithful character primitives from MakeHuman's real 13.4k sculpted body mesh +
+ * artist-sculpted `.mhclo` garments/hair/boots + real UV-mapped CC0 human skin & tactile PBR PNG textures!
+ * Zero pinched math tubes on torsos, shoulders, arms, or legs!
+ */
+function buildMakeHumanConformalCharacter(
+  style: ReturnType<typeof resolveCharacterStyleDefaults>,
+  body: MorphedMakeHumanBody,
+  community: {
+    skinPng?: Buffer;
+    clothesAssets: ResolvedMakeHumanCommunityAsset[];
+    hairAsset?: ResolvedMakeHumanCommunityAsset;
+    bootsAsset?: ResolvedMakeHumanCommunityAsset;
+  }
+): { primitives: PrimitiveBuilder[]; fittedCommunityAssets: string[] } {
+  const bIdx = (name: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(name);
+  const { boneWorldPos: worldPos, sH } = body;
+  const s = style.heightMeters / 1.78;
+  const sb = body.skullBounds;
+
+  const headRx = Math.max(0.075 * sH, (sb.maxX - sb.minX) * 0.5);
+  const headTopY = sb.crownY;
+  const headMinZ = sb.minZ;
+  const foreheadZ = sb.foreheadZ;
+  const headRz = Math.max(0.088 * sH, (foreheadZ - headMinZ) * 0.5);
+  const headRy = Math.max(0.095 * sH, (sb.crownY - sb.chinY) * 0.52);
+  const headCenter: Vec3 = [0, (sb.crownY + sb.chinY) * 0.5, (headMinZ + foreheadZ) * 0.5];
+  const eyeY = sb.eyeY;
+
+  const headIdx = bIdx("head");
+  const neckIdx = bIdx("neck_01");
+  const sp1Idx = bIdx("spine_01");
+  const sp2Idx = bIdx("spine_02");
+  const sp3Idx = bIdx("spine_03");
+  const pelIdx = bIdx("pelvis");
+  const clL = bIdx("clavicle_l");
+  const clR = bIdx("clavicle_r");
+  const uaL = bIdx("upperarm_l");
+  const uaR = bIdx("upperarm_r");
+  const laL = bIdx("lowerarm_l");
+  const laR = bIdx("lowerarm_r");
+  const haL = bIdx("hand_l");
+  const haR = bIdx("hand_r");
+  const thL = bIdx("thigh_l");
+  const thR = bIdx("thigh_r");
+  const caL = bIdx("calf_l");
+  const caR = bIdx("calf_r");
+  const foL = bIdx("foot_l");
+  const foR = bIdx("foot_r");
+  const baL = bIdx("ball_l");
+  const baR = bIdx("ball_r");
+
+  const sumW = (v: number, bones: number[]) => {
+    let sum = 0;
+    for (const bi of bones) sum += body.vertBoneWeight(v, bi);
+    return sum;
+  };
+  const avgTriW = (v0: number, v1: number, v2: number, bones: number[]) =>
+    (sumW(v0, bones) + sumW(v1, bones) + sumW(v2, bones)) / 3;
+
+  const coveredBodyVerts = new Set<number>();
+  const garmentPrims: PrimitiveBuilder[] = [];
+  const fittedCommunityAssets: string[] = [];
+
+  // 1. Fit any resolved artist-modeled MakeHuman Community `.mhclo` clothes, hair & boots first!
+  let hasMhcloFullOutfit = false;
+  let hasMhcloPants = false;
+  let hasMhcloHair = false;
+  let hasMhcloBoots = false;
+
+  for (const asset of community.clothesAssets) {
+    const fitted = fitMhcloCommunityAssetToBody(asset, body, { roughness: 0.84 });
+    if (fitted) {
+      garmentPrims.push(fitted.primitive);
+      fittedCommunityAssets.push(`${asset.id}:${asset.title}`);
+      for (const dv of fitted.deletedBodyVertices) coveredBodyVerts.add(dv);
+      const low = `${asset.title} ${asset.category}`.toLowerCase();
+      if (/suit|jacket|coat|tunic|armor|dress|gown/.test(low)) hasMhcloFullOutfit = true;
+      if (/pant|trouser|suit/.test(low)) hasMhcloPants = true;
+    }
+  }
+  if (community.hairAsset && style.headgear === "none" && style.hair !== "bald") {
+    const fittedHair = fitMhcloCommunityAssetToBody(community.hairAsset, body, {
+      tintHex: style.hairColor,
+      roughness: 0.78,
+      alphaMask: true,
+    });
+    if (fittedHair) {
+      garmentPrims.push(fittedHair.primitive);
+      fittedCommunityAssets.push(`${community.hairAsset.id}:${community.hairAsset.title}`);
+      hasMhcloHair = true;
+    }
+  }
+  if (community.bootsAsset) {
+    const fittedBoots = fitMhcloCommunityAssetToBody(community.bootsAsset, body, {
+      // Untextured or pale female ankle boots (`1738`) tint cleanly to dark leather (`style.bootColor`)
+      tintHex:
+        !community.bootsAsset.diskPaths.diffuse || community.bootsAsset.id === "1738"
+          ? style.bootColor
+          : undefined,
+      roughness: 0.54,
+      metallic: 0.08,
+    });
+    if (fittedBoots) {
+      garmentPrims.push(fittedBoots.primitive);
+      fittedCommunityAssets.push(`${community.bootsAsset.id}:${community.bootsAsset.title}`);
+      for (const dv of fittedBoots.deletedBodyVertices) coveredBodyVerts.add(dv);
+      hasMhcloBoots = true;
+    }
+  }
+
+  // 2. Real MakeHuman Anatomical Body-Conformal Garments (ZERO math tubes — sculpted directly off real human torso/arms/legs!)
+  const pelY = worldPos.pelvis[1];
+  const neckY = worldPos.neck_01[1];
+  const sp2Y = worldPos.spine_02[1];
+  const sp3Y = worldPos.spine_03[1];
+  const elbowX = Math.abs(worldPos.lowerarm_l[0]);
+  const wristX = Math.abs(worldPos.hand_l[0]);
+
+  const torsoArmBones = [pelIdx, sp1Idx, sp2Idx, sp3Idx, clL, clR, uaL, uaR, laL, laR];
+  const legBones = [pelIdx, thL, thR, caL, caR, foL, foR];
+
+  const primaryTex = generateSurfaceTexturePng(
+    style.garment === "armor" ? "armor_steel" : style.garment === "tunic" || style.garment === "robe" ? "linen" : "wool",
+    style.primaryColor
+  );
+  const secondaryTex = generateSurfaceTexturePng(
+    style.garment === "armor" ? "linen" : "wool",
+    style.secondaryColor
+  );
+  const leatherTex = generateSurfaceTexturePng("leather", style.bootColor);
+  const brassTex = generateSurfaceTexturePng("brass", "#c8a04b");
+  const accentTex = generateSurfaceTexturePng("linen", style.accentColor);
+
+  if (!hasMhcloFullOutfit) {
+    if (style.garment === "armor") {
+      // A. Crimson Roman wool undertunic conformed directly to real human shoulders, torso, short sleeves & hips!
+      const tunicShell = extractConformalBodyShell(body, {
+        name: "roman_undertunic",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.02,
+        roughness: 0.88,
+        baseColorPng: secondaryTex,
+        thicknessMeters: 0.009 * sH,
+        relaxPasses: 4,
+        uvScale: 3.8,
+        hemFlare: { startY: pelY - 0.04 * sH, strength: 0.036 * sH },
+        snapBottomHemY: pelY - 0.28 * sH,
+        coveredBodyVerts,
+        keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
+          const wTorso = avgTriW(v0, v1, v2, [pelIdx, sp1Idx, sp2Idx, sp3Idx, clL, clR, uaL, uaR, thL, thR]);
+          if (wTorso < 0.35) return false;
+          if (cy > neckY - 0.012 * sH) return false;
+          if (cy < pelY - 0.28 * sH) return false;
+          // Short tunic sleeves end cleanly mid-bicep
+          if (Math.abs(cx) > elbowX - 0.035 * sH) return false;
+          return true;
+        },
+      });
+      garmentPrims.push(tunicShell);
+
+      // B. Sculpted Roman Lorica Segmentata iron cuirass conformed to MakeHuman's REAL anatomical ribcage & shoulders!
+      const cuirassShell = extractConformalBodyShell(body, {
+        name: "lorica_segmentata_armor",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.78,
+        roughness: 0.30,
+        baseColorPng: primaryTex,
+        thicknessMeters: 0.019 * sH,
+        relaxPasses: 5,
+        uvScale: 2.2,
+        keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
+          const wChest = avgTriW(v0, v1, v2, [sp1Idx, sp2Idx, sp3Idx, clL, clR, uaL, uaR]);
+          if (wChest < 0.45) return false;
+          if (cy < pelY + 0.015 * sH || cy > neckY - 0.024 * sH) return false;
+          // Covers chest + deltoid shoulder guards (humeralia) cleanly!
+          const maxArmX = Math.abs(worldPos.upperarm_l[0]) + 0.085 * sH;
+          if (Math.abs(cx) > maxArmX) return false;
+          return true;
+        },
+      });
+      garmentPrims.push(cuirassShell);
+
+      // C. Military leather cingulum belt + brass buckle + leather pteruges strips conformed to real waist!
+      const beltShell = extractConformalBodyShell(body, {
+        name: "roman_cingulum_belt",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.10,
+        roughness: 0.54,
+        baseColorPng: leatherTex,
+        thicknessMeters: 0.024 * sH,
+        relaxPasses: 2,
+        uvScale: 4.0,
+        keepTriangle: (_cx, cy, _cz, v0, v1, v2) => {
+          const wPel = avgTriW(v0, v1, v2, [pelIdx, sp1Idx]);
+          return wPel > 0.45 && cy >= pelY - 0.012 * sH && cy <= pelY + 0.052 * sH;
+        },
+      });
+      garmentPrims.push(beltShell);
+
+      // Brass buckle + apron strips
+      const trimPrim = makePrim("brass_fittings", [1, 1, 1, 1], 0.82, 0.28, false, brassTex);
+      appendBox(trimPrim, [0, pelY + 0.02 * sH, body.torsoProfile.hipRz + 0.028 * sH], 0.056 * sH, 0.052 * sH, 0.02 * sH, pelIdx);
+      const apronPrim = makePrim("leather_pteruges", [1, 1, 1, 1], 0.08, 0.56, true, leatherTex);
+      for (let k = -2; k <= 2; k++) {
+        appendBox(
+          apronPrim,
+          [k * 0.032 * sH, pelY - 0.11 * sH, body.torsoProfile.hipRz + 0.022 * sH],
+          0.020 * sH,
+          0.20 * sH,
+          0.012 * sH,
+          pelIdx
+        );
+      }
+      garmentPrims.push(trimPrim, apronPrim);
+
+      // Brass greaves conformed directly to real MakeHuman shins for crested centurions!
+      if (style.headgear === "crest_helmet") {
+        const greavesShell = extractConformalBodyShell(body, {
+          name: "centurion_greaves",
+          baseColor: [1, 1, 1, 1],
+          metallic: 0.84,
+          roughness: 0.26,
+          baseColorPng: brassTex,
+          thicknessMeters: 0.010 * sH,
+          relaxPasses: 2,
+          uvScale: 3.0,
+          keepTriangle: (_cx, cy, _cz, v0, v1, v2) => {
+            const wCalf = avgTriW(v0, v1, v2, [caL, caR]);
+            return wCalf > 0.55 && cy > 0.11 * sH && cy < worldPos.calf_l[1] - 0.01 * sH;
+          },
+        });
+        garmentPrims.push(greavesShell);
+
+        // Officer scarlet sagum cloak draped behind shoulders
+        const cloakPrim = makePrim("officer_cloak", [1, 1, 1, 1], 0.03, 0.88, true, accentTex);
+        const shRx = body.torsoProfile.shldRx;
+        appendLoftedTube(
+          cloakPrim,
+          [
+            { center: [0, pelY - 0.34 * sH, -(body.torsoProfile.hipRz + 0.06 * sH)], rx: shRx * 1.05, rz: 0.032 * sH, boneA: pelIdx, weightA: 0.85, boneB: sp1Idx, weightB: 0.15 },
+            { center: [0, worldPos.spine_01[1], -(body.torsoProfile.waistRz + 0.055 * sH)], rx: shRx * 1.02, rz: 0.028 * sH, boneA: sp1Idx, weightA: 0.70, boneB: sp2Idx, weightB: 0.30 },
+            { center: [0, sp3Y + 0.02 * sH, -(body.torsoProfile.chestRz + 0.022 * sH)], rx: shRx * 0.96, rz: 0.024 * sH, boneA: sp3Idx, weightA: 0.95, boneB: neckIdx, weightB: 0.05 },
+          ],
+          14
+        );
+        garmentPrims.push(cloakPrim);
+      }
+    } else if (style.garment === "tunic" || style.garment === "robe") {
+      const hemFloor = style.garment === "robe" ? 0.16 * sH : pelY - 0.28 * sH;
+      const tunicShell = extractConformalBodyShell(body, {
+        name: style.garment === "robe" ? "draped_robe" : "woven_tunic",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.02,
+        roughness: 0.88,
+        baseColorPng: primaryTex,
+        thicknessMeters: 0.011 * sH,
+        relaxPasses: 5,
+        uvScale: 3.6,
+        hemFlare: { startY: pelY, strength: style.garment === "robe" ? 0.07 * sH : 0.035 * sH },
+        coveredBodyVerts,
+        keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
+          const wBody = avgTriW(v0, v1, v2, [...torsoArmBones, thL, thR, caL, caR]);
+          if (wBody < 0.35 || cy > neckY - 0.012 * sH || cy < hemFloor) return false;
+          const sleeveLimit = style.garment === "robe" ? wristX - 0.02 * sH : elbowX - 0.03 * sH;
+          if (Math.abs(cx) > sleeveLimit) return false;
+          return true;
+        },
+      });
+      garmentPrims.push(tunicShell);
+      const sashShell = extractConformalBodyShell(body, {
+        name: "waist_sash",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.04,
+        roughness: 0.82,
+        baseColorPng: accentTex,
+        thicknessMeters: 0.018 * sH,
+        relaxPasses: 2,
+        uvScale: 4.0,
+        keepTriangle: (_cx, cy, _cz, v0, v1, v2) =>
+          avgTriW(v0, v1, v2, [pelIdx, sp1Idx]) > 0.45 && cy >= pelY && cy <= pelY + 0.055 * sH,
+      });
+      garmentPrims.push(sashShell);
+    } else {
+      // Tailored Blazer / Suit Jacket / Frock Coat / Uniform / Shirt conformed directly to MakeHuman's REAL shoulders, chest, waist & arms!
+      const isOpenV = style.garment === "blazer" || style.garment === "suit_jacket" || style.garment === "frock_coat";
+      const coatBottom = style.garment === "frock_coat" || style.garment === "coat" ? pelY - 0.28 * sH : pelY - 0.13 * sH;
+
+      if (isOpenV) {
+        const shirtTex = generateSurfaceTexturePng("linen", "#ebe9e4");
+        const shirtShell = extractConformalBodyShell(body, {
+          name: "tailored_shirt",
+          baseColor: [1, 1, 1, 1],
+          metallic: 0.0,
+          roughness: 0.84,
+          baseColorPng: shirtTex,
+          thicknessMeters: 0.006 * sH,
+          relaxPasses: 3,
+          uvScale: 5.0,
+          coveredBodyVerts,
+          keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
+            const wChest = avgTriW(v0, v1, v2, [sp1Idx, sp2Idx, sp3Idx, clL, clR]);
+            return wChest > 0.4 && cy >= pelY + 0.04 * sH && cy <= neckY - 0.006 * sH && Math.abs(cx) < 0.17 * sH;
+          },
+        });
+        garmentPrims.push(shirtShell);
+      }
+
+      const jacketShell = extractConformalBodyShell(body, {
+        name: `tailored_${style.garment}`,
+        baseColor: [1, 1, 1, 1],
+        metallic: 0.03,
+        roughness: 0.85,
+        baseColorPng: primaryTex,
+        thicknessMeters: 0.013 * sH,
+        relaxPasses: 5,
+        uvScale: 4.2,
+        hemFlare: { startY: pelY + 0.02 * sH, strength: 0.022 * sH },
+        snapBottomHemY: coatBottom,
+        coveredBodyVerts,
+        keepTriangle: (cx, cy, cz, v0, v1, v2) => {
+          const wTorsoArm = avgTriW(v0, v1, v2, [...torsoArmBones, thL, thR]);
+          if (wTorsoArm < 0.35) return false;
+          if (cy > neckY - 0.012 * sH || cy < coatBottom) return false;
+          if (Math.abs(cx) > wristX - 0.018 * sH) return false;
+          // Crisp open lapel V-neck on upper chest ONLY (exposes tailored shirt cleanly without jagged deep slit!)
+          if (isOpenV && cz > worldPos.spine_02[2] + 0.04 * sH && cy > sp3Y - 0.04 * sH) {
+            const vT = clamp((cy - (sp3Y - 0.04 * sH)) / Math.max(0.06, neckY - (sp3Y - 0.04 * sH)), 0, 1);
+            const halfV = 0.014 * sH + vT * 0.056 * sH;
+            if (Math.abs(cx) < halfV) return false;
+          }
+          return true;
+        },
+      });
+      garmentPrims.push(jacketShell);
+    }
+  }
+
+  // 3. Trousers conformed to real MakeHuman hips/thighs/calves (unless Roman armor/tunic or `.mhclo` pants already fitted!)
+  const bareLowerLegs = style.garment === "armor" || style.garment === "tunic";
+  if (!bareLowerLegs && !hasMhcloPants && style.garment !== "robe") {
+    const trouserShell = extractConformalBodyShell(body, {
+      name: "tailored_trousers",
+      baseColor: [1, 1, 1, 1],
+      metallic: 0.02,
+      roughness: 0.86,
+      baseColorPng: secondaryTex,
+      thicknessMeters: 0.010 * sH,
+      relaxPasses: 4,
+      uvScale: 4.0,
+      coveredBodyVerts,
+      keepTriangle: (_cx, cy, _cz, v0, v1, v2) => {
+        const wLeg = avgTriW(v0, v1, v2, legBones);
+        return wLeg > 0.38 && cy >= 0.075 * sH && cy <= pelY + 0.06 * sH;
+      },
+    });
+    garmentPrims.push(trouserShell);
+  }
+
+  // 4. Anatomical Boots / Roman Caligae conformed directly to MakeHuman feet (unless `.mhclo` boots fitted!)
+  if (!hasMhcloBoots) {
+    const bootShell = extractConformalBodyShell(body, {
+      name: "leather_boots",
+      baseColor: [1, 1, 1, 1],
+      metallic: 0.08,
+      roughness: 0.54,
+      baseColorPng: leatherTex,
+      thicknessMeters: 0.008 * sH,
+      relaxPasses: 2,
+      uvScale: 5.0,
+      coveredBodyVerts,
+      keepTriangle: (_cx, cy, _cz, v0, v1, v2) => {
+        const wFoot = avgTriW(v0, v1, v2, [foL, foR, baL, baR, caL, caR]);
+        return wFoot > 0.40 && cy <= 0.135 * sH;
+      },
+    });
+    garmentPrims.push(bootShell);
+  }
+
+  // 5. Exposed MakeHuman Anatomical Skin (head, face, ears, tight neck, hands, plus bare arms/calves for Roman outfits)
+  //    Uses REAL MakeHuman UV-mapped photographed CC0 skin diffuse PNG when available!
+  const skinPrim = makePrim(
+    "skin",
+    community.skinPng ? [1, 1, 1, 1] : parseHexColor(style.skinColor, "#d6a887"),
+    0.0,
+    0.58,
+    false,
+    community.skinPng
+  );
+  const { base, vertsMeters, smoothNorm, origJoints, origWeights } = body;
+  const origToSkin = new Map<number, number>();
+  const ensureSkin = (origV: number, u: number, v: number): number => {
+    const ex = origToSkin.get(origV);
+    if (ex !== undefined) return ex;
+    const idx = pushVertex(
+      skinPrim,
+      [vertsMeters[origV * 3], vertsMeters[origV * 3 + 1], vertsMeters[origV * 3 + 2]],
+      [smoothNorm[origV * 3], smoothNorm[origV * 3 + 1], smoothNorm[origV * 3 + 2]],
+      u,
+      v,
+      [origJoints[origV * 4], origJoints[origV * 4 + 1], origJoints[origV * 4 + 2], origJoints[origV * 4 + 3]],
+      [origWeights[origV * 4], origWeights[origV * 4 + 1], origWeights[origV * 4 + 2], origWeights[origV * 4 + 3]]
+    );
+    origToSkin.set(origV, idx);
+    return idx;
+  };
+
+  const triCount = Math.floor(base.cornerCount / 3);
+  const neckW = worldPos.neck_01;
+  const headW = worldPos.head;
+  const bareForearms = style.garment === "armor" || style.garment === "tunic";
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const v0 = base.cornerToOrigVert[i0];
+    const v1 = base.cornerToOrigVert[i0 + 1];
+    const v2 = base.cornerToOrigVert[i0 + 2];
+    if (coveredBodyVerts.has(v0) && coveredBodyVerts.has(v1) && coveredBodyVerts.has(v2)) continue;
+
+    const cx = (vertsMeters[v0 * 3] + vertsMeters[v1 * 3] + vertsMeters[v2 * 3]) / 3;
+    const cy = (vertsMeters[v0 * 3 + 1] + vertsMeters[v1 * 3 + 1] + vertsMeters[v2 * 3 + 1]) / 3;
+    const cz = (vertsMeters[v0 * 3 + 2] + vertsMeters[v1 * 3 + 2] + vertsMeters[v2 * 3 + 2]) / 3;
+
+    const wHead = avgTriW(v0, v1, v2, [headIdx, neckIdx]);
+    const wHand = avgTriW(v0, v1, v2, [haL, haR]);
+    const wFore = avgTriW(v0, v1, v2, [uaL, uaR, laL, laR]);
+    const wLeg = avgTriW(v0, v1, v2, [thL, thR, caL, caR, foL, foR]);
+
+    const inNeckColumn = Math.abs(cx) < 0.062 * sH;
+    const neckFloorY = cz < neckW[2] + 0.008 * sH ? neckW[1] - 0.004 * sH : neckW[1] - 0.018 * sH;
+    const keepHeadNeck =
+      (cy > headW[1] - 0.055 * sH && Math.abs(cx) < 0.13 * sH) ||
+      (inNeckColumn && cy > neckFloorY && (wHead > 0.22 || cy > neckW[1] - 0.002 * sH));
+    const keepHand = wHand > 0.22;
+    const keepForearm = bareForearms && wFore > 0.35 && Math.abs(cx) > elbowX - 0.065 * sH;
+    const keepCalf = bareLowerLegs && wLeg > 0.35 && cy > 0.105 * sH && cy < pelY - 0.265 * sH;
+
+    if (keepHeadNeck || keepHand || keepForearm || keepCalf) {
+      skinPrim.indices.push(
+        ensureSkin(v0, base.uvs[i0 * 2], base.uvs[i0 * 2 + 1]),
+        ensureSkin(v1, base.uvs[(i0 + 1) * 2], base.uvs[(i0 + 1) * 2 + 1]),
+        ensureSkin(v2, base.uvs[(i0 + 2) * 2], base.uvs[(i0 + 2) * 2 + 1])
+      );
+    }
+  }
+
+  // 6. Glossy Eyes + Sculpted Hair (only if artist `.mhclo` hair wasn't fitted) + Facial Hair + Headgear
+  const eyeWhitePrim = makePrim("eye_sclera", [0.92, 0.91, 0.89, 1], 0.0, 0.10);
+  const eyeIrisPrim = makePrim("eye_iris", parseHexColor(style.eyeColor, "#4c3c2f"), 0.05, 0.08);
+  const hairPrim = makePrim("hair", parseHexColor(style.hairColor, "#2c2119"), 0.02, 0.86);
+  const isMetalHat = style.headgear === "galea" || style.headgear === "crest_helmet" || style.headgear === "helmet";
+  const hatTex = isMetalHat
+    ? generateSurfaceTexturePng("armor_steel", style.headgearColor)
+    : generateSurfaceTexturePng("wool", style.headgearColor);
+  const hatPrim = makePrim(
+    "headgear",
+    [1, 1, 1, 1],
+    isMetalHat ? 0.82 : 0.04,
+    isMetalHat ? 0.28 : 0.84,
+    true,
+    hatTex
+  );
+  const crestBrassPrim = makePrim("helmet_brass", [1, 1, 1, 1], 0.84, 0.28, false, brassTex);
+  const crestPlumePrim = makePrim("helmet_crest", [1, 1, 1, 1], 0.04, 0.84, true, accentTex);
+
+  for (const eyeP of [sb.leftEye, sb.rightEye]) {
+    appendEllipsoid(eyeWhitePrim, eyeP, 0.0122 * s, 0.0102 * s, 0.0102 * s, headIdx, headIdx, 1, 10, 8);
+    appendEllipsoid(eyeIrisPrim, [eyeP[0], eyeP[1], eyeP[2] + 0.0058 * s], 0.0064 * s, 0.0064 * s, 0.006 * s, headIdx, headIdx, 1, 10, 8);
+    // Only add 3D brow bars if no real UV-mapped skin texture (real MakeHuman skin already paints photoreal eyebrows!)
+    if (!community.skinPng) {
+      appendBox(hairPrim, [eyeP[0], eyeP[1] + 0.018 * s, eyeP[2] + 0.007 * s], 0.024 * s, 0.0045 * s, 0.006 * s, headIdx);
+    }
+  }
+
+  // Fallback scalp-hugging sculpted hair ONLY when no real `.mhclo` hair mesh was fitted
+  const hatWorn = style.headgear !== "none";
+  if (!hasMhcloHair && style.hair !== "bald") {
+    const hairRx = headRx * (hatWorn ? 1.01 : 1.05);
+    const hairRz = headRz * (hatWorn ? 1.01 : 1.04);
+    const domeY = headTopY - headRy * (hatWorn ? 0.54 : 0.48);
+    appendEllipsoid(hairPrim, [0, domeY, headCenter[2] - 0.008 * s], hairRx, headRy * (hatWorn ? 0.66 : 0.80), hairRz, headIdx, headIdx, 1, 18, 12, -0.08, 0, 0, Math.PI * 0.64);
+    appendEllipsoid(hairPrim, [0, eyeY + 0.006 * s, headMinZ + headRz * 0.48], hairRx * 0.96, headRy * 0.72, headRz * 0.60, headIdx, headIdx, 1, 14, 10);
+    if (style.hair === "bob" || style.hair === "long") {
+      const drop = style.hair === "long" ? 0.135 * s : 0.082 * s;
+      appendEllipsoid(hairPrim, [0, eyeY - drop * 0.54, headMinZ + 0.036 * s], hairRx * 1.01, drop, 0.052 * s, headIdx, headIdx, 1, 16, 10);
+      for (const sign of [-1, 1] as const) {
+        appendEllipsoid(hairPrim, [sign * headRx * 0.91, eyeY - drop * 0.35, headCenter[2] - 0.006 * s], 0.022 * s, drop * 0.88, 0.036 * s, headIdx, headIdx, 1, 10, 8);
+      }
+    } else if (style.hair === "ponytail") {
+      appendEllipsoid(hairPrim, [0, eyeY - 0.05 * s, headMinZ - 0.022 * s], 0.032 * s, 0.115 * s, 0.034 * s, headIdx, headIdx, 1, 10, 8, 0.34);
+    }
+  }
+
+  if (style.facialHair === "chin_beard" || style.facialHair === "full_beard") {
+    appendEllipsoid(hairPrim, [0, sb.chinY + 0.018 * s, sb.chinZ - 0.012 * s], headRx * 0.76, 0.046 * s, 0.060 * s, headIdx, headIdx, 1, 12, 8);
+  }
+  if (style.facialHair === "mustache" || style.facialHair === "full_beard") {
+    appendBox(hairPrim, [0, eyeY - 0.046 * s, foreheadZ - 0.002 * s], 0.050 * s, 0.011 * s, 0.013 * s, headIdx);
+  }
+
+  // Headgear
+  if (style.headgear === "galea" || style.headgear === "crest_helmet" || style.headgear === "helmet") {
+    const bowlY = eyeY + 0.036 * s;
+    const bowlRy = Math.max(0.084 * s, headTopY - bowlY + 0.013 * s);
+    const bowlRx = headRx * 1.16;
+    const bowlRz = headRz * 1.16;
+    const bowlCenterZ = headCenter[2] - 0.004 * s;
+    appendEllipsoid(hatPrim, [0, bowlY, bowlCenterZ], bowlRx, bowlRy, bowlRz, headIdx, headIdx, 1, 20, 12, 0, 0, 0, Math.PI * 0.58);
+    const helmetCrownY = bowlY + bowlRy;
+    appendBox(hatPrim, [0, eyeY - 0.018 * s, headMinZ - 0.018 * s], bowlRx * 2.02, 0.020 * s, 0.060 * s, headIdx);
+    appendBox(crestBrassPrim, [0, eyeY + 0.034 * s, foreheadZ + 0.015 * s], bowlRx * 1.80, 0.015 * s, 0.034 * s, headIdx);
+    if (style.headgear === "galea" || style.headgear === "crest_helmet") {
+      for (const sign of [-1, 1] as const) {
+        appendBox(hatPrim, [sign * headRx * 1.05, eyeY - 0.026 * s, headCenter[2] + 0.020 * s], 0.013 * s, 0.086 * s, 0.054 * s, headIdx);
+      }
+    }
+    if (style.headgear === "crest_helmet") {
+      // Solid curved brass crest-box seated flush onto the helmet crown + lower transverse horsehair crest (zero gap!)
+      appendBox(crestBrassPrim, [0, helmetCrownY - 0.002 * s, bowlCenterZ], bowlRx * 1.18, 0.024 * s, 0.032 * s, headIdx);
+      appendBox(crestBrassPrim, [0, helmetCrownY + 0.012 * s, bowlCenterZ], 0.044 * s, 0.026 * s, 0.030 * s, headIdx);
+      appendEllipsoid(crestPlumePrim, [0, helmetCrownY + 0.032 * s, bowlCenterZ], bowlRx * 1.48, 0.048 * s, 0.028 * s, headIdx, headIdx, 1, 18, 10, 0, 0, 0, Math.PI * 0.72);
+    }
+  } else if (style.headgear === "stovepipe") {
+    appendLoftedTube(hatPrim, [
+      { center: [0, headTopY - 0.018 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, headTopY - 0.005 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+    ], 20, [0, 0, 1], true, true);
+    appendLoftedTube(hatPrim, [
+      { center: [0, headTopY - 0.010 * s, headCenter[2]], rx: headRx * 1.08, rz: headRz * 1.04, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, headTopY + 0.175 * s, headCenter[2]], rx: headRx * 1.15, rz: headRz * 1.10, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+    ], 20, [0, 0, 1], false, true);
+  } else if (style.headgear !== "none") {
+    appendEllipsoid(hatPrim, [0, headTopY - 0.012 * s, headCenter[2] - 0.008 * s], headRx * 1.22, 0.066 * s, headRz * 1.20, headIdx, headIdx, 1, 16, 10);
+    if (style.headgear === "fedora" || style.headgear === "cap") {
+      appendBox(hatPrim, [0, headTopY - 0.036 * s, headCenter[2] + (style.headgear === "cap" ? headRz * 0.72 : 0)], headRx * (style.headgear === "fedora" ? 2.8 : 2.0), 0.014 * s, headRz * (style.headgear === "fedora" ? 2.6 : 1.4), headIdx);
+    }
+  }
+
+  return {
+    primitives: [
+      skinPrim,
+      ...garmentPrims,
+      eyeWhitePrim,
+      eyeIrisPrim,
+      hairPrim,
+      hatPrim,
+      crestBrassPrim,
+      crestPlumePrim,
+    ].filter((p) => p.indices.length > 0 && p.pos.length > 0),
+    fittedCommunityAssets,
+  };
+}
+
+/** Lightweight offline-only procedural fallback (used ONLY when `useProceduralOnly: true` or MakeHuman cache is absent). */
+function buildProceduralFallbackPrimitives(
   req: CharacterCompileRequest,
   style: ReturnType<typeof resolveCharacterStyleDefaults>,
-  worldPos: Record<UniversalBoneName, Vec3>,
-  mhAnatomy: BuiltMakeHumanAnatomy | null
+  worldPos: Record<UniversalBoneName, Vec3>
 ): PrimitiveBuilder[] {
   const bIdx = (name: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(name);
   const s = style.heightMeters / 1.78;
   const weight = clamp(req.weight ?? 0.48, 0.1, 0.95);
   const muscle = clamp(req.muscle ?? 0.52, 0.1, 0.95);
-  const torsoScale = 1 + (weight - 0.5) * 0.22 + (muscle - 0.5) * 0.1;
-  const waistRatio = style.gender === "female" ? 0.78 : 0.92;
-  const chestRatio = style.gender === "female" ? 0.94 : 1.06;
+  const torsoScale = 1 + (weight - 0.5) * 0.20 + (muscle - 0.5) * 0.08;
 
-  const skinRgba = parseHexColor(style.skinColor, "#d6a887");
-  const primaryRgba = parseHexColor(style.primaryColor, "#4a5260");
-  const secondaryRgba = parseHexColor(style.secondaryColor, "#2d323c");
-  const accentRgba = parseHexColor(style.accentColor, "#b9944e");
-  const brassRgba = parseHexColor("#c49d4b", "#c49d4b");
-  const bootRgba = parseHexColor(style.bootColor, "#2a1e16");
-  const hairRgba = parseHexColor(style.hairColor, "#2c2119");
-  const eyeWhiteRgba: [number, number, number, number] = [0.92, 0.91, 0.89, 1];
-  const eyeIrisRgba = parseHexColor(style.eyeColor, "#4c3c2f");
-  const headgearRgba = parseHexColor(style.headgearColor, style.primaryColor);
-
-  const isArmored = style.garment === "armor";
-  const isMetalHat = style.headgear === "galea" || style.headgear === "crest_helmet" || style.headgear === "helmet";
-
-  const skinPrim = mhAnatomy ? mhAnatomy.skinPrim : makePrim("skin", skinRgba, 0.0, 0.60);
+  const skinPrim = makePrim("skin", parseHexColor(style.skinColor, "#d6a887"), 0.0, 0.60);
   const primaryPrim = makePrim(
-    isArmored ? "armor_metal" : "primary_garment",
-    primaryRgba,
-    isArmored ? 0.80 : 0.04,
-    isArmored ? 0.30 : 0.84,
-    true
+    style.garment === "armor" ? "armor_metal" : "primary_garment",
+    [1, 1, 1, 1],
+    style.garment === "armor" ? 0.78 : 0.04,
+    style.garment === "armor" ? 0.30 : 0.85,
+    true,
+    generateSurfaceTexturePng(style.garment === "armor" ? "armor_steel" : "wool", style.primaryColor)
   );
-  const secondaryPrim = makePrim("secondary_garment", secondaryRgba, 0.03, 0.86, true);
-  const accentPrim = makePrim("accent_plume_trim", accentRgba, 0.06, 0.78, true);
-  const brassPrim = makePrim("brass_fittings", brassRgba, 0.82, 0.30, false);
-  const bootPrim = makePrim("leather_boots", bootRgba, 0.08, 0.56);
-  const hairPrim = makePrim("hair", hairRgba, 0.02, 0.88);
-  const eyeWhitePrim = makePrim("eye_sclera", eyeWhiteRgba, 0.0, 0.12);
-  const eyeIrisPrim = makePrim("eye_iris", eyeIrisRgba, 0.05, 0.08);
-  const hatPrim = makePrim("headgear", headgearRgba, isMetalHat ? 0.84 : 0.05, isMetalHat ? 0.28 : 0.82, true);
-  const extraPrims: PrimitiveBuilder[] = [];
+  const secondaryPrim = makePrim(
+    "secondary_garment",
+    [1, 1, 1, 1],
+    0.03,
+    0.86,
+    true,
+    generateSurfaceTexturePng("wool", style.secondaryColor)
+  );
+  const bootPrim = makePrim("leather_boots", [1, 1, 1, 1], 0.08, 0.56, false, generateSurfaceTexturePng("leather", style.bootColor));
+  const hairPrim = makePrim("hair", parseHexColor(style.hairColor, "#2c2119"), 0.02, 0.88);
+  const hatPrim = makePrim("headgear", parseHexColor(style.headgearColor, style.primaryColor), style.headgear === "galea" || style.headgear === "crest_helmet" ? 0.82 : 0.04, 0.34, true);
 
   const headP = worldPos.head;
   const neckP = worldPos.neck_01;
@@ -1221,653 +2311,53 @@ function buildRiggedCharacterPrimitives(
   const sp2P = worldPos.spine_02;
   const sp3P = worldPos.spine_03;
 
-  // Measured skull metrics (either from real MakeHuman CC0 mesh or balanced procedural proportions)
-  let headRx = (style.gender === "female" ? 0.080 : 0.087) * s;
-  let headRy = 0.112 * s;
-  let headRz = 0.098 * s;
-  let headCenter: Vec3 = [headP[0], headP[1] + 0.095 * s, headP[2] + 0.006 * s];
-  let headTopY = headCenter[1] + headRy;
-  let headMinZ = headCenter[2] - headRz;
-  let foreheadZ = headCenter[2] + headRz * 0.92;
-  let eyeY = headCenter[1] + 0.008 * s;
-  let leftEye: Vec3 = [0.032 * s, eyeY, foreheadZ - 0.006 * s];
-  let rightEye: Vec3 = [-0.032 * s, eyeY, foreheadZ - 0.006 * s];
-  let chinY = headP[1] + 0.005 * s;
-  let chinZ = headCenter[2] + headRz * 0.72;
+  const headCenter: Vec3 = [headP[0], headP[1] + 0.092 * s, headP[2] + 0.006 * s];
+  appendEllipsoid(skinPrim, headCenter, 0.084 * s, 0.110 * s, 0.095 * s, bIdx("head"), bIdx("head"), 1, 16, 10);
+  appendLoftedTube(skinPrim, [
+    { center: [neckP[0], neckP[1] - 0.03 * s, neckP[2]], rx: 0.056 * s, rz: 0.055 * s, boneA: bIdx("neck_01"), weightA: 0.65, boneB: bIdx("spine_03"), weightB: 0.35 },
+    { center: [headP[0], headP[1] + 0.02 * s, headP[2]], rx: 0.054 * s, rz: 0.056 * s, boneA: bIdx("head"), weightA: 0.85, boneB: bIdx("neck_01"), weightB: 0.15 },
+  ], 14);
 
-  if (mhAnatomy) {
-    const sb = mhAnatomy.skullBounds;
-    headRx = Math.max(0.075 * s, (sb.maxX - sb.minX) * 0.5);
-    headTopY = sb.crownY;
-    headMinZ = sb.minZ;
-    foreheadZ = sb.foreheadZ;
-    headRz = Math.max(0.088 * s, (foreheadZ - headMinZ) * 0.5);
-    headRy = Math.max(0.095 * s, (sb.crownY - sb.chinY) * 0.52);
-    headCenter = [0, (sb.crownY + sb.chinY) * 0.5, (headMinZ + foreheadZ) * 0.5];
-    eyeY = sb.eyeY;
-    leftEye = sb.leftEye;
-    rightEye = sb.rightEye;
-    chinY = sb.chinY;
-    chinZ = sb.chinZ;
-  } else {
-    // Balanced anatomical procedural head + neck (short, realistic neck column!)
-    appendEllipsoid(skinPrim, headCenter, headRx, headRy, headRz, bIdx("head"), bIdx("head"), 1, 18, 12);
-    appendEllipsoid(
-      skinPrim,
-      [headP[0], headP[1] + 0.030 * s, headP[2] + 0.020 * s],
-      headRx * 0.74,
-      0.056 * s,
-      0.074 * s,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      14,
-      8
-    );
-    appendEllipsoid(
-      skinPrim,
-      [headP[0], headCenter[1] - 0.010 * s, headCenter[2] + headRz * 0.96],
-      0.015 * s,
-      0.026 * s,
-      0.022 * s,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      8,
-      6
-    );
-    for (const sign of [-1, 1] as const) {
-      appendEllipsoid(
-        skinPrim,
-        [sign * headRx * 0.95, headCenter[1] - 0.004 * s, headCenter[2] - 0.006 * s],
-        0.013 * s,
-        0.026 * s,
-        0.017 * s,
-        bIdx("head"),
-        bIdx("head"),
-        1,
-        8,
-        6
-      );
-    }
-    appendLoftedTube(
-      skinPrim,
-      [
-        { center: [neckP[0], neckP[1] - 0.032 * s, neckP[2]], rx: 0.060 * s, rz: 0.058 * s, boneA: bIdx("neck_01"), weightA: 0.65, boneB: bIdx("spine_03"), weightB: 0.35 },
-        { center: [neckP[0], neckP[1] + 0.032 * s, neckP[2]], rx: 0.055 * s, rz: 0.056 * s, boneA: bIdx("neck_01"), weightA: 0.85, boneB: bIdx("head"), weightB: 0.15 },
-        { center: [headP[0], headP[1] + 0.028 * s, headP[2]], rx: 0.058 * s, rz: 0.060 * s, boneA: bIdx("head"), weightA: 0.88, boneB: bIdx("neck_01"), weightB: 0.12 },
-      ],
-      16
-    );
-  }
+  const hipRx = 0.158 * torsoScale * s;
+  const waistRx = (style.gender === "female" ? 0.125 : 0.145) * torsoScale * s;
+  const chestRx = (style.gender === "female" ? 0.155 : 0.175) * torsoScale * s;
+  appendLoftedTube(primaryPrim, [
+    { center: [pelP[0], pelP[1] - 0.16 * s, pelP[2]], rx: hipRx * 1.08, rz: 0.112 * s, boneA: bIdx("pelvis"), weightA: 0.9, boneB: bIdx("spine_01"), weightB: 0.1 },
+    { center: sp1P, rx: waistRx, rz: 0.102 * s, boneA: bIdx("spine_01"), weightA: 0.85, boneB: bIdx("spine_02"), weightB: 0.15 },
+    { center: sp2P, rx: chestRx, rz: 0.115 * s, boneA: bIdx("spine_02"), weightA: 0.8, boneB: bIdx("spine_03"), weightB: 0.2 },
+    { center: [sp3P[0], sp3P[1] + 0.055 * s, sp3P[2]], rx: 0.078 * s, rz: 0.074 * s, boneA: bIdx("spine_03"), weightA: 0.85, boneB: bIdx("neck_01"), weightB: 0.15 },
+  ], 18, [0, 0, 1], false, true);
 
-  // Glossy eyes + crisp eyebrows
-  for (const eyeP of [leftEye, rightEye]) {
-    appendEllipsoid(eyeWhitePrim, eyeP, 0.0125 * s, 0.0105 * s, 0.0105 * s, bIdx("head"), bIdx("head"), 1, 10, 8);
-    appendEllipsoid(eyeIrisPrim, [eyeP[0], eyeP[1], eyeP[2] + 0.006 * s], 0.0065 * s, 0.0065 * s, 0.006 * s, bIdx("head"), bIdx("head"), 1, 10, 8);
-    appendBox(hairPrim, [eyeP[0], eyeP[1] + 0.018 * s, eyeP[2] + 0.007 * s], 0.024 * s, 0.005 * s, 0.007 * s, bIdx("head"));
-  }
-
-  // 2. Torso & Garment Shell (using real MakeHuman torso measurements when available!)
-  const tp = mhAnatomy?.torsoProfile;
-  const hipRx = tp ? tp.hipRx * 1.06 : 0.168 * torsoScale * s;
-  const hipRz = tp ? tp.hipRz * 1.08 : 0.118 * torsoScale * s;
-  const waistRx = tp ? tp.waistRx * 1.06 : 0.146 * waistRatio * torsoScale * s;
-  const waistRz = tp ? tp.waistRz * 1.08 : 0.106 * waistRatio * torsoScale * s;
-  const chestRx = tp ? tp.chestRx * 1.07 : 0.184 * chestRatio * torsoScale * s;
-  const chestRz = tp ? tp.chestRz * 1.08 : 0.124 * chestRatio * torsoScale * s;
-  const shldRx = tp ? tp.shldRx * 1.04 : (style.gender === "female" ? 0.172 : 0.204) * torsoScale * s;
-  const collarY = neckP[1] - 0.005 * s;
-
-  const thighSplitLow = {
-    mix: 0.78,
-    pelvisIdx: bIdx("pelvis"),
-    thighLIdx: bIdx("thigh_l"),
-    thighRIdx: bIdx("thigh_r"),
-  };
-  const thighSplitMid = {
-    mix: 0.42,
-    pelvisIdx: bIdx("pelvis"),
-    thighLIdx: bIdx("thigh_l"),
-    thighRIdx: bIdx("thigh_r"),
-  };
-
-  if (style.garment === "armor") {
-    // Crimson wool Roman undertunic with split-thigh skirt so strides NEVER clip!
-    appendLoftedTube(
-      secondaryPrim,
-      [
-        { center: [pelP[0], pelP[1] - 0.34 * s, pelP[2]], rx: hipRx * 1.24, rz: hipRz * 1.28, boneA: bIdx("pelvis"), weightA: 1, boneB: 0, weightB: 0, thighSplit: thighSplitLow },
-        { center: [pelP[0], pelP[1] - 0.16 * s, pelP[2]], rx: hipRx * 1.12, rz: hipRz * 1.16, boneA: bIdx("pelvis"), weightA: 1, boneB: 0, weightB: 0, thighSplit: thighSplitMid },
-        { center: [pelP[0], pelP[1], pelP[2]], rx: hipRx * 1.02, rz: hipRz * 1.04, boneA: bIdx("pelvis"), weightA: 0.85, boneB: bIdx("spine_01"), weightB: 0.15 },
-        { center: [sp2P[0], sp2P[1], sp2P[2]], rx: chestRx * 0.96, rz: chestRz * 0.96, boneA: bIdx("spine_02"), weightA: 0.85, boneB: bIdx("spine_03"), weightB: 0.15 },
-        { center: [sp3P[0], collarY + 0.010 * s, sp3P[2]], rx: 0.072 * s, rz: 0.068 * s, boneA: bIdx("spine_03"), weightA: 0.82, boneB: bIdx("neck_01"), weightB: 0.18 },
-      ],
-      22,
-      [0, 0, 1],
-      false,
-      true
-    );
-
-    // Full articulated Roman Lorica Segmentata cuirass (waist belt to collar with overlapping steel ribs!)
-    appendLoftedTube(
-      primaryPrim,
-      [
-        { center: [pelP[0], pelP[1] + 0.01 * s, pelP[2]], rx: waistRx * 1.10, rz: waistRz * 1.15, boneA: bIdx("pelvis"), weightA: 0.55, boneB: bIdx("spine_01"), weightB: 0.45 },
-        { center: [sp1P[0], sp1P[1], sp1P[2]], rx: waistRx * 1.13, rz: waistRz * 1.18, boneA: bIdx("spine_01"), weightA: 0.80, boneB: bIdx("spine_02"), weightB: 0.20 },
-        { center: [sp2P[0], sp2P[1] - 0.03 * s, sp2P[2]], rx: chestRx * 1.12, rz: chestRz * 1.16, boneA: bIdx("spine_02"), weightA: 0.85, boneB: bIdx("spine_01"), weightB: 0.15 },
-        { center: [sp2P[0], sp2P[1] + 0.05 * s, sp2P[2]], rx: chestRx * 1.14, rz: chestRz * 1.18, boneA: bIdx("spine_02"), weightA: 0.60, boneB: bIdx("spine_03"), weightB: 0.40 },
-        { center: [sp3P[0], sp3P[1] + 0.02 * s, sp3P[2]], rx: shldRx * 1.02, rz: chestRz * 1.06, boneA: bIdx("spine_03"), weightA: 0.92, boneB: bIdx("neck_01"), weightB: 0.08 },
-        { center: [sp3P[0], collarY, sp3P[2]], rx: 0.082 * s, rz: 0.078 * s, boneA: bIdx("spine_03"), weightA: 0.88, boneB: bIdx("neck_01"), weightB: 0.12 },
-      ],
-      22,
-      [0, 0, 1],
-      false,
-      true
-    );
-
-    // Horizontal brass/steel lorica chest bands + shoulder clasp trim
-    for (let k = 0; k < 3; k++) {
-      const yBand = pelP[1] + (0.09 + k * 0.095) * s;
-      const frac = k / 2;
-      const bRx = (waistRx + (chestRx - waistRx) * frac) * 1.17;
-      const bRz = (waistRz + (chestRz - waistRz) * frac) * 1.21;
-      const bBone = k === 0 ? bIdx("spine_01") : bIdx("spine_02");
-      appendLoftedTube(
-        brassPrim,
-        [
-          { center: [0, yBand - 0.008 * s, 0], rx: bRx, rz: bRz, boneA: bBone, weightA: 0.8, boneB: bIdx("spine_02"), weightB: 0.2 },
-          { center: [0, yBand + 0.008 * s, 0], rx: bRx, rz: bRz, boneA: bBone, weightA: 0.8, boneB: bIdx("spine_02"), weightB: 0.2 },
-        ],
-        20
-      );
-    }
-
-    // Layered metallic shoulder plates (humeralia / pauldrons)
-    for (const side of ["l", "r"] as const) {
-      const ua = worldPos[`upperarm_${side}`];
-      const cl = worldPos[`clavicle_${side}`];
-      const shMid = v3Lerp(cl, ua, 0.72);
-      appendEllipsoid(
-        primaryPrim,
-        [shMid[0], shMid[1] + 0.025 * s, shMid[2]],
-        0.092 * s,
-        0.058 * s,
-        0.098 * s,
-        bIdx(`upperarm_${side}`),
-        bIdx(`clavicle_${side}`),
-        0.55,
-        14,
-        8
-      );
-    }
-
-    // Military cingulum belt + brass buckle + studded leather pteruges apron
-    appendLoftedTube(
-      bootPrim,
-      [
-        { center: [pelP[0], pelP[1] - 0.005 * s, pelP[2]], rx: hipRx * 1.14, rz: hipRz * 1.18, boneA: bIdx("pelvis"), weightA: 0.75, boneB: bIdx("spine_01"), weightB: 0.25 },
-        { center: [pelP[0], pelP[1] + 0.062 * s, pelP[2]], rx: waistRx * 1.16, rz: waistRz * 1.20, boneA: bIdx("spine_01"), weightA: 0.65, boneB: bIdx("pelvis"), weightB: 0.35 },
-      ],
-      20
-    );
-    appendBox(brassPrim, [0, pelP[1] + 0.03 * s, hipRz * 1.22], 0.062 * s, 0.056 * s, 0.024 * s, bIdx("pelvis"));
-    for (let k = -2; k <= 2; k++) {
-      appendBox(
-        bootPrim,
-        [k * 0.034 * s, pelP[1] - 0.115 * s, hipRz * 1.18],
-        0.022 * s,
-        0.22 * s,
-        0.014 * s,
-        bIdx("pelvis")
-      );
-    }
-    // Officer scarlet sagum cloak draped behind shoulders for crested centurions
-    if (style.headgear === "crest_helmet") {
-      appendLoftedTube(
-        accentPrim,
-        [
-          { center: [0, pelP[1] - 0.36 * s, -0.175 * s], rx: shldRx * 1.14, rz: 0.045 * s, boneA: bIdx("pelvis"), weightA: 0.85, boneB: bIdx("spine_01"), weightB: 0.15 },
-          { center: [0, sp1P[1], -0.150 * s], rx: shldRx * 1.08, rz: 0.042 * s, boneA: bIdx("spine_01"), weightA: 0.7, boneB: bIdx("spine_02"), weightB: 0.3 },
-          { center: [0, sp3P[1] + 0.03 * s, -0.102 * s], rx: shldRx * 1.04, rz: 0.038 * s, boneA: bIdx("spine_03"), weightA: 0.95, boneB: bIdx("neck_01"), weightB: 0.05 },
-        ],
-        14
-      );
-    }
-  } else if (style.garment === "tunic" || style.garment === "robe") {
-    const hemDrop = style.garment === "robe" ? 0.70 * s : 0.34 * s;
-    const hemFlare = style.garment === "robe" ? 1.38 : 1.22;
-    appendLoftedTube(
-      primaryPrim,
-      [
-        { center: [pelP[0], pelP[1] - hemDrop, pelP[2]], rx: hipRx * hemFlare, rz: hipRz * hemFlare, boneA: bIdx("pelvis"), weightA: 1, boneB: 0, weightB: 0, thighSplit: thighSplitLow },
-        { center: [pelP[0], pelP[1] - hemDrop * 0.45, pelP[2]], rx: hipRx * 1.12, rz: hipRz * 1.14, boneA: bIdx("pelvis"), weightA: 1, boneB: 0, weightB: 0, thighSplit: thighSplitMid },
-        { center: [pelP[0], pelP[1] + 0.03 * s, pelP[2]], rx: waistRx * 1.06, rz: waistRz * 1.08, boneA: bIdx("pelvis"), weightA: 0.65, boneB: bIdx("spine_01"), weightB: 0.35 },
-        { center: [sp2P[0], sp2P[1], sp2P[2]], rx: chestRx * 1.05, rz: chestRz * 1.06, boneA: bIdx("spine_02"), weightA: 0.8, boneB: bIdx("spine_03"), weightB: 0.2 },
-        { center: [sp3P[0], sp3P[1] + 0.02 * s, sp3P[2]], rx: shldRx * 0.98, rz: chestRz * 0.98, boneA: bIdx("spine_03"), weightA: 0.92, boneB: bIdx("neck_01"), weightB: 0.08 },
-        { center: [sp3P[0], collarY, sp3P[2]], rx: 0.078 * s, rz: 0.074 * s, boneA: bIdx("spine_03"), weightA: 0.85, boneB: bIdx("neck_01"), weightB: 0.15 },
-      ],
-      22,
-      [0, 0, 1],
-      false,
-      true
-    );
-    appendLoftedTube(
-      accentPrim,
-      [
-        { center: [pelP[0], pelP[1] + 0.015 * s, pelP[2]], rx: waistRx * 1.12, rz: waistRz * 1.14, boneA: bIdx("pelvis"), weightA: 0.65, boneB: bIdx("spine_01"), weightB: 0.35 },
-        { center: [pelP[0], pelP[1] + 0.065 * s, pelP[2]], rx: waistRx * 1.12, rz: waistRz * 1.14, boneA: bIdx("spine_01"), weightA: 0.65, boneB: bIdx("pelvis"), weightB: 0.35 },
-      ],
-      20
-    );
-  } else {
-    // Tailored jacket / frock coat / blazer / uniform with smooth shoulder caps & crisp shirt collar
-    const coatDrop = style.garment === "frock_coat" || style.garment === "coat" ? 0.32 * s : 0.15 * s;
-    const hasOpenV = style.garment === "frock_coat" || style.garment === "suit_jacket" || style.garment === "blazer";
-    if (hasOpenV) {
-      const shirtPrim = makePrim("inner_shirt", [0.89, 0.88, 0.85, 1], 0.0, 0.82);
-      appendLoftedTube(
-        shirtPrim,
-        [
-          { center: [sp2P[0], sp2P[1] - 0.015 * s, sp2P[2]], rx: chestRx * 0.94, rz: chestRz * 0.97, boneA: bIdx("spine_02"), weightA: 0.80, boneB: bIdx("spine_03"), weightB: 0.20 },
-          { center: [sp3P[0], sp3P[1] + 0.015 * s, sp3P[2]], rx: shldRx * 0.64, rz: chestRz * 0.90, boneA: bIdx("spine_03"), weightA: 0.85, boneB: bIdx("neck_01"), weightB: 0.15 },
-          { center: [sp3P[0], collarY + 0.014 * s, sp3P[2]], rx: 0.068 * s, rz: 0.066 * s, boneA: bIdx("spine_03"), weightA: 0.80, boneB: bIdx("neck_01"), weightB: 0.20 },
-        ],
-        18,
-        [0, 0, 1],
-        false,
-        true
-      );
-      extraPrims.push(shirtPrim);
-    }
-    appendLoftedTube(
-      primaryPrim,
-      [
-        { center: [pelP[0], pelP[1] - coatDrop, pelP[2]], rx: hipRx * 1.12, rz: hipRz * 1.14, boneA: bIdx("pelvis"), weightA: 1, boneB: 0, weightB: 0, frontGapRad: style.garment === "frock_coat" ? 0.22 : 0, thighSplit: thighSplitMid },
-        { center: [pelP[0], pelP[1], pelP[2]], rx: hipRx * 1.05, rz: hipRz * 1.07, boneA: bIdx("pelvis"), weightA: 0.82, boneB: bIdx("spine_01"), weightB: 0.18 },
-        { center: [sp1P[0], sp1P[1], sp1P[2]], rx: waistRx * 1.03, rz: waistRz * 1.05, boneA: bIdx("spine_01"), weightA: 0.85, boneB: bIdx("spine_02"), weightB: 0.15 },
-        { center: [sp2P[0], sp2P[1], sp2P[2]], rx: chestRx * 1.05, rz: chestRz * 1.06, boneA: bIdx("spine_02"), weightA: 0.78, boneB: bIdx("spine_03"), weightB: 0.22, frontGapRad: hasOpenV ? 0.16 : 0 },
-        { center: [sp3P[0], sp3P[1] + 0.018 * s, sp3P[2]], rx: shldRx * 1.06, rz: chestRz * 0.98, boneA: bIdx("spine_03"), weightA: 0.92, boneB: bIdx("neck_01"), weightB: 0.08, frontGapRad: hasOpenV ? 0.28 : 0 },
-        { center: [sp3P[0], collarY, sp3P[2]], rx: 0.074 * s, rz: 0.072 * s, boneA: bIdx("spine_03"), weightA: 0.85, boneB: bIdx("neck_01"), weightB: 0.15 },
-      ],
-      22,
-      [0, 0, 1],
-      false,
-      true
-    );
-    // Smooth tailored deltoid shoulder caps bridging torso seamlessly into sleeves
-    for (const side of ["l", "r"] as const) {
-      const ua = worldPos[`upperarm_${side}`];
-      const cl = worldPos[`clavicle_${side}`];
-      const shMid = v3Lerp(cl, ua, 0.84);
-      appendEllipsoid(
-        primaryPrim,
-        [shMid[0], shMid[1] + 0.002 * s, shMid[2]],
-        0.056 * s,
-        0.052 * s,
-        0.056 * s,
-        bIdx(`upperarm_${side}`),
-        bIdx(`clavicle_${side}`),
-        0.65,
-        12,
-        8
-      );
-    }
-  }
-
-  // 3. Arms (sleeves + exposed forearms for Roman armor/tunic)
   for (const side of ["l", "r"] as const) {
     const ua = worldPos[`upperarm_${side}`];
     const la = worldPos[`lowerarm_${side}`];
     const ha = worldPos[`hand_${side}`];
-    const bClav = bIdx(`clavicle_${side}`);
-    const bUa = bIdx(`upperarm_${side}`);
-    const bLa = bIdx(`lowerarm_${side}`);
-    const bHa = bIdx(`hand_${side}`);
-    const midUa = v3Lerp(ua, la, 0.52);
-    const wristEnd = v3Lerp(la, ha, 0.92);
-    const shortSleeve = style.garment === "armor" || style.garment === "tunic";
-    const sleevePrim = style.garment === "armor" ? secondaryPrim : primaryPrim;
-    const armR = (style.gender === "female" ? 0.044 : 0.052) * torsoScale * s;
-
-    if (shortSleeve) {
-      appendLoftedTube(
-        sleevePrim,
-        [
-          { center: ua, rx: armR * 1.24, rz: armR * 1.24, boneA: bUa, weightA: 0.72, boneB: bClav, weightB: 0.28 },
-          { center: midUa, rx: armR * 1.14, rz: armR * 1.14, boneA: bUa, weightA: 0.90, boneB: bLa, weightB: 0.10 },
-        ],
-        14
-      );
-      if (!mhAnatomy) {
-        appendLoftedTube(
-          skinPrim,
-          [
-            { center: midUa, rx: armR * 0.94, rz: armR * 0.94, boneA: bUa, weightA: 0.85, boneB: bLa, weightB: 0.15 },
-            { center: la, rx: armR * 0.86, rz: armR * 0.86, boneA: bLa, weightA: 0.70, boneB: bUa, weightB: 0.30 },
-            { center: ha, rx: armR * 0.64, rz: armR * 0.60, boneA: bLa, weightA: 0.55, boneB: bHa, weightB: 0.45 },
-          ],
-          14
-        );
-      }
-    } else {
-      appendLoftedTube(
-        sleevePrim,
-        [
-          { center: ua, rx: armR * 1.22, rz: armR * 1.22, boneA: bUa, weightA: 0.72, boneB: bClav, weightB: 0.28 },
-          { center: midUa, rx: armR * 1.08, rz: armR * 1.08, boneA: bUa, weightA: 0.92, boneB: bLa, weightB: 0.08 },
-          { center: la, rx: armR * 0.98, rz: armR * 0.98, boneA: bLa, weightA: 0.75, boneB: bUa, weightB: 0.25 },
-          { center: wristEnd, rx: armR * 0.84, rz: armR * 0.82, boneA: bLa, weightA: 0.65, boneB: bHa, weightB: 0.35 },
-        ],
-        14,
-        [0, 0, 1],
-        false,
-        true
-      );
-    }
-    if (!mhAnatomy) {
-      appendEllipsoid(skinPrim, [ha[0], ha[1] - 0.042 * s, ha[2] + 0.012 * s], 0.026 * s, 0.054 * s, 0.036 * s, bHa, bLa, 0.9, 10, 8);
-    }
-  }
-
-  // 4. Legs & Contoured Boots / Roman Caligae (zero ankle gap!)
-  const bareLowerLegs = style.garment === "armor" || style.garment === "tunic";
-  for (const side of ["l", "r"] as const) {
     const th = worldPos[`thigh_${side}`];
     const ca = worldPos[`calf_${side}`];
     const fo = worldPos[`foot_${side}`];
-    const bPel = bIdx("pelvis");
-    const bTh = bIdx(`thigh_${side}`);
-    const bCa = bIdx(`calf_${side}`);
-    const bFo = bIdx(`foot_${side}`);
-    const bBa = bIdx(`ball_${side}`);
-    const thighR = (style.gender === "female" ? 0.078 : 0.084) * torsoScale * s;
-    const calfR = 0.056 * torsoScale * s;
-
-    if (bareLowerLegs) {
-      if (!mhAnatomy) {
-        appendLoftedTube(
-          skinPrim,
-          [
-            { center: th, rx: thighR * 0.96, rz: thighR * 0.96, boneA: bTh, weightA: 0.78, boneB: bPel, weightB: 0.22 },
-            { center: ca, rx: calfR * 1.04, rz: calfR * 1.04, boneA: bCa, weightA: 0.70, boneB: bTh, weightB: 0.30 },
-            { center: [fo[0], 0.075 * s, fo[2]], rx: calfR * 0.72, rz: calfR * 0.74, boneA: bFo, weightA: 0.60, boneB: bCa, weightB: 0.40 },
-          ],
-          14
-        );
-      }
-      // Brass shin greaves for crested Roman centurions!
-      if (style.garment === "armor" && style.headgear === "crest_helmet") {
-        appendLoftedTube(
-          brassPrim,
-          [
-            { center: [fo[0], 0.11 * s, fo[2] + 0.004 * s], rx: calfR * 0.84, rz: calfR * 0.88, boneA: bCa, weightA: 0.85, boneB: bFo, weightB: 0.15 },
-            { center: [ca[0], ca[1] - 0.02 * s, ca[2] + 0.008 * s], rx: calfR * 1.10, rz: calfR * 1.12, boneA: bCa, weightA: 0.90, boneB: bTh, weightB: 0.10 },
-          ],
-          16
-        );
-      }
-    } else {
-      // Full-length trousers extending right into the boot cuff (zero ankle gap!)
-      appendLoftedTube(
-        secondaryPrim,
-        [
-          { center: [fo[0], 0.068 * s, fo[2]], rx: calfR * 1.00, rz: calfR * 1.02, boneA: bCa, weightA: 0.75, boneB: bFo, weightB: 0.25 },
-          { center: ca, rx: calfR * 1.16, rz: calfR * 1.16, boneA: bCa, weightA: 0.68, boneB: bTh, weightB: 0.32 },
-          { center: [th[0], th[1] + 0.04 * s, th[2]], rx: thighR * 1.14, rz: thighR * 1.14, boneA: bTh, weightA: 0.72, boneB: bPel, weightB: 0.28 },
-        ],
-        16
-      );
-    }
-
-    // Boot ankle cuff + contoured shoe/caliga strictly flush at y = 0!
-    appendLoftedTube(
-      bootPrim,
-      [
-        { center: [fo[0], 0.045 * s, fo[2]], rx: calfR * 0.86, rz: calfR * 0.90, boneA: bFo, weightA: 0.88, boneB: bCa, weightB: 0.12 },
-        { center: [fo[0], 0.125 * s, fo[2]], rx: calfR * 0.88, rz: calfR * 0.92, boneA: bFo, weightA: 0.55, boneB: bCa, weightB: 0.45 },
-      ],
-      14,
-      [0, 0, 1],
-      false,
-      true
-    );
-    appendEllipsoid(
-      bootPrim,
-      [fo[0], 0.048 * s, fo[2] + 0.048 * s],
-      0.050 * s,
-      0.048 * s,
-      0.128 * s,
-      bFo,
-      bBa,
-      0.72,
-      12,
-      8
-    );
+    appendLoftedTube(primaryPrim, [
+      { center: ua, rx: 0.052 * s, rz: 0.052 * s, boneA: bIdx(`upperarm_${side}`), weightA: 0.75, boneB: bIdx(`clavicle_${side}`), weightB: 0.25 },
+      { center: la, rx: 0.044 * s, rz: 0.044 * s, boneA: bIdx(`lowerarm_${side}`), weightA: 0.75, boneB: bIdx(`upperarm_${side}`), weightB: 0.25 },
+      { center: ha, rx: 0.036 * s, rz: 0.036 * s, boneA: bIdx(`lowerarm_${side}`), weightA: 0.6, boneB: bIdx(`hand_${side}`), weightB: 0.4 },
+    ], 12);
+    appendEllipsoid(skinPrim, [ha[0], ha[1] - 0.04 * s, ha[2] + 0.01 * s], 0.025 * s, 0.05 * s, 0.032 * s, bIdx(`hand_${side}`), bIdx(`lowerarm_${side}`), 0.9, 8, 6);
+    appendLoftedTube(secondaryPrim, [
+      { center: [fo[0], 0.068 * s, fo[2]], rx: 0.050 * s, rz: 0.052 * s, boneA: bIdx(`calf_${side}`), weightA: 0.75, boneB: bIdx(`foot_${side}`), weightB: 0.25 },
+      { center: ca, rx: 0.058 * s, rz: 0.058 * s, boneA: bIdx(`calf_${side}`), weightA: 0.7, boneB: bIdx(`thigh_${side}`), weightB: 0.3 },
+      { center: th, rx: 0.082 * s, rz: 0.082 * s, boneA: bIdx(`thigh_${side}`), weightA: 0.75, boneB: bIdx("pelvis"), weightB: 0.25 },
+    ], 14);
+    appendEllipsoid(bootPrim, [fo[0], 0.046 * s, fo[2] + 0.046 * s], 0.048 * s, 0.046 * s, 0.125 * s, bIdx(`foot_${side}`), bIdx(`ball_${side}`), 0.75, 10, 8);
   }
 
-  // 5. Hair & Facial Hair (hugging measured skull dimensions cleanly)
-  const hatWorn = style.headgear !== "none";
   if (style.hair !== "bald") {
-    const hairRx = headRx * (hatWorn ? 1.01 : 1.06);
-    const hairRz = headRz * (hatWorn ? 1.01 : 1.05);
-    const domeY = headTopY - headRy * (hatWorn ? 0.54 : 0.48);
-    appendEllipsoid(
-      hairPrim,
-      [0, domeY, headCenter[2] - 0.008 * s],
-      hairRx,
-      headRy * (hatWorn ? 0.68 : 0.82),
-      hairRz,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      18,
-      12,
-      -0.08,
-      0,
-      0,
-      Math.PI * 0.64
-    );
-    // Back of cranium fill
-    appendEllipsoid(
-      hairPrim,
-      [0, eyeY + 0.008 * s, headMinZ + headRz * 0.48],
-      hairRx * 0.96,
-      headRy * 0.72,
-      headRz * 0.62,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      14,
-      10
-    );
-    if (style.hair === "bob" || style.hair === "long") {
-      const drop = style.hair === "long" ? 0.135 * s : 0.084 * s;
-      appendEllipsoid(
-        hairPrim,
-        [0, eyeY - drop * 0.56, headMinZ + 0.036 * s],
-        hairRx * 1.02,
-        drop,
-        0.054 * s,
-        bIdx("head"),
-        bIdx("head"),
-        1,
-        16,
-        10
-      );
-      for (const sign of [-1, 1] as const) {
-        appendEllipsoid(
-          hairPrim,
-          [sign * headRx * 0.92, eyeY - drop * 0.36, headCenter[2] - 0.006 * s],
-          0.023 * s,
-          drop * 0.90,
-          0.038 * s,
-          bIdx("head"),
-          bIdx("head"),
-          1,
-          10,
-          8
-        );
-      }
-    } else if (style.hair === "ponytail") {
-      appendEllipsoid(
-        hairPrim,
-        [0, eyeY - 0.05 * s, headMinZ - 0.022 * s],
-        0.032 * s,
-        0.115 * s,
-        0.034 * s,
-        bIdx("head"),
-        bIdx("head"),
-        1,
-        10,
-        8,
-        0.34
-      );
-    }
+    appendEllipsoid(hairPrim, [0, headCenter[1] + 0.03 * s, headCenter[2] - 0.01 * s], 0.09 * s, 0.09 * s, 0.10 * s, bIdx("head"), bIdx("head"), 1, 14, 10, -0.1, 0, 0, Math.PI * 0.65);
+  }
+  if (style.headgear !== "none") {
+    const topY = headCenter[1] + 0.11 * s;
+    appendEllipsoid(hatPrim, [0, topY - 0.01 * s, headCenter[2]], 0.10 * s, 0.065 * s, 0.11 * s, bIdx("head"), bIdx("head"), 1, 14, 8);
   }
 
-  if (style.facialHair === "chin_beard" || style.facialHair === "full_beard") {
-    appendEllipsoid(
-      hairPrim,
-      [0, chinY + 0.018 * s, chinZ - 0.012 * s],
-      headRx * 0.78,
-      0.048 * s,
-      0.062 * s,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      12,
-      8
-    );
-  }
-  if (style.facialHair === "mustache" || style.facialHair === "full_beard") {
-    appendBox(hairPrim, [0, eyeY - 0.046 * s, foreheadZ - 0.002 * s], 0.052 * s, 0.012 * s, 0.014 * s, bIdx("head"));
-  }
-
-  // 6. Headgear (anchored directly onto measured skull crown — zero floating crests!)
-  if (style.headgear === "galea" || style.headgear === "crest_helmet" || style.headgear === "helmet") {
-    const bowlY = eyeY + 0.038 * s;
-    const bowlRy = Math.max(0.085 * s, headTopY - bowlY + 0.014 * s);
-    const bowlRx = headRx * 1.18;
-    const bowlRz = headRz * 1.18;
-    const bowlCenterZ = headCenter[2] - 0.004 * s;
-    // Steel helmet dome hugging the cranium
-    appendEllipsoid(
-      hatPrim,
-      [0, bowlY, bowlCenterZ],
-      bowlRx,
-      bowlRy,
-      bowlRz,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      20,
-      12,
-      0,
-      0,
-      0,
-      Math.PI * 0.58
-    );
-    const helmetCrownY = bowlY + bowlRy;
-    // Flared back neck guard + brass brow reinforcement ridge
-    appendBox(hatPrim, [0, eyeY - 0.018 * s, headMinZ - 0.018 * s], bowlRx * 2.05, 0.022 * s, 0.062 * s, bIdx("head"));
-    appendBox(brassPrim, [0, eyeY + 0.034 * s, foreheadZ + 0.016 * s], bowlRx * 1.82, 0.016 * s, 0.036 * s, bIdx("head"));
-    // Roman hinged cheek guards (bucculae)
-    if (style.headgear === "galea" || style.headgear === "crest_helmet") {
-      for (const sign of [-1, 1] as const) {
-        appendBox(
-          hatPrim,
-          [sign * headRx * 1.06, eyeY - 0.026 * s, headCenter[2] + 0.022 * s],
-          0.014 * s,
-          0.088 * s,
-          0.056 * s,
-          bIdx("head")
-        );
-      }
-    }
-    // Anchored Roman centurion transverse horsehair crest (crista transversa — seated flush into brass fork!)
-    if (style.headgear === "crest_helmet") {
-      appendBox(brassPrim, [0, helmetCrownY + 0.008 * s, bowlCenterZ], 0.032 * s, 0.042 * s, 0.028 * s, bIdx("head"));
-      appendEllipsoid(
-        accentPrim,
-        [0, helmetCrownY + 0.022 * s, bowlCenterZ],
-        bowlRx * 1.62,
-        0.056 * s,
-        0.030 * s,
-        bIdx("head"),
-        bIdx("head"),
-        1,
-        18,
-        10
-      );
-    }
-  } else if (style.headgear === "stovepipe") {
-    appendLoftedTube(
-      hatPrim,
-      [
-        { center: [0, headTopY - 0.018 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: bIdx("head"), weightA: 1, boneB: 0, weightB: 0 },
-        { center: [0, headTopY - 0.005 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: bIdx("head"), weightA: 1, boneB: 0, weightB: 0 },
-      ],
-      20,
-      [0, 0, 1],
-      true,
-      true
-    );
-    appendLoftedTube(
-      hatPrim,
-      [
-        { center: [0, headTopY - 0.010 * s, headCenter[2]], rx: headRx * 1.08, rz: headRz * 1.04, boneA: bIdx("head"), weightA: 1, boneB: 0, weightB: 0 },
-        { center: [0, headTopY + 0.175 * s, headCenter[2]], rx: headRx * 1.15, rz: headRz * 1.10, boneA: bIdx("head"), weightA: 1, boneB: 0, weightB: 0 },
-      ],
-      20,
-      [0, 0, 1],
-      false,
-      true
-    );
-  } else if (
-    style.headgear === "fedora" ||
-    style.headgear === "cap" ||
-    style.headgear === "beret" ||
-    style.headgear === "ushanka" ||
-    style.headgear === "hood"
-  ) {
-    appendEllipsoid(
-      hatPrim,
-      [0, headTopY - 0.012 * s, headCenter[2] - 0.008 * s],
-      headRx * 1.24,
-      0.068 * s,
-      headRz * 1.22,
-      bIdx("head"),
-      bIdx("head"),
-      1,
-      16,
-      10
-    );
-    if (style.headgear === "fedora" || style.headgear === "cap") {
-      appendBox(
-        hatPrim,
-        [0, headTopY - 0.036 * s, headCenter[2] + (style.headgear === "cap" ? headRz * 0.72 : 0)],
-        headRx * (style.headgear === "fedora" ? 2.8 : 2.0),
-        0.014 * s,
-        headRz * (style.headgear === "fedora" ? 2.6 : 1.4),
-        bIdx("head")
-      );
-    }
-  }
-
-  return [
-    skinPrim,
-    primaryPrim,
-    secondaryPrim,
-    accentPrim,
-    brassPrim,
-    bootPrim,
-    hairPrim,
-    eyeWhitePrim,
-    eyeIrisPrim,
-    hatPrim,
-    ...extraPrims,
-  ].filter((p) => p.indices.length > 0 && p.pos.length > 0);
+  return [skinPrim, primaryPrim, secondaryPrim, bootPrim, hairPrim, hatPrim].filter((p) => p.indices.length > 0);
 }
 
 interface BuiltAnimationTrack {
@@ -1882,11 +2372,6 @@ interface BuiltAnimationClip {
   tracks: BuiltAnimationTrack[];
 }
 
-/**
- * Generate seamless looping glTF 2.0 skeletal animation clips (idle, walk, run, talk, salute, sit).
- * Automatically compensates for MakeHuman's 40° A-pose arm bind orientation (`armRestDropZ`) so arms
- * relax cleanly beside the body instead of sticking out horizontally!
- */
 function buildStandardAnimations(
   slots: UniversalAnimationSlot[],
   pelvisLocalPos: Vec3,
@@ -1894,7 +2379,6 @@ function buildStandardAnimations(
 ): BuiltAnimationClip[] {
   const unique = Array.from(new Set(slots));
   const out: BuiltAnimationClip[] = [];
-  // MakeHuman's bind arms sit ~36° outward and legs ~4° splayed; compensate smoothly on clips
   const restDrop = isMakeHumanAPose ? 0.56 : 0;
   const legAlign = isMakeHumanAPose ? 0.048 : 0;
 
@@ -1932,7 +2416,6 @@ function buildStandardAnimations(
     };
 
     const pelvisTrans: number[] = [];
-
     for (let i = 0; i < frames; i++) {
       const u = i === frames - 1 ? 0 : i / (frames - 1);
       const ph = u * Math.PI * 2;
@@ -1947,10 +2430,10 @@ function buildStandardAnimations(
         addRot("pelvis", slot === "run" ? 0.08 : 0.02, s1 * 0.06 * amp, s1 * 0.02);
         addRot("spine_02", slot === "run" ? 0.06 : 0.015, -s1 * 0.07 * amp, 0);
         addRot("head", -0.02, s1 * 0.03, 0);
-        addRot("thigh_l", -s1 * 0.40 * amp, 0, 0);
+        addRot("thigh_l", -s1 * 0.40 * amp, 0, -legAlign * 0.5);
         addRot("calf_l", Math.max(0, c1) * 0.56 * amp + 0.05, 0, 0);
         addRot("foot_l", -Math.max(0, c1) * 0.20 * amp, 0, 0);
-        addRot("thigh_r", s1 * 0.40 * amp, 0, 0);
+        addRot("thigh_r", s1 * 0.40 * amp, 0, legAlign * 0.5);
         addRot("calf_r", Math.max(0, -c1) * 0.56 * amp + 0.05, 0, 0);
         addRot("foot_r", -Math.max(0, -c1) * 0.20 * amp, 0, 0);
         addRot("upperarm_l", s1 * 0.34 * amp, 0, 0.04 - restDrop);
@@ -2003,9 +2486,7 @@ function buildStandardAnimations(
       }
     }
 
-    const tracks: BuiltAnimationTrack[] = [
-      { bone: "pelvis", path: "translation", times, values: pelvisTrans },
-    ];
+    const tracks: BuiltAnimationTrack[] = [{ bone: "pelvis", path: "translation", times, values: pelvisTrans }];
     for (const [bone, values] of boneRotMap.entries()) {
       tracks.push({ bone, path: "rotation", times, values });
     }
@@ -2015,19 +2496,23 @@ function buildStandardAnimations(
 }
 
 /**
- * Spec-compliant pure-Node binary glTF 2.0 (`.glb`) serializer.
+ * Spec-compliant pure-Node binary glTF 2.0 (`.glb`) serializer with embedded PBR PNG textures
+ * (`images[]`, `samplers[]`, `textures[]`), 23-bone `skins[0]`, and `animations[]`.
  */
 export function encodeGlb20(params: {
   name: string;
   primitives: PrimitiveBuilder[];
   boneWorldPos: Record<UniversalBoneName, Vec3>;
   animations: BuiltAnimationClip[];
-}): { glb: Buffer; vertexCount: number; triangleCount: number } {
+}): { glb: Buffer; vertexCount: number; triangleCount: number; embeddedTextures: number } {
   const binParts: Buffer[] = [];
   let binByteOffset = 0;
 
   const bufferViews: Array<Record<string, unknown>> = [];
   const accessors: Array<Record<string, unknown>> = [];
+  const images: Array<Record<string, unknown>> = [];
+  const textures: Array<Record<string, unknown>> = [];
+  const samplers: Array<Record<string, unknown>> = [];
 
   const appendBufferView = (raw: Buffer, target?: number): number => {
     const pad = (4 - (binByteOffset % 4)) % 4;
@@ -2048,6 +2533,23 @@ export function encodeGlb20(params: {
     return viewIndex;
   };
 
+  const addEmbeddedPngTexture = (pngBuf: Buffer): number => {
+    if (samplers.length === 0) {
+      samplers.push({
+        magFilter: 9729, // LINEAR
+        minFilter: 9987, // LINEAR_MIPMAP_LINEAR
+        wrapS: 10497, // REPEAT
+        wrapT: 10497, // REPEAT
+      });
+    }
+    const bv = appendBufferView(pngBuf);
+    const imgIdx = images.length;
+    images.push({ bufferView: bv, mimeType: "image/png" });
+    const texIdx = textures.length;
+    textures.push({ sampler: 0, source: imgIdx });
+    return texIdx;
+  };
+
   const addFloatAccessor = (
     data: Float32Array,
     type: "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT4",
@@ -2058,12 +2560,7 @@ export function encodeGlb20(params: {
     const bv = appendBufferView(raw, target);
     const stride = type === "SCALAR" ? 1 : type === "VEC2" ? 2 : type === "VEC3" ? 3 : type === "VEC4" ? 4 : 16;
     const count = Math.floor(data.length / stride);
-    const acc: Record<string, unknown> = {
-      bufferView: bv,
-      componentType: 5126,
-      count,
-      type,
-    };
+    const acc: Record<string, unknown> = { bufferView: bv, componentType: 5126, count, type };
     if (includeMinMax && count > 0) {
       const min = new Array<number>(stride).fill(Infinity);
       const max = new Array<number>(stride).fill(-Infinity);
@@ -2085,24 +2582,14 @@ export function encodeGlb20(params: {
     const raw = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const bv = appendBufferView(raw, target);
     const stride = type === "VEC4" ? 4 : 1;
-    accessors.push({
-      bufferView: bv,
-      componentType: 5123,
-      count: Math.floor(data.length / stride),
-      type,
-    });
+    accessors.push({ bufferView: bv, componentType: 5123, count: Math.floor(data.length / stride), type });
     return accessors.length - 1;
   };
 
   const addUint32IndicesAccessor = (data: Uint32Array): number => {
     const raw = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const bv = appendBufferView(raw, 34963);
-    accessors.push({
-      bufferView: bv,
-      componentType: 5125,
-      count: data.length,
-      type: "SCALAR",
-    });
+    accessors.push({ bufferView: bv, componentType: 5125, count: data.length, type: "SCALAR" });
     return accessors.length - 1;
   };
 
@@ -2113,15 +2600,25 @@ export function encodeGlb20(params: {
 
   for (const pb of params.primitives) {
     const matIdx = materials.length;
-    materials.push({
+    const pbr: Record<string, unknown> = {
+      baseColorFactor: pb.baseColor,
+      metallicFactor: pb.metallic,
+      roughnessFactor: pb.roughness,
+    };
+    if (pb.baseColorPng) {
+      pbr.baseColorTexture = { index: addEmbeddedPngTexture(pb.baseColorPng) };
+    }
+    const matObj: Record<string, unknown> = {
       name: pb.name,
-      pbrMetallicRoughness: {
-        baseColorFactor: pb.baseColor,
-        metallicFactor: pb.metallic,
-        roughnessFactor: pb.roughness,
-      },
+      pbrMetallicRoughness: pbr,
       ...(pb.doubleSided ? { doubleSided: true } : {}),
-    });
+      ...(pb.alphaMode ? { alphaMode: pb.alphaMode } : {}),
+      ...(pb.alphaCutoff !== undefined ? { alphaCutoff: pb.alphaCutoff } : {}),
+    };
+    if (pb.normalPng) {
+      matObj.normalTexture = { index: addEmbeddedPngTexture(pb.normalPng) };
+    }
+    materials.push(matObj);
 
     const posAcc = addFloatAccessor(new Float32Array(pb.pos), "VEC3", 34962, true);
     const normAcc = addFloatAccessor(new Float32Array(pb.norm), "VEC3", 34962, false);
@@ -2205,7 +2702,7 @@ export function encodeGlb20(params: {
 
   const gltfAnimations: Array<Record<string, unknown>> = [];
   for (const clip of params.animations) {
-    const samplers: Array<Record<string, unknown>> = [];
+    const samplersAnim: Array<Record<string, unknown>> = [];
     const channels: Array<Record<string, unknown>> = [];
     let sharedInputAcc: number | null = null;
 
@@ -2221,12 +2718,12 @@ export function encodeGlb20(params: {
         undefined,
         false
       );
-      const samplerIdx = samplers.length;
-      samplers.push({ input: sharedInputAcc, interpolation: "LINEAR", output: outputAcc });
+      const samplerIdx = samplersAnim.length;
+      samplersAnim.push({ input: sharedInputAcc, interpolation: "LINEAR", output: outputAcc });
       channels.push({ sampler: samplerIdx, target: { node: nodeIdx, path: track.path } });
     }
     if (channels.length > 0) {
-      gltfAnimations.push({ name: clip.name, samplers, channels });
+      gltfAnimations.push({ name: clip.name, samplers: samplersAnim, channels });
     }
   }
 
@@ -2252,6 +2749,7 @@ export function encodeGlb20(params: {
       },
     ],
     materials,
+    ...(images.length > 0 ? { images, textures, samplers } : {}),
     accessors,
     bufferViews,
     buffers: [{ byteLength: binBuffer.byteLength }],
@@ -2280,10 +2778,10 @@ export function encodeGlb20(params: {
   glb.writeUInt32LE(0x004e4942, ptr); ptr += 4;
   binBuffer.copy(glb, ptr);
 
-  return { glb, vertexCount: totalVertices, triangleCount: totalTriangles };
+  return { glb, vertexCount: totalVertices, triangleCount: totalTriangles, embeddedTextures: textures.length };
 }
 
-/** Validate a binary glTF 2.0 buffer structurally (header, chunk lengths, JSON schema, skins, animations, bounds). */
+/** Validate a binary glTF 2.0 buffer structurally (header, chunk lengths, JSON schema, skins, buffers). */
 export function validateGlb20(glb: Buffer): {
   valid: boolean;
   errors: string[];
@@ -2342,8 +2840,9 @@ export function validateGlb20(glb: Buffer): {
 /**
  * Host-Agnostic Character Compiler (`engine/`):
  * Compiles any requested character persona into a cached, spec-compliant binary `.glb` 2.0 file
- * with real MakeHuman CC0 anatomy (when cached locally, with instant procedural fallback),
- * 23-bone rig, PBR multi-material garments/headgear, embedded animations, and matched voice profile.
+ * backed by real MakeHuman CC0 anatomy, real MakeHuman Community CC0 UV skin textures and `.mhclo`
+ * artist-sculpted clothes/hair/boots (when online/cached), anatomical body-conformal garments with
+ * embedded PBR PNG textures (ZERO pinched math tubes!), 23-bone skeleton, and embedded animations.
  */
 export class TornusCharacterCompiler {
   private readonly cacheDir: string;
@@ -2369,6 +2868,84 @@ export class TornusCharacterCompiler {
     return { fullPath, size: stat.size };
   }
 
+  /** Resolve optional Tier-2 MakeHuman Community CC0 skin texture + artist `.mhclo` hair/garments cleanly with timeout guard. */
+  private async resolveCuratedCommunityAssets(
+    req: CharacterCompileRequest,
+    style: ReturnType<typeof resolveCharacterStyleDefaults>
+  ): Promise<{
+    skinPng?: Buffer;
+    clothesAssets: ResolvedMakeHumanCommunityAsset[];
+    hairAsset?: ResolvedMakeHumanCommunityAsset;
+    bootsAsset?: ResolvedMakeHumanCommunityAsset;
+  }> {
+    const empty = { clothesAssets: [] as ResolvedMakeHumanCommunityAsset[] };
+    if (!this.assets || req.offlineOnly || req.useProceduralOnly) return empty;
+
+    const tryResolve = async (id: string): Promise<ResolvedMakeHumanCommunityAsset | null> => {
+      try {
+        return await Promise.race([
+          this.assets!.resolveMakeHumanCommunityAsset(id),
+          new Promise<null>((r) => setTimeout(() => r(null), 12_000)),
+        ]);
+      } catch {
+        return null;
+      }
+    };
+
+    // Curated verified SFW CC0 MakeHuman Community assets:
+    // - Skin 1136 (Light Skin Male Bronze) / 1125 (Light Skin Female Natural)
+    // - Hair 1669 (Blunt Bob CC0) for female bob hair when no headgear obscures it
+    // - Boots 1738 (Ankle Boots Female) / 11 (Combat boots) so feet wear real sculpted footwear (zero bare-toe outlines!)
+    // - Suit 1265 (Men's Suit Tie and Jacket CC0) for male suit_jacket, or 1194 (Wool Pants) for tailored trousers
+    const skinId = style.gender === "female" ? "1125" : "1136";
+    const hairId = style.hair === "bob" && style.headgear === "none" ? "1669" : null;
+    const bootId = style.gender === "female" ? "1738" : "11";
+    const explicitIds = Array.isArray(req.communityAssetIds)
+      ? req.communityAssetIds.map((x) => String(x).trim()).filter((x) => /^[0-9]{1,8}$/.test(x)).slice(0, 5)
+      : [];
+    const autoClothesIds: string[] = [];
+    if (explicitIds.length === 0) {
+      if (style.garment === "suit_jacket" && style.gender !== "female") {
+        autoClothesIds.push("1265");
+      } else if (style.garment !== "armor" && style.garment !== "tunic" && style.garment !== "robe") {
+        autoClothesIds.push("1194");
+      }
+    }
+
+    const [skinRes, hairRes, bootRes, ...clothesRes] = await Promise.all([
+      tryResolve(skinId),
+      hairId ? tryResolve(hairId) : Promise.resolve(null),
+      tryResolve(bootId),
+      ...[...explicitIds, ...autoClothesIds].map(tryResolve),
+    ]);
+
+    let skinPng: Buffer | undefined;
+    if (skinRes?.diskPaths.diffuse && fs.existsSync(skinRes.diskPaths.diffuse)) {
+      const buf = fs.readFileSync(skinRes.diskPaths.diffuse);
+      if (buf.byteLength > 32 && buf[0] === 0x89 && buf[1] === 0x50) skinPng = buf;
+    }
+
+    const clothesAssets: ResolvedMakeHumanCommunityAsset[] = [];
+    let hairAsset: ResolvedMakeHumanCommunityAsset | undefined = hairRes ?? undefined;
+    let bootsAsset: ResolvedMakeHumanCommunityAsset | undefined = bootRes ?? undefined;
+
+    for (const item of clothesRes) {
+      if (!item) continue;
+      if (item.type === "skin" && item.diskPaths.diffuse && fs.existsSync(item.diskPaths.diffuse)) {
+        const buf = fs.readFileSync(item.diskPaths.diffuse);
+        if (buf.byteLength > 32 && buf[0] === 0x89 && buf[1] === 0x50) skinPng = buf;
+      } else if (item.category.toLowerCase().includes("hair")) {
+        hairAsset = item;
+      } else if (/shoe|boot/i.test(item.category)) {
+        bootsAsset = item;
+      } else if (item.diskPaths.mhclo && item.diskPaths.obj) {
+        clothesAssets.push(item);
+      }
+    }
+
+    return { skinPng, clothesAssets, hairAsset, bootsAsset };
+  }
+
   async compile(req: CharacterCompileRequest): Promise<CharacterCompileResult> {
     const t0 = performance.now();
     const style = resolveCharacterStyleDefaults(req);
@@ -2384,8 +2961,10 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 6,
+      v: 9,
       useMh: hasMakeHumanDisk,
+      offlineOnly: Boolean(req.offlineOnly),
+      communityAssetIds: req.communityAssetIds ?? [],
       name: (req.name ?? req.role ?? "Character").trim().slice(0, 64),
       role: (req.role ?? "").trim().slice(0, 64),
       ...style,
@@ -2412,6 +2991,8 @@ export class TornusCharacterCompiler {
           vertexCount: number;
           triangleCount: number;
           materialNames: string[];
+          embeddedTextures?: number;
+          fittedCommunityAssets?: string[];
           animationNames: string[];
         };
         const stat = fs.statSync(diskPath);
@@ -2427,6 +3008,8 @@ export class TornusCharacterCompiler {
           vertexCount: meta.vertexCount,
           triangleCount: meta.triangleCount,
           materialNames: meta.materialNames,
+          embeddedTextures: meta.embeddedTextures ?? 0,
+          fittedCommunityAssets: meta.fittedCommunityAssets ?? [],
           boneNames: [...UNIVERSAL_SKELETON_BONES],
           animationNames: meta.animationNames,
           voice: { ...cast, language: style.language },
@@ -2437,12 +3020,9 @@ export class TornusCharacterCompiler {
       }
     }
 
-    const mhAnatomy = hasMakeHumanDisk
-      ? buildMakeHumanAnatomyFromCache(this.makehumanCacheDir, req, style)
-      : null;
-
-    const boneWorldPos = mhAnatomy
-      ? mhAnatomy.boneWorldPos
+    const mhBody = hasMakeHumanDisk ? buildMorphedMakeHumanBody(this.makehumanCacheDir, req, style) : null;
+    const boneWorldPos = mhBody
+      ? mhBody.boneWorldPos
       : computeSkeletonBindWorldPositions({
           heightMeters: style.heightMeters,
           gender: style.gender,
@@ -2450,11 +3030,22 @@ export class TornusCharacterCompiler {
           muscle: normalizedKey.muscle,
         });
 
-    const primitives = buildRiggedCharacterPrimitives(req, style, boneWorldPos, mhAnatomy);
-    const pelvisLocalPos = v3Sub(boneWorldPos.pelvis, boneWorldPos.Root);
-    const clips = buildStandardAnimations(animations, pelvisLocalPos, Boolean(mhAnatomy));
+    let primitives: PrimitiveBuilder[];
+    let fittedCommunityAssets: string[] = [];
 
-    const { glb, vertexCount, triangleCount } = encodeGlb20({
+    if (mhBody) {
+      const community = await this.resolveCuratedCommunityAssets(req, style);
+      const built = buildMakeHumanConformalCharacter(style, mhBody, community);
+      primitives = built.primitives;
+      fittedCommunityAssets = built.fittedCommunityAssets;
+    } else {
+      primitives = buildProceduralFallbackPrimitives(req, style, boneWorldPos);
+    }
+
+    const pelvisLocalPos = v3Sub(boneWorldPos.pelvis, boneWorldPos.Root);
+    const clips = buildStandardAnimations(animations, pelvisLocalPos, Boolean(mhBody));
+
+    const { glb, vertexCount, triangleCount, embeddedTextures } = encodeGlb20({
       name: normalizedKey.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "Character",
       primitives,
       boneWorldPos,
@@ -2470,14 +3061,16 @@ export class TornusCharacterCompiler {
     fs.writeFileSync(diskPath, glb);
     const materialNames = primitives.map((p) => p.name);
     const animationNames = clips.map((c) => c.name);
-    const source: "makehuman-cc0" | "procedural-skinned" = mhAnatomy ? "makehuman-cc0" : "procedural-skinned";
+    const source: "makehuman-cc0" | "procedural-skinned" = mhBody ? "makehuman-cc0" : "procedural-skinned";
     fs.writeFileSync(
       metaPath,
-      JSON.stringify({ source, vertexCount, triangleCount, materialNames, animationNames }, null, 2),
+      JSON.stringify(
+        { source, vertexCount, triangleCount, materialNames, embeddedTextures, fittedCommunityAssets, animationNames },
+        null,
+        2
+      ),
       "utf-8"
     );
-
-    void this.assets;
 
     return {
       ok: true,
@@ -2491,6 +3084,8 @@ export class TornusCharacterCompiler {
       vertexCount,
       triangleCount,
       materialNames,
+      embeddedTextures,
+      fittedCommunityAssets,
       boneNames: [...UNIVERSAL_SKELETON_BONES],
       animationNames,
       voice: { ...cast, language: style.language },

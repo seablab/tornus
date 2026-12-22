@@ -23,6 +23,7 @@ export type LookDevDefectCategory =
   | "spatial"
   | "kinematics"
   | "character_feel"
+  | "organic_fidelity"
   | "audio"
   | "performance"
   | "dom_layout"
@@ -30,6 +31,100 @@ export type LookDevDefectCategory =
   | "composition"
   | "materials"
   | "lighting";
+
+export interface OrganicProxyFlag {
+  name: string;
+  subjectKind: "human" | "tree_foliage" | "animal_creature" | "sculpted_organic";
+  primitiveTypes: string[];
+  meshCount: number;
+  reason: string;
+}
+
+export interface OrganicAuditInputNode {
+  name: string;
+  primitiveTypes?: string[];
+  meshCount?: number;
+  hasSkinnedMesh?: boolean;
+  hasSculptedMesh?: boolean;
+  maxVertexCount?: number;
+  source?: string;
+}
+
+const PRIMITIVE_GEOM_TYPES = new Set([
+  "CylinderGeometry",
+  "ConeGeometry",
+  "SphereGeometry",
+  "CapsuleGeometry",
+  "BoxGeometry",
+  "IcosahedronGeometry",
+  "DodecahedronGeometry",
+  "OctahedronGeometry",
+  "TorusGeometry",
+]);
+
+const ORGANIC_NODE_HUMAN_RE =
+  /(?:^|[\s_-])(human|humanoid|person|npc|guard|soldier|legionary|centurion|knight|villager|citizen|civilian|merchant|comedian|lincoln|character|avatar|crowd)(?:$|[\s_-\d])/i;
+const ORGANIC_NODE_TREE_RE =
+  /(?:^|[\s_-])(tree|olive|oak|pine|birch|cypress|willow|palm|bush|shrub|hedge|foliage|sapling)(?:$|[\s_-\d])/i;
+const ORGANIC_NODE_CREATURE_RE =
+  /(?:^|[\s_-])(horse|warhorse|dog|wolf|deer|stag|bear|lion|eagle|bird|dragon|creature|monster|animal|sheep|ox|whale)(?:$|[\s_-\d])/i;
+const ORGANIC_NODE_SCULPTED_RE =
+  /(?:^|[\s_-])(statue|bust|sculpture|gargoyle|amphora|relic)(?:$|[\s_-\d])/i;
+
+/**
+ * Engine-agnostic deterministic organic-proxy auditor.
+ * Catches crude primitive-only meshes (CylinderGeometry/ConeGeometry/SphereGeometry/CapsuleGeometry/BoxGeometry)
+ * masquerading as humans, trees/shrubs, animals, or sculpted organic artifacts, while giving clean passes to
+ * real MakeHuman skinned meshes, Layer-1 `runtime.foliage` curved-branch trees, Tier-2 CC0 `.gltf`/`.glb` scans,
+ * and Tier-3 Reference-to-3D meshes.
+ */
+export function auditOrganicProxyNodes(nodes: OrganicAuditInputNode[]): OrganicProxyFlag[] {
+  const flags: OrganicProxyFlag[] = [];
+  for (const node of nodes) {
+    const name = String(node.name ?? "").trim();
+    if (!name) continue;
+    const src = String(node.source ?? "").toLowerCase();
+    if (
+      node.hasSkinnedMesh ||
+      node.hasSculptedMesh ||
+      src === "makehuman" ||
+      src === "foliage" ||
+      src === "gltf" ||
+      src === "glb" ||
+      src === "mesh3d"
+    ) {
+      continue;
+    }
+
+    let subjectKind: OrganicProxyFlag["subjectKind"] | null = null;
+    if (ORGANIC_NODE_HUMAN_RE.test(name)) subjectKind = "human";
+    else if (ORGANIC_NODE_TREE_RE.test(name)) subjectKind = "tree_foliage";
+    else if (ORGANIC_NODE_CREATURE_RE.test(name)) subjectKind = "animal_creature";
+    else if (ORGANIC_NODE_SCULPTED_RE.test(name)) subjectKind = "sculpted_organic";
+    if (!subjectKind) continue;
+
+    const prims = (node.primitiveTypes ?? []).filter((t) => PRIMITIVE_GEOM_TYPES.has(t));
+    const uniquePrims = Array.from(new Set(prims));
+    const meshCount = Math.max(node.meshCount ?? 0, prims.length);
+    const maxVerts = node.maxVertexCount ?? 0;
+
+    if (uniquePrims.length > 0 && maxVerts < 400) {
+      flags.push({
+        name,
+        subjectKind,
+        primitiveTypes: uniquePrims,
+        meshCount,
+        reason:
+          subjectKind === "human"
+            ? `Human subject "${name}" is built from raw primitives (${uniquePrims.join(", ")}) instead of a sculpted MakeHuman/glTF mesh.`
+            : subjectKind === "tree_foliage"
+              ? `Botanical subject "${name}" uses raw primitive geometry (${uniquePrims.join(", ")}) instead of Layer-1 curved-branch foliage or a scanned CC0 model.`
+              : `Organic/sculpted subject "${name}" uses raw primitive geometry (${uniquePrims.join(", ")}) instead of a Tier-2 CC0 scan or Tier-3 Reference-to-3D mesh.`,
+      });
+    }
+  }
+  return flags;
+}
 
 export interface LookDevDefect {
   severity: LookDevDefectSeverity;
@@ -542,6 +637,68 @@ export function evaluateDeterministicProbe(
       }
     }
 
+    // Organic & anatomical fidelity gate (blocks primitive cylinder/capsule/sphere proxies on organic subjects)
+    const organicAudit = asRecord(world?.organicAudit);
+    if (organicAudit) {
+      const preFlagged = asArray<OrganicProxyFlag>(organicAudit.flags);
+      const rawNodes = asArray<OrganicAuditInputNode>(organicAudit.nodes);
+      const computedFlags = rawNodes.length > 0 ? auditOrganicProxyNodes(rawNodes) : [];
+      const flags = [...preFlagged, ...computedFlags];
+      const extraWarnings = asArray<string>(organicAudit.warnings);
+
+      const humanProxies = flags.filter((f) => f.subjectKind === "human");
+      const botanicalProxies = flags.filter((f) => f.subjectKind === "tree_foliage");
+      const otherOrganicProxies = flags.filter(
+        (f) => f.subjectKind !== "human" && f.subjectKind !== "tree_foliage"
+      );
+
+      if (humanProxies.length > 0) {
+        penalize(26, {
+          severity: "critical",
+          category: "organic_fidelity",
+          message:
+            humanProxies[0]!.reason ||
+            `${humanProxies.length} human character(s) built from crude geometric primitives instead of sculpted MakeHuman/glTF meshes.`,
+          suggestedFix:
+            "Replace primitive human proxies with Layer-1 `runtime.createHumanoid(...)` or `POST /api/tornus/character/compile` (MakeHuman CC0 body-conformal + `.mhclo` + UV skin).",
+          targetHint: humanProxies[0]!.name || opts?.targetModule,
+        });
+      }
+      if (botanicalProxies.length > 0) {
+        penalize(18, {
+          severity: "major",
+          category: "organic_fidelity",
+          message:
+            botanicalProxies[0]!.reason ||
+            `${botanicalProxies.length} tree/foliage object(s) built from cylinder sticks or sphere/cone lollipops.`,
+          suggestedFix:
+            "Replace primitive trees/shrubs with Layer-1 `runtime.foliage.createTree({ species, height, lod: 2 })` and lightweight scanned Poly Haven CC0 shrubs (`maxPolycount <= 150000`).",
+          targetHint: botanicalProxies[0]!.name || opts?.targetModule,
+        });
+      }
+      if (otherOrganicProxies.length > 0) {
+        penalize(16, {
+          severity: "major",
+          category: "organic_fidelity",
+          message:
+            otherOrganicProxies[0]!.reason ||
+            `${otherOrganicProxies.length} organic/sculpted hero subject(s) built from crude primitives.`,
+          suggestedFix:
+            "Resolve a real Tier-2 CC0 scan (Poly Haven / Smithsonian `provider: 'smithsonian'`) or generate a sculpted GLB via Tier-3 `POST /api/tornus/assets/generate-3d`.",
+          targetHint: otherOrganicProxies[0]!.name || opts?.targetModule,
+        });
+      } else if (flags.length === 0 && extraWarnings.length > 0) {
+        penalize(16, {
+          severity: "major",
+          category: "organic_fidelity",
+          message: `Organic fidelity warning: ${extraWarnings[0]!.slice(0, 180)}`,
+          suggestedFix:
+            "Replace primitive organic proxies with MakeHuman CC0, Layer-1 `runtime.foliage`, Tier-2 CC0 scans, or Tier-3 `generate-3d`.",
+          targetHint: opts?.targetModule,
+        });
+      }
+    }
+
     // Audio feel diagnostics
     const audioFeel = asRecord(world?.audioFeel);
     if (audioFeel) {
@@ -689,6 +846,7 @@ const VALID_CATEGORIES = new Set<LookDevDefectCategory>([
   "spatial",
   "kinematics",
   "character_feel",
+  "organic_fidelity",
   "audio",
   "performance",
   "dom_layout",
@@ -858,6 +1016,15 @@ export class VisionCriticClient {
       compositeScore = Math.min(compositeScore, Math.min(45, deterministic.score));
     }
 
+    // Organic-proxy guardrail: a critical organic_fidelity defect (pinched math-tube torso,
+    // cylinder stick trees, capsule people) caps score and prevents premature convergence.
+    const hasCriticalOrganicDefect = mergedDefects.some(
+      (d) => d.category === "organic_fidelity" && d.severity === "critical"
+    );
+    if (hasCriticalOrganicDefect) {
+      compositeScore = Math.min(compositeScore, 62);
+    }
+
     const hasCriticalOrMajor = mergedDefects.some(
       (d) => d.severity === "critical" || d.severity === "major"
     );
@@ -920,12 +1087,13 @@ export class VisionCriticClient {
         ? `NOTE — PREVIOUS REVERTED ATTEMPT: ${input.priorRegressionNote}`
         : "",
       `Inspect the attached image(s) critically for lighting, shading, PBR materials, silhouettes, floating/clipping artifacts, foliage/fur/organic realism, composition, and visual polish.`,
+      `ORGANIC & ANATOMICAL FIDELITY GATE (CRITICAL): Structural geometry (buildings, walls, roads, plazas) belongs to architectural polygons + PBR textures, NOT organic subjects. Inspect every human, animal, tree, shrub, and sculpted artifact ruthlessly: if any human exhibits pinched or barrel-chested math-tube torsos, bolted-on shoulder spheres, capsule/box limbs, bare-toe skin outlines on boots, or jagged sawtooth cloth hems; OR if any tree/shrub uses straight rigid cylinder sticks, Y-fork trunks with stone textures, or sphere/cone lollipops — you MUST emit a defect with severity "critical" and category "organic_fidelity", naming the concrete fix (MakeHuman CC0 body-conformal + .mhclo + UV skin, Layer-1 runtime.foliage.createTree, Tier-2 Poly Haven/Smithsonian CC0 scan, or Tier-3 /api/tornus/assets/generate-3d).`,
       `Return ONLY strict JSON (no markdown prose):`,
       `{`,
       `  "visualScore": <integer 0..100>,`,
       `  "summary": "<1-2 crisp sentences describing what works and the single biggest visual weakness>",`,
       `  "defects": [`,
-      `    { "severity": "critical|major|minor", "category": "lighting|materials|composition|visual_craft|spatial|exposure|contrast", "message": "<specific visible defect>", "suggestedFix": "<concrete code/parameter/shader fix>", "targetHint": "<optional module/object name>" }`,
+      `    { "severity": "critical|major|minor", "category": "lighting|materials|composition|visual_craft|organic_fidelity|spatial|exposure|contrast", "message": "<specific visible defect>", "suggestedFix": "<concrete code/parameter/shader fix>", "targetHint": "<optional module/object name>" }`,
       `  ]`,
       `}`,
     ]
@@ -1202,5 +1370,46 @@ export function verifyLookDevFailingControls(): void {
   });
   if (brief.length > MAX_COMPACT_PATCH_BRIEF_CHARS) {
     throw new Error(`FAILING CONTROL 6 VIOLATION: compact patch brief exceeded cap (${brief.length} > ${MAX_COMPACT_PATCH_BRIEF_CHARS})`);
+  }
+
+  // Control 7: Organic-proxy fidelity gate catches primitive capsule humans & cylinder stick trees
+  const organicProxyAudit = evaluateDeterministicProbe({
+    ...healthyProbe,
+    liveState: {
+      ...healthyProbe.liveState!,
+      world: {
+        ...(healthyProbe.liveState!.world as Record<string, unknown>),
+        organicAudit: {
+          nodes: [
+            {
+              name: "roman_guard_proxy",
+              primitiveTypes: ["CapsuleGeometry", "SphereGeometry", "CylinderGeometry"],
+              meshCount: 6,
+              hasSkinnedMesh: false,
+              hasSculptedMesh: false,
+              maxVertexCount: 96,
+            },
+            {
+              name: "courtyard_olive_tree_1",
+              primitiveTypes: ["CylinderGeometry", "ConeGeometry"],
+              meshCount: 5,
+              hasSkinnedMesh: false,
+              hasSculptedMesh: false,
+              maxVertexCount: 64,
+            },
+          ],
+        },
+      },
+    },
+  });
+  if (
+    organicProxyAudit.score > 60 ||
+    !organicProxyAudit.defects.some(
+      (d) => d.category === "organic_fidelity" && d.severity === "critical"
+    )
+  ) {
+    throw new Error(
+      `FAILING CONTROL 7 VIOLATION: primitive organic proxies were not caught by organic_fidelity gate (score=${organicProxyAudit.score})`
+    );
   }
 }

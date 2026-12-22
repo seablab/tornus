@@ -1,0 +1,657 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import {
+  assertAllowedUpstreamUrl,
+  AssetBridge,
+  isMakeHumanCommunityAssetSfw,
+} from "../engine/assetBridge";
+import {
+  encodeRgbaToPng,
+  fitMhcloCommunityAssetToBody,
+  TornusCharacterCompiler,
+  validateGlb20,
+} from "../engine/characterCompiler";
+import { TornusMesh3dGenerator } from "../engine/meshGenerator";
+import {
+  classifyGeometryIntent,
+  FIDELITY_PROFILES,
+  formatGroundingForExecutor,
+  formatGroundingForExpander,
+  parseGroundingProbeJson,
+  resolveFidelityIntent,
+  type PreBuildGroundingBundle,
+} from "../engine/preBuildGrounding";
+import { buildHudScript } from "../engine/hudInject";
+import { startConnectApiBridge } from "../engine/proxyWrap";
+import {
+  auditOrganicProxyNodes,
+  evaluateDeterministicProbe,
+  parseVisionCriticJson,
+  verifyLookDevFailingControls,
+  VisionCriticClient,
+} from "../engine/visionCritic";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function ensureNodeGltfImageGlobals(): void {
+  const g = globalThis as any;
+  if (typeof g.self === "undefined") g.self = globalThis;
+  if (typeof g.createImageBitmap !== "function") {
+    g.createImageBitmap = async () => ({ width: 2, height: 2, close() {} });
+  }
+}
+
+/** Build a minimal valid static GLB 2.0 triangle mesh for offline Tier-3 provider tests. */
+function buildMinimalValidGlb(): Buffer {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const indices = new Uint16Array([0, 1, 2, 0]); // pad to 4-byte alignment
+  const binRaw = Buffer.concat([
+    Buffer.from(positions.buffer),
+    Buffer.from(indices.buffer),
+  ]);
+  const binPad = (4 - (binRaw.length % 4)) % 4;
+  const binChunk = binPad ? Buffer.concat([binRaw, Buffer.alloc(binPad)]) : binRaw;
+
+  const gltf = {
+    asset: { version: "2.0", generator: "tornus-test" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name: "HeroMesh", mesh: 0 }],
+    meshes: [{ name: "HeroMesh", primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    buffers: [{ byteLength: binChunk.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 36, byteLength: 6, target: 34963 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+      { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+    ],
+  };
+  let jsonBuf = Buffer.from(JSON.stringify(gltf), "utf-8");
+  const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
+  if (jsonPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)]);
+
+  const totalLen = 12 + 8 + jsonBuf.length + 8 + binChunk.length;
+  const out = Buffer.alloc(totalLen);
+  let off = 0;
+  out.writeUInt32LE(0x46546c67, off); off += 4;
+  out.writeUInt32LE(2, off); off += 4;
+  out.writeUInt32LE(totalLen, off); off += 4;
+  out.writeUInt32LE(jsonBuf.length, off); off += 4;
+  out.writeUInt32LE(0x4e4f534a, off); off += 4;
+  jsonBuf.copy(out, off); off += jsonBuf.length;
+  out.writeUInt32LE(binChunk.length, off); off += 4;
+  out.writeUInt32LE(0x004e4942, off); off += 4;
+  binChunk.copy(out, off);
+  return out;
+}
+
+test("Tier-2 open CC0 SSRF allowlist & MakeHuman Community SFW/CC0 filter", () => {
+  // 1. Allowlist permits Smithsonian 3D & MakeHuman Community HTTPS, blocks HTTP and unknown hosts
+  assert.equal(
+    assertAllowedUpstreamUrl("https://3d-api.si.edu/api/v1.0/content/file/search?q=roman").hostname,
+    "3d-api.si.edu"
+  );
+  assert.equal(
+    assertAllowedUpstreamUrl("https://files.makehumancommunity.org/sites/default/files/assets.json").hostname,
+    "files.makehumancommunity.org"
+  );
+  assert.throws(() => assertAllowedUpstreamUrl("http://3d-api.si.edu/api/v1.0/content/file/search"));
+  assert.throws(() => assertAllowedUpstreamUrl("https://127.0.0.1/evil.glb"));
+  assert.throws(() => assertAllowedUpstreamUrl("https://example.com/untrusted.glb"));
+
+  // 2. MakeHuman Community SFW & CC0 filter
+  assert.equal(
+    isMakeHumanCommunityAssetSfw({
+      title: "Blunt Bob Hair",
+      category: "hair",
+      license: "CC0",
+      description: "Clean sculpted CC0 bob haircut",
+    }),
+    true
+  );
+  // Reject non-CC0 licenses and NSFW/adult assets
+  assert.equal(
+    isMakeHumanCommunityAssetSfw({
+      title: "Roman Leather Sandals",
+      category: "shoes",
+      license: "CC-BY",
+    }),
+    false
+  );
+  assert.equal(
+    isMakeHumanCommunityAssetSfw({
+      title: "Proprietary Jacket",
+      category: "clothes",
+      license: "All Rights Reserved",
+    }),
+    false
+  );
+  assert.equal(
+    isMakeHumanCommunityAssetSfw({
+      title: "NSFW Bikini Pack",
+      category: "lingerie",
+      license: "CC0",
+      description: "nsfw lingerie",
+    }),
+    false
+  );
+  assert.equal(
+    isMakeHumanCommunityAssetSfw({
+      title: "Anatomical Genitals",
+      category: "genitals",
+      license: "CC0",
+    }),
+    false
+  );
+
+  // 3. AssetBridge lists Smithsonian 3D among zero-auth providers
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-tier2-"));
+  try {
+    const bridge = new AssetBridge(tmpDir);
+    const providers = bridge.getProviders();
+    assert.ok(
+      providers.some((p) => p.id === "smithsonian" && p.requiresKey === false),
+      "Expected zero-auth Smithsonian Open Access 3D provider in AssetBridge.getProviders()"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Tier-3 Reference-to-3D Mesh Generator: honest unconfigured telemetry, local provider round-trip, reference image, cache, & failing controls", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-mesh3d-"));
+  try {
+    // 1. Unconfigured generator reports honest status and NEVER fabricates a crude primitive GLB
+    const unconfigured = new TornusMesh3dGenerator(tmpDir, { env: {} });
+    const status0 = unconfigured.getStatus();
+    assert.equal(status0.configured, false);
+    assert.equal(status0.defaultProvider, "none");
+    assert.deepEqual(status0.availableProviders, []);
+
+    const denied = await unconfigured.generate({ prompt: "Roman bronze eagle standard" });
+    assert.equal(denied.ok, false);
+    if (!denied.ok) {
+      assert.equal(denied.configured, false);
+      assert.match(denied.setupHint, /TORNUS_MESH3D_URL|TRIPO_API_KEY/i);
+    }
+
+    // 2. Local provider round-trip with data-URI reference image, GLB 2.0 validation & disk cache hit
+    const validGlb = buildMinimalValidGlb();
+    const tinyPng = encodeRgbaToPng(2, 2, new Uint8Array(16).fill(200));
+    const refDataUri = `data:image/png;base64,${tinyPng.toString("base64")}`;
+
+    let fetchCalls = 0;
+    let receivedImageBase64 = false;
+    const mockFetch: typeof fetch = (async (_url, init) => {
+      fetchCalls++;
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      receivedImageBase64 = typeof body.imageBase64 === "string" && body.imageBase64.length > 10;
+      return new Response(new Uint8Array(validGlb), {
+        status: 200,
+        headers: { "Content-Type": "model/gltf-binary" },
+      });
+    }) as typeof fetch;
+
+    const gen = new TornusMesh3dGenerator(tmpDir, {
+      env: { TORNUS_MESH3D_URL: "http://127.0.0.1:8088/generate" },
+      fetchImpl: mockFetch,
+    });
+    assert.equal(gen.getStatus().configured, true);
+    assert.equal(gen.getStatus().defaultProvider, "local");
+
+    const res1 = await gen.generate({
+      prompt: "Roman imperial galea helmet with crimson crest",
+      referenceImageUrl: refDataUri,
+      category: "armor",
+    });
+    assert.equal(res1.ok, true);
+    if (res1.ok) {
+      assert.equal(res1.provider, "local");
+      assert.equal(res1.cached, false);
+      assert.equal(res1.hasReferenceImage, true);
+      assert.equal(receivedImageBase64, true);
+      assert.ok(fs.existsSync(res1.diskPath));
+      assert.match(res1.glbUrl, /^\/api\/tornus\/assets\/generated-3d\/[a-f0-9]+\.glb$/);
+    }
+
+    // Second call with identical inputs hits local disk cache without re-invoking provider
+    const res2 = await gen.generate({
+      prompt: "Roman imperial galea helmet with crimson crest",
+      referenceImageUrl: refDataUri,
+      category: "armor",
+    });
+    assert.equal(res2.ok, true);
+    if (res2.ok) {
+      assert.equal(res2.cached, true);
+    }
+    assert.equal(fetchCalls, 1, "Expected second identical Tier-3 request to hit disk cache");
+
+    // 3. Failing control: corrupted HTML/non-GLB response from generator MUST be rejected
+    const badGen = new TornusMesh3dGenerator(tmpDir, {
+      env: { TORNUS_MESH3D_URL: "http://127.0.0.1:8088/generate" },
+      fetchImpl: (async () =>
+        new Response("<html>502 Bad Gateway</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        })) as typeof fetch,
+    });
+    const badRes = await badGen.generate({ prompt: "corrupted mesh test" });
+    assert.equal(badRes.ok, false);
+    if (!badRes.ok) {
+      assert.match(badRes.error, /invalid GLB 2\.0/i);
+    }
+
+    // 4. Failing control: path traversal rejected on resolveCachedGlb
+    assert.throws(() => gen.resolveCachedGlb("../secret.glb"));
+    assert.throws(() => gen.resolveCachedGlb("not-a-hash.glb"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("MakeHuman body-conformal Character Compiler embeds PNG PBR textures and fits .mhclo garments with delete_verts culling", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-mhclo-"));
+  try {
+    // 1. Offline MakeHuman body-conformal compilation emits embedded PNG PBR textures & real sculpted anatomy
+    const compiler = new TornusCharacterCompiler(REPO_ROOT);
+    const compiled = await compiler.compile({
+      name: "Mara Quip Offline Test",
+      role: "stand-up comedian",
+      gender: "female",
+      garment: "blazer",
+      offlineOnly: true,
+      animations: ["idle", "walk"],
+    });
+    assert.equal(compiled.ok, true);
+    const glbBytes = fs.readFileSync(compiled.diskPath);
+    const check = validateGlb20(glbBytes);
+    assert.equal(check.valid, true, `GLB invalid: ${check.errors.join("; ")}`);
+
+    // Inspect GLB JSON chunk to verify embedded PNG textures + MakeHuman vertex count (>4000 verts!)
+    const jsonLen = glbBytes.readUInt32LE(12);
+    const gltfJson = JSON.parse(glbBytes.subarray(20, 20 + jsonLen).toString("utf-8")) as {
+      images?: Array<{ mimeType: string }>;
+      textures?: unknown[];
+      accessors?: Array<{ count: number; type: string }>;
+    };
+    assert.ok(
+      (gltfJson.images?.length ?? 0) >= 2 && gltfJson.images!.every((img) => img.mimeType === "image/png"),
+      `Expected embedded PNG PBR textures, got ${gltfJson.images?.length ?? 0}`
+    );
+    const totalPositions = (gltfJson.accessors ?? [])
+      .filter((a) => a.type === "VEC3")
+      .reduce((sum, a) => sum + a.count, 0);
+    assert.ok(totalPositions > 5000, `Expected real sculpted MakeHuman mesh density (>5k verts), got ${totalPositions}`);
+
+    // Verify GLTFLoader parses cleanly
+    ensureNodeGltfImageGlobals();
+    const loader = new GLTFLoader();
+    const ab = glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
+    const parsed = await new Promise<any>((resolve, reject) => loader.parse(ab, "", resolve, reject));
+    assert.ok(parsed.scene);
+    assert.equal(parsed.animations.length, 2);
+
+    // 2. Unit test fitMhcloCommunityAssetToBody barycentric equation + delete_verts + UV v-flip
+    const objPath = path.join(tmpDir, "tunic.obj");
+    const mhcloPath = path.join(tmpDir, "tunic.mhclo");
+    const pngPath = path.join(tmpDir, "tunic_diff.png");
+    fs.writeFileSync(
+      objPath,
+      [
+        "v 0 0 0",
+        "v 1 0 0",
+        "v 0 1 0",
+        "vt 0.1 0.2",
+        "vt 0.9 0.2",
+        "vt 0.5 0.8",
+        "f 1/1 2/2 3/3",
+      ].join("\n")
+    );
+    fs.writeFileSync(
+      mhcloPath,
+      [
+        "x_scale 0 1 2.0",
+        "y_scale 0 2 2.0",
+        "z_scale 0 2 2.0",
+        "verts 0",
+        "0 1 2 1.0 0.0 0.0 0.0 0.0 0.2",
+        "0 1 2 0.0 1.0 0.0 0.0 0.0 0.2",
+        "0 1 2 0.0 0.0 1.0 0.0 0.0 0.2",
+        "delete_verts",
+        "10 12 - 14",
+      ].join("\n")
+    );
+    fs.writeFileSync(pngPath, encodeRgbaToPng(2, 2, new Uint8Array(16).fill(180)));
+
+    // Synthetic 3-vertex body in meters: (0,0,0), (0.4,0,0), (0,0.4,0.4) -> live axis dist 0.4 / origDist 2.0 => scale 0.2
+    const fakeBody: any = {
+      vertsMeters: new Float32Array([0, 0, 0, 0.4, 0, 0, 0, 0.4, 0.4]),
+      origJoints: new Uint8Array([1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]),
+      origWeights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+      sH: 1.0,
+      heightMeters: 1.75,
+    };
+
+    const fitted = fitMhcloCommunityAssetToBody(
+      {
+        id: "9999",
+        title: "Test Tunic",
+        type: "clothes",
+        category: "clothes",
+        license: "CC0",
+        attribution: "MakeHuman Community CC0",
+        diskPaths: { mhclo: mhcloPath, obj: objPath, diffuse: pngPath },
+        urls: {},
+        errors: {},
+        cached: true,
+      },
+      fakeBody
+    );
+    assert.ok(fitted, "Expected .mhclo garment to fit cleanly");
+    // dz=0.2 * scaleZ(0.4/2.0=0.2) = 0.04m offset along +Z
+    assert.ok(
+      Math.abs(fitted.primitive.pos[2]! - 0.04) < 1e-4,
+      `Expected barycentric + scaled offset z=0.04, got ${fitted.primitive.pos[2]}`
+    );
+    // OBJ vt=(0.1, 0.2) -> glTF flips V to 1 - 0.2 = 0.8
+    assert.ok(Math.abs(fitted.primitive.uv[1]! - 0.8) < 1e-4, `Expected flipped glTF UV v=0.8, got ${fitted.primitive.uv[1]}`);
+    // delete_verts parsed single index 10 AND inclusive range 12..14
+    assert.deepEqual(Array.from(fitted.deletedBodyVertices).sort((a, b) => a - b), [10, 12, 13, 14]);
+    assert.ok(fitted.primitive.baseColorPng && fitted.primitive.baseColorPng.length > 20);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Geometry-Class Intent Router separates architectural polygons from organic trees, humans, and bespoke heroes", () => {
+  const fortPrompt =
+    "Build the Roman fort walls and gatehouse, line the courtyard with olive trees and Roman statues, populate the garrison with centurions and legionaries, and place a warhorse by the stables.";
+  const plan = classifyGeometryIntent(fortPrompt);
+
+  assert.ok(plan.classes.includes("structural"));
+  assert.ok(plan.classes.includes("organic_scanned"));
+  assert.ok(plan.classes.includes("human_character"));
+  assert.ok(plan.classes.includes("bespoke_hero"));
+  assert.equal(plan.recommendTier2Catalogs, true);
+  assert.equal(plan.recommendTier3Generation, true);
+  assert.match(plan.routingGuidance, /runtime\.foliage\.createTree/);
+  assert.match(plan.routingGuidance, /smithsonian/i);
+  assert.match(plan.routingGuidance, /generate-3d/);
+
+  // Pure building prompt routes ONLY to structural polygons + PBR (no unnecessary Tier-3 recommendation)
+  const archOnly = classifyGeometryIntent("Build a two-story stone granary building with arched doorway and paved courtyard");
+  assert.deepEqual(archOnly.classes, ["structural"]);
+  assert.equal(archOnly.recommendTier3Generation, false);
+
+  // parseGroundingProbeJson preserves provider:"smithsonian" for model queries
+  const probe = parseGroundingProbeJson(
+    JSON.stringify({
+      sceneIntent: "additive",
+      sceneIntentReason: "Add historical bust",
+      fidelityChecklist: [],
+      referenceQueries: [],
+      assetQueries: [{ query: "roman bust", kind: "model", purpose: "courtyard plinth", provider: "smithsonian" }],
+    }),
+    "Add a Roman marble bust to the courtyard",
+    "world"
+  );
+  assert.equal(probe.assetQueries.length, 1);
+  assert.equal(probe.assetQueries[0]!.provider, "smithsonian");
+
+  // Grounding formatters inject GEOMETRY-CLASS ASSET ROUTING
+  const bundle: PreBuildGroundingBundle = {
+    sceneIntent: "additive",
+    sceneIntentReason: "Populate fort",
+    geometryIntent: plan,
+    references: [],
+    assets: [],
+    elapsedMs: 12,
+    estimatedUsd: 0,
+  };
+  const expText = formatGroundingForExpander(bundle, "world");
+  const execText = formatGroundingForExecutor(bundle, "world");
+  assert.match(expText, /GEOMETRY-CLASS ASSET ROUTING/);
+  assert.match(execText, /GEOMETRY-CLASS ASSET ROUTING DIRECTIVE/);
+});
+
+test("Organic-Proxy Fidelity Gate catches primitive humans & stick trees deterministically and via VLM critique", async () => {
+  // 1. All 7 mandatory VisionCritic failing controls (including new Control 7 organic proxy check)
+  verifyLookDevFailingControls();
+
+  // 2. Direct auditOrganicProxyNodes: flags primitive proxies, passes sculpted MakeHuman / runtime.foliage / glTF
+  const flags = auditOrganicProxyNodes([
+    {
+      name: "legionary_guard_1",
+      primitiveTypes: ["CapsuleGeometry", "CylinderGeometry", "SphereGeometry"],
+      meshCount: 5,
+      hasSkinnedMesh: false,
+      hasSculptedMesh: false,
+      maxVertexCount: 120,
+    },
+    {
+      name: "courtyard_olive_tree",
+      primitiveTypes: ["CylinderGeometry", "ConeGeometry"],
+      meshCount: 4,
+      hasSkinnedMesh: false,
+      hasSculptedMesh: false,
+      maxVertexCount: 80,
+    },
+    // Legitimate sculpted / skinned / foliage / architectural nodes MUST NOT be flagged
+    {
+      name: "centurion_marcus_humanoid",
+      primitiveTypes: ["CylinderGeometry"], // e.g., helmet plume accent
+      meshCount: 8,
+      hasSkinnedMesh: true,
+      maxVertexCount: 13380,
+    },
+    {
+      name: "tree_olive",
+      primitiveTypes: [],
+      meshCount: 2,
+      hasSculptedMesh: true,
+      source: "foliage",
+      maxVertexCount: 2400,
+    },
+    {
+      name: "fort_stone_wall",
+      primitiveTypes: ["BoxGeometry"],
+      meshCount: 1,
+      hasSkinnedMesh: false,
+      maxVertexCount: 24,
+    },
+  ]);
+
+  assert.equal(flags.length, 2, `Expected exactly 2 primitive organic flags, got ${flags.length}`);
+  assert.equal(flags[0]!.subjectKind, "human");
+  assert.equal(flags[1]!.subjectKind, "tree_foliage");
+
+  // 3. VLM JSON parser accepts organic_fidelity and critical organic defect caps composite score <= 62 & prevents convergence
+  const parsed = parseVisionCriticJson(
+    JSON.stringify({
+      visualScore: 88,
+      summary: "Lighting is pleasant, but the legionary torso uses a pinched math tube.",
+      defects: [
+        {
+          severity: "critical",
+          category: "organic_fidelity",
+          message: "Pinched barrel-chested tube torso on Roman legionary.",
+          suggestedFix: "Use MakeHuman CC0 body-conformal mesh via /api/tornus/character/compile.",
+        },
+      ],
+    })
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.defects[0]!.category, "organic_fidelity");
+
+  const critic = new VisionCriticClient(
+    {
+      provider: "gemini",
+      resolvedProvider: "gemini",
+      apiKey: "test-key",
+      model: "gemini-test",
+    },
+    (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      visualScore: 92,
+                      summary: "Nice lighting, but courtyard tree uses rigid cylinder stick trunk.",
+                      defects: [
+                        {
+                          severity: "critical",
+                          category: "organic_fidelity",
+                          message: "Courtyard tree trunk is 4 straight cylinder sticks.",
+                          suggestedFix: "Use runtime.foliage.createTree({ species: 'olive', lod: 2 }).",
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch
+  );
+
+  const tinyPngB64 = encodeRgbaToPng(2, 2, new Uint8Array(16).fill(140)).toString("base64");
+  const ticket = await critic.critique({
+    pass: 1,
+    maxPasses: 3,
+    targetScore: 85,
+    probe: {
+      ok: true,
+      mode: "viewport",
+      renderMs: 10,
+      imageBase64: tinyPngB64,
+      mimeType: "image/png",
+      pixelStats: {
+        width: 64,
+        height: 64,
+        meanR: 120,
+        meanG: 118,
+        meanB: 110,
+        meanLuminance: 118,
+        luminanceStdDev: 36,
+        blueToRedRatio: 0.91,
+        nonBlackPct: 99,
+      },
+    },
+  });
+  assert.equal(ticket.converged, false, "Critical organic_fidelity defect must block convergence");
+  assert.ok(ticket.score <= 62, `Expected critical organic_fidelity score cap <= 62, got ${ticket.score}`);
+  assert.ok(ticket.defects.some((d) => d.category === "organic_fidelity"));
+
+  // Deterministic probe without VLM also catches organic proxies cleanly
+  const det = evaluateDeterministicProbe({
+    ok: true,
+    mode: "viewport",
+    renderMs: 12,
+    liveState: {
+      world: {
+        organicAudit: {
+          flags: flags.slice(0, 1),
+        },
+      },
+    },
+  });
+  assert.ok(det.defects.some((d) => d.category === "organic_fidelity" && d.severity === "critical"));
+});
+
+test("HTTP Sidecar Bridge exposes Tier-3 generate-3d status & traversal guards cleanly", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-http-t3-"));
+  const bridge = await startConnectApiBridge({
+    port: 0,
+    repoRoot: REPO_ROOT,
+    targetDir: tmpDir,
+  });
+  try {
+    const statusRes = await fetch(`${bridge.url}/api/tornus/assets/generate-3d/status`);
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as { configured: boolean; availableProviders: string[] };
+    assert.equal(typeof statusJson.configured, "boolean");
+    assert.ok(Array.isArray(statusJson.availableProviders));
+
+    // Path traversal against generated-3d endpoint returns 400
+    const badFileRes = await fetch(`${bridge.url}/api/tornus/assets/generated-3d/invalid-name.glb`);
+    assert.equal(badFileRes.status, 400);
+
+    // Missing prompt on generate-3d returns 400
+    const badGenRes = await fetch(`${bridge.url}/api/tornus/assets/generate-3d`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "" }),
+    });
+    assert.equal(badGenRes.status, 400);
+
+    // Fidelity profile API (GET + live POST switch + invalid profile 400)
+    const fidGet = await fetch(`${bridge.url}/api/tornus/fidelity`);
+    assert.equal(fidGet.status, 200);
+    const fidGetJson = (await fidGet.json()) as { fidelityProfile: string; profiles: Record<string, unknown> };
+    assert.equal(fidGetJson.fidelityProfile, "balanced");
+    assert.ok(fidGetJson.profiles.performance && fidGetJson.profiles.cinematic);
+
+    const fidPost = await fetch(`${bridge.url}/api/tornus/fidelity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "cinematic" }),
+    });
+    assert.equal(fidPost.status, 200);
+    const fidPostJson = (await fidPost.json()) as { fidelityProfile: string; spec: { textureResolution: string } };
+    assert.equal(fidPostJson.fidelityProfile, "cinematic");
+    assert.equal(fidPostJson.spec.textureResolution, "2k");
+
+    const fidBad = await fetch(`${bridge.url}/api/tornus/fidelity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "hyper-invalid" }),
+    });
+    assert.equal(fidBad.status, 400);
+  } finally {
+    await bridge.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("User-Controlled Fidelity Profiles infer intent, produce honest experience forecasts, and compile cleanly in HUD", () => {
+  assert.equal(FIDELITY_PROFILES.performance.foliageLod, 3);
+  assert.equal(FIDELITY_PROFILES.balanced.maxPolycount, 150_000);
+  assert.equal(FIDELITY_PROFILES.cinematic.foliageLod, 1);
+  assert.equal(FIDELITY_PROFILES.cinematic.textureResolution, "2k");
+
+  const ultraAsk = resolveFidelityIntent(
+    "Create museum-quality Roman marble statues and photorealistic olive trees in the fort",
+    "balanced"
+  );
+  assert.equal(ultraAsk.activeProfile, "balanced");
+  assert.equal(ultraAsk.suggestedProfile, "cinematic");
+  assert.equal(ultraAsk.userExplicitlySignaled, true);
+  assert.match(ultraAsk.experienceForecast, /MacBook Air/i);
+  assert.match(ultraAsk.representationSummary, /Foliage\/Scans/);
+
+  const fastAsk = resolveFidelityIntent(
+    "Spawn a huge crowd of 100 legionaries at smooth 60fps",
+    "balanced"
+  );
+  assert.equal(fastAsk.suggestedProfile, "performance");
+  assert.equal(fastAsk.userExplicitlySignaled, true);
+
+  // Generated HUD script includes the Detail selector and Plan Review fidelity controls cleanly
+  const hudCode = buildHudScript("world");
+  assert.match(hudCode, /fidelity-btn/);
+  assert.match(hudCode, /\/api\/tornus\/fidelity/);
+  assert.match(hudCode, /Detail Plan:/);
+});

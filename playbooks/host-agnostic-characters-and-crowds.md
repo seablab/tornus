@@ -4,7 +4,7 @@ Tornus exposes a single renderer-independent HTTP + standard-format contract acr
 
 ## 1. Compile Standard Rigged `.glb` Characters (`POST /api/tornus/character/compile`)
 
-Compiles any character specification in pure Node into a cached, spec-compliant **binary glTF 2.0 (`.glb`)** with a canonical 23-bone skeleton (`Root`, `pelvis`, `spine_01..03`, `neck_01`, `head`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_*`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`), PBR `metallicRoughness` multi-material meshes (feet strictly flush at `y = 0`, relaxed standing bind pose so even non-skinning instanced glTF loaders look natural immediately!), and embedded looping glTF `animations` (`idle`, `walk`, `run`, `talk`, `salute`, `sit`).
+Compiles any character specification in pure Node into a cached, spec-compliant **binary glTF 2.0 (`.glb`)** built directly on **MakeHuman CC0 sculpted human anatomy** (13,380-vertex base mesh + morph targets + real body-conformal cloth shells with smooth snapped hems, ZERO pinched math tubes) and auto-enriched when online/cached with **Tier-2 MakeHuman Community CC0** UV skins, sculpted hair, `.mhclo` garments, and real sculpted boots. Includes a canonical 23-bone skeleton (`Root`, `pelvis`, `spine_01..03`, `neck_01`, `head`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_*`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`), embedded PBR PNG diffuse/normal textures (feet strictly flush at `y = 0`, relaxed standing bind pose so even non-skinning instanced glTF loaders look natural immediately!), and embedded looping glTF `animations` (`idle`, `walk`, `run`, `talk`, `salute`, `sit`).
 
 ```ts
 const centurion = await fetch("/api/tornus/character/compile", {
@@ -120,3 +120,27 @@ const line = await fetch("/api/npc/speak", {
   }),
 }).then((r) => r.json());
 ```
+
+## 4. Geometry-Class Asset Routing: Tier-2 Open CC0 & Tier-3 Reference-to-3D
+
+Match geometry strategy to subject class — **zero custom asset hosting required**:
+
+- **Architectural / structural geometry** (forts, walls, plazas, roads, dams, terrain): engine polygons + real photographed PBR materials (`POST /api/tornus/assets/resolve`, Poly Haven + AmbientCG CC0).
+- **Tier-2 Open CC0 Scanned & Community Assets**:
+  - **Poly Haven & AmbientCG CC0:** `GET /api/tornus/assets/search?q=shrub&kind=model&maxPolycount=150000` (enforce `maxPolycount <= 150000` for laptop GPU safety; use Layer-1 `runtime.foliage.createTree` for full trees + light Poly Haven shrubs/ferns/rocks).
+  - **Smithsonian Open Access 3D CC0:** `GET /api/tornus/assets/search?q=roman+bust&kind=model&provider=smithsonian` or `POST /api/tornus/assets/resolve` with `{ query, kind: "model", provider: "smithsonian" }` for zero-auth CC0 museum `.glb` scans (statues, busts, pottery, relics, fossils).
+  - **MakeHuman Community CC0 (SFW-filtered `.mhclo` / UV skins / hair / footwear):** `GET /api/tornus/character/community/search?q=boots&type=clothes` and `POST /api/tornus/character/community/resolve` with `{ id }`, or pass `communityAssets: { skinId, hairId, clothesIds }` directly into `POST /api/tornus/character/compile`.
+- **Tier-3 Pluggable Reference-to-3D Mesh Generation** (for bespoke sculpted animals, creatures, period armor, or vehicles absent from Tier-2 catalogs):
+  - Check availability first: `GET /api/tornus/assets/generate-3d/status` (auto-detects `TORNUS_MESH3D_URL` local Hunyuan3D-2/TRELLIS GPU server, `TRIPO_API_KEY`, `MESHY_API_KEY`, or `TORNUS_MESH3D_HF_SPACE`).
+  - Generate validated, cached `.glb` meshes on the fly:
+    ```ts
+    const mesh = await fetch("/api/tornus/assets/generate-3d", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Roman imperial galea bronze helmet with crimson crest, museum replica",
+        referenceImageUrl: "/api/tornus/assets/files/wikimedia/roman_galea.jpg",
+      }),
+    }).then((r) => r.json());
+    // Returns { ok, configured, glbUrl, diskPath, cached } — never fabricates a crude cylinder fallback!
+    ```

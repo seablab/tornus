@@ -37,6 +37,15 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
+/** Polyfill minimal browser globals used by Three.js GLTFLoader.loadImageSource when parsing embedded PNG textures in Node. */
+function ensureNodeGltfImageGlobals(): void {
+  const g = globalThis as any;
+  if (typeof g.self === "undefined") g.self = globalThis;
+  if (typeof g.createImageBitmap !== "function") {
+    g.createImageBitmap = async () => ({ width: 2, height: 2, close() {} });
+  }
+}
+
 function makeSineWav(freqHz: number, durationSec = 0.35, sampleRate = 24000, amp = 0.65): Buffer {
   const n = Math.floor(durationSec * sampleRate);
   const samples = new Float32Array(n);
@@ -96,6 +105,7 @@ test("Host-agnostic Character Compiler emits spec-compliant rigged GLB 2.0 parse
     assert.throws(() => compiler.resolveCachedGlb("evil.txt"));
 
     // 4. Parse the raw binary GLB through Three.js's real GLTFLoader to prove cross-engine compatibility!
+    ensureNodeGltfImageGlobals();
     const loader = new GLTFLoader();
     const ab = glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
     const parsed = await new Promise<any>((resolve, reject) => {
