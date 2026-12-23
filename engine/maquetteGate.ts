@@ -122,6 +122,7 @@ export interface MaquetteDefect {
     | "enclosed_skin_leak"
     | "lappet_silhouette_kink"
     | "squared_shoulder_profile"
+    | "hovering_cloak"
     | "detached_floating_island"
     | "empty_maquette"
     | "vlm_expectation_mismatch";
@@ -962,6 +963,95 @@ export function auditMaquetteAssembly(
     }
   }
 
+  // 7. Shoulder-Anchored Cloak Support & Hover Check (`hovering_cloak`):
+  //    Any worn `cloak`/`cape`/`sagum` must physically rest on the shoulders/upper-back without a rear hover gap in
+  //    Side-3/4 view (`panel 1`) AND wrap visibly over at least one shoulder (`panel 0` upper-shoulder contact),
+  //    catching rear-only curtains floating behind the backplate against gravity!
+  const cloakParts = parts.filter((p) => p.role === "cloak");
+  const cloakSupportParts = parts.filter(
+    (p) =>
+      p.role === "outer_armor" ||
+      p.role === "armor_yoke" ||
+      p.role === "under_garment" ||
+      p.role === "over_harness" ||
+      p.role === "neck_scarf" ||
+      p.role === "body_skin"
+  );
+  if (cloakParts.length > 0 && cloakSupportParts.length > 0) {
+    const cloakSet = new Set<number>(cloakParts.map((p) => p.partIndex));
+    const supportSet = new Set<number>(cloakSupportParts.map((p) => p.partIndex));
+    const cloakMinY = Math.min(...cloakParts.map((p) => p.minY));
+    const cloakMaxY = Math.max(...cloakParts.map((p) => p.maxY));
+    const upperBandMinY = cloakMinY + 0.62 * Math.max(0.15, cloakMaxY - cloakMinY);
+
+    let frontUpperCloakPx = 0;
+    let sideUpperAirGapRows = 0;
+    let upperTightContactPx = 0;
+    const x1Start = panelWidth + gap;
+    const x1End = x1Start + panelWidth - 1;
+
+    for (let py = 2; py < height - 2; py++) {
+      if (maquette.worldYAtRow(py) < upperBandMinY) continue;
+
+      // Panel 0 (Front): count visible over-the-shoulder / brooch-gathered cloak pixels
+      for (let px = 1; px < panelWidth - 1; px++) {
+        if (cloakSet.has(partIdBuf[py * width + px]!)) frontUpperCloakPx++;
+      }
+
+      // Panel 1 (Side-3/4): detect open background air-gap pixels sandwiched horizontally between torso and rear cloak
+      let firstCloakX = -1, lastCloakX = -1;
+      let firstSuppX = -1, lastSuppX = -1;
+      for (let px = x1Start; px <= x1End; px++) {
+        const pid = partIdBuf[py * width + px]!;
+        if (cloakSet.has(pid)) {
+          if (firstCloakX < 0) firstCloakX = px;
+          lastCloakX = px;
+        } else if (supportSet.has(pid)) {
+          if (firstSuppX < 0) firstSuppX = px;
+          lastSuppX = px;
+        }
+      }
+      if (firstCloakX >= 0 && firstSuppX >= 0) {
+        if (lastCloakX < firstSuppX - 1) {
+          let bg = 0;
+          for (let px = lastCloakX + 1; px < firstSuppX; px++) {
+            if (partIdBuf[py * width + px] === -1) bg++;
+          }
+          if (bg >= 2) sideUpperAirGapRows++;
+        } else if (lastSuppX < firstCloakX - 1) {
+          let bg = 0;
+          for (let px = lastSuppX + 1; px < firstCloakX; px++) {
+            if (partIdBuf[py * width + px] === -1) bg++;
+          }
+          if (bg >= 2) sideUpperAirGapRows++;
+        }
+      }
+
+      // All 3 panels: count tight 3D depth-continuous (`|Δz| <= 2.8 cm`) upper-shoulder/back contact boundary pixels
+      for (let px = 1; px < width - 1; px++) {
+        const idx = py * width + px;
+        if (!cloakSet.has(partIdBuf[idx]!)) continue;
+        const zHere = zBuf[idx]!;
+        for (const nIdx of [idx - 1, idx + 1, idx - width, idx + width]) {
+          if (supportSet.has(partIdBuf[nIdx]!) && Math.abs(zHere - zBuf[nIdx]!) <= 0.028) {
+            upperTightContactPx++;
+            break;
+          }
+        }
+      }
+    }
+
+    if (frontUpperCloakPx < 4 || sideUpperAirGapRows >= 3 || upperTightContactPx < 6) {
+      defects.push({
+        code: "hovering_cloak",
+        severity: "major",
+        partId: cloakParts[0]!.id,
+        message: `Cloak "${cloakParts[0]!.id}" hovers behind the back or lacks physical over-the-shoulder fastening (frontShoulderPx=${frontUpperCloakPx}, sideAirGapRows=${sideUpperAirGapRows}, tightUpperContactPx=${upperTightContactPx}).`,
+        suggestedFix: "Wrap the cloak physically up and over the shoulder(s) into its front fibula/clasp and seat the upper back flush against the torso/armor contour with a rolled top edge.",
+      });
+    }
+  }
+
   let penalty = 0;
   for (const d of defects) {
     penalty += d.severity === "critical" ? 28 : d.severity === "major" ? 16 : 6;
@@ -1238,5 +1328,15 @@ export function verifyMaquetteGateFailingControls(): void {
   const squaredShoulderAudit = auditMaquetteAssembly(renderThreeViewMaquette(squaredShoulderParts));
   if (squaredShoulderAudit.passed || !squaredShoulderAudit.defects.some((d) => d.code === "squared_shoulder_profile")) {
     throw new Error("MAQUETTE CONTROL 4 VIOLATION: squared-off rear shoulder shelf was not caught!");
+  }
+
+  // Failing Control 5: Rear-only cape curtain hovering behind the backplate without physical over-the-shoulder wrap!
+  const hoveringCloakParts: MaquettePartInput[] = [
+    ...cleanParts,
+    { id: "draped_shoulder_cloak", role: "cloak", box: { center: [0, 0.96, -0.20], size: [0.38, 0.92, 0.02] } },
+  ];
+  const hoveringCloakAudit = auditMaquetteAssembly(renderThreeViewMaquette(hoveringCloakParts));
+  if (hoveringCloakAudit.passed || !hoveringCloakAudit.defects.some((d) => d.code === "hovering_cloak")) {
+    throw new Error("MAQUETTE CONTROL 5 VIOLATION: hovering rear-only cloak without shoulder wrap was not caught!");
   }
 }

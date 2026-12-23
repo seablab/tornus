@@ -6848,9 +6848,14 @@ function appendHipPugio(
 }
 
 /**
- * Append ONE single continuous, smooth, XPBD-draped Roman military cloak (*sagum* / *paludamentum*)
- * anchored cleanly behind the back armor & diagonal baldric (`outerBackMinZ - 16 mm`) with zero detached
- * shoulder-pad bricks or focale/nape intersections, and clean cast-bronze shoulder fibulae!
+ * Append ONE single continuous, shoulder-wrapped, XPBD-draped Roman military cloak (*sagum* / *paludamentum*):
+ *   - Eliminates rear "hovering curtain" air gaps by seating a plush rolled top wool lip (`r = 0 -> 1 -> 2`) directly
+ *     against the local 3D rear armor/yoke/baldric surface (`+0.8 mm` contact lip curling into a `6.5 mm` rolled wool fold).
+ *   - Wraps physically UP and OVER the left shoulder (or both shoulders when symmetric) into radial gathered pleats
+ *     pinched directly underneath a surface-normal-oriented cast-bronze *fibula* disc brooch on the front clavicle
+ *     (*Marcus Favonius Facilis* officer drape — leaving the right sword arm, right-shoulder *balteus*, and front
+ *     *phalerae* / *torques* 100% unobstructed while wrapping a rolled collar fold around the rear nape onto the
+ *     posterior-top dome of the right shoulder!).
  */
 function appendDrapedCloak(
   cloakPrim: PrimitiveBuilder,
@@ -6859,56 +6864,384 @@ function appendDrapedCloak(
   outerBackMinZ?: number,
   skipFrontBrooches = false,
   asymmetricRightShoulder = false,
-  armorClearancePrims?: ReadonlyArray<PrimitiveBuilder>
-): void {
+  supportPrims?: ReadonlyArray<PrimitiveBuilder>,
+  mailYokeSurf?: {
+    evalYokeStrapPt: (sideSign: -1 | 1, tu: number, tv: number, extraOff: number) => { pos: Vec3; n: Vec3; clBlend: number };
+    yokeInnerX: number;
+    yokeOuterX: number;
+  }
+): { pinnedVertices: Set<number>; sampleBackSupportMinZ: (qx: number, qy: number) => number } {
   const { boneWorldPos: wp, torsoProfile: tp, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
   const sp3Idx = bIdx("spine_03");
   const sp2Idx = bIdx("spine_02");
   const sp1Idx = bIdx("spine_01");
   const pelIdx = bIdx("pelvis");
+  const clLIdx = bIdx("clavicle_l");
+  const clRIdx = bIdx("clavicle_r");
 
   const contour = sampleAnatomicalTorsoContour(body);
-  const topY = wp.neck_01[1] - 0.032 * sH;
+  const cz = contour.cz;
   const botY = wp.calf_l[1] + 0.02 * sH;
-  const rows = 16;
-  const cols = 20;
+  const rows = 32;
+  const cols = 26;
   const start = cloakPrim.pos.length / 3;
 
-  // Strictly clear BOTH the rear mail/cuirass backplate AND any rear diagonal baldric (`-16 mm` clearance)!
-  const backShoulderR = contour.sampleR(topY, Math.PI);
-  const bareBackAnchorZ = contour.cz - (backShoulderR + 0.032 * sH);
-  const backAnchorZ =
-    outerBackMinZ !== undefined
-      ? Math.min(bareBackAnchorZ, outerBackMinZ - 0.016 * sH)
-      : bareBackAnchorZ;
+  // Collect actual 3D outer vertices of torso/shoulder-yoke/scarf/belt/baldric/skirt garments (`supportPrims`),
+  // explicitly excluding arm sleeves & lateral deltoid caps (`|x| > 0.122 * sH` above `sp2Y`) so radial chest/clavicle
+  // queries NEVER pick up the wide arm radius and project the front *fibula* out in front of the chest!
+  const torsoSupportPts: number[] = []; // [x, y, z, isScarf(0|1)]
+  if (supportPrims) {
+    for (const pr of supportPrims) {
+      if (/scabbard|gladius|pugio|sword|frog|greave|medal|phalerae|helmet|crest|headgear|boot|sandal|shoe|sleeve/i.test(pr.name)) {
+        continue;
+      }
+      const isScarf = /focale|scarf/i.test(pr.name) ? 1 : 0;
+      for (let i = 0; i + 2 < pr.pos.length; i += 3) {
+        const px = pr.pos[i];
+        const py = pr.pos[i + 1];
+        if (py > wp.spine_02[1] && Math.abs(px) > 0.122 * sH) continue;
+        if (py >= botY - 0.04 * sH && py <= wp.neck_01[1] + 0.03 * sH) {
+          torsoSupportPts.push(px, py, pr.pos[i + 2], isScarf);
+        }
+      }
+    }
+  }
+
+  const sampleSupportRadius = (y: number, th: number, includeScarf = true): number => {
+    const st = Math.sin(th);
+    const ct = Math.cos(th);
+    let bestR = contour.sampleR(y, th) + 0.010 * sH;
+    for (let i = 0; i + 3 < torsoSupportPts.length; i += 4) {
+      if (!includeScarf && torsoSupportPts[i + 3] > 0.5) continue;
+      if (Math.abs(torsoSupportPts[i + 1] - y) > 0.022 * sH) continue;
+      const dx = torsoSupportPts[i];
+      const dz = torsoSupportPts[i + 2] - cz;
+      const r = Math.hypot(dx, dz);
+      if (r < 1e-4) continue;
+      const align = (dx * st + dz * ct) / r;
+      if (align >= 0.972) {
+        const effR = r * (0.97 + 0.03 * ((align - 0.972) / 0.028));
+        if (effR > bestR) bestR = effR;
+      }
+    }
+    return bestR;
+  };
+
+  const sampleShoulderTopY = (xTarget: number): number => {
+    let bestY = wp.neck_01[1] - 0.020 * sH - Math.max(0, Math.abs(xTarget) - 0.068 * sH) * 0.36;
+    for (let i = 0; i + 3 < torsoSupportPts.length; i += 4) {
+      if (torsoSupportPts[i + 3] > 0.5) continue; // exclude focale scarf so cloak wraps around neck base, not ears!
+      if (
+        Math.abs(torsoSupportPts[i] - xTarget) <= 0.018 * sH &&
+        Math.abs(torsoSupportPts[i + 2] - cz) <= 0.055 * sH &&
+        torsoSupportPts[i + 1] > bestY
+      ) {
+        bestY = torsoSupportPts[i + 1];
+      }
+    }
+    return bestY;
+  };
+
+  const sampleBackSupportMinZ = (qx: number, qy: number): number => {
+    const rApprox = Math.max(0.075 * sH, contour.sampleR(qy, Math.PI) + 0.013 * sH);
+    const clampedX = Math.min(rApprox * 0.92, Math.abs(qx));
+    let minZ = cz - Math.sqrt(Math.max(0.0004, rApprox * rApprox - clampedX * clampedX));
+    const radSq = Math.pow(0.032 * sH, 2);
+    let foundSupport = false;
+    let localMinZ = Infinity;
+    for (let i = 0; i + 3 < torsoSupportPts.length; i += 4) {
+      const vz = torsoSupportPts[i + 2];
+      if (vz > cz + 0.005 * sH) continue;
+      const dx = torsoSupportPts[i] - qx;
+      if (Math.abs(dx) > 0.032 * sH) continue;
+      const dy = torsoSupportPts[i + 1] - qy;
+      if (Math.abs(dy) > 0.032 * sH) continue;
+      if (dx * dx + dy * dy <= radSq && vz < localMinZ) {
+        localMinZ = vz;
+        foundSupport = true;
+      }
+    }
+    if (foundSupport) {
+      minZ = Math.min(minZ, localMinZ);
+    } else if (outerBackMinZ !== undefined && qy >= wp.pelvis[1] && Math.abs(qx) < 0.08 * sH) {
+      minZ = Math.min(minZ, outerBackMinZ);
+    }
+    return minZ;
+  };
+
+  const liftOutsideSupport3D = (p: Vec3, nOut: Vec3, minClear: number): Vec3 => {
+    if (torsoSupportPts.length === 0) return p;
+    const tanRadSq = Math.pow(0.022 * sH, 2);
+    let maxLift = 0;
+    for (let i = 0; i + 3 < torsoSupportPts.length; i += 4) {
+      const dx = torsoSupportPts[i] - p[0];
+      const dy = torsoSupportPts[i + 1] - p[1];
+      const dz = torsoSupportPts[i + 2] - p[2];
+      const alongN = dx * nOut[0] + dy * nOut[1] + dz * nOut[2];
+      if (alongN < -minClear || alongN > 0.032 * sH) continue;
+      const tx = dx - alongN * nOut[0];
+      const ty = dy - alongN * nOut[1];
+      const tz = dz - alongN * nOut[2];
+      const tSq = tx * tx + ty * ty + tz * tz;
+      if (tSq >= tanRadSq) continue;
+      const falloff = 1 - tSq / tanRadSq;
+      const req = (alongN + minClear) * (0.72 + 0.28 * falloff);
+      if (req > maxLift) maxLift = req;
+    }
+    return maxLift > 0 ? v3Add(p, v3Scale(nOut, maxLift)) : p;
+  };
+
+  // Exact sloped shoulder crest height at horizontal `xTarget`: uses `mailYokeSurf` directly when present so lateral
+  // `outerDrop` is honored 1:1 (never picking up the taller central neck-collar rim and floating 2 cm above the shoulder!)
+  const sampleSlopedShoulderCrestY = (xTarget: number): number => {
+    if (mailYokeSurf) {
+      const sgn: -1 | 1 = xTarget >= 0 ? 1 : -1;
+      const vSh = clamp(
+        (Math.abs(xTarget) - mailYokeSurf.yokeInnerX) /
+          Math.max(0.015, mailYokeSurf.yokeOuterX - mailYokeSurf.yokeInnerX),
+        0.05,
+        0.95
+      );
+      return mailYokeSurf.evalYokeStrapPt(sgn, 0.50, vSh, 0).pos[1];
+    }
+    return sampleShoulderTopY(xTarget) - Math.max(0, Math.abs(xTarget) - 0.068 * sH) * 0.28;
+  };
+
+  // Front *fibula* brooch target(s) centered cleanly on the upper *humeralia* clavicle strap (`|x| = 8.8 cm * sH`),
+  // well above any *torques* / *phalerae* chest insignia and clear of the white *focale*!
+  const broochAbsX = 0.088 * sH;
+  const broochY = wp.neck_01[1] - 0.048 * sH;
+  let thBroochL = 0.62;
+  for (let it = 0; it < 3; it++) {
+    const rB = Math.max(sampleSupportRadius(broochY, thBroochL, false), broochAbsX + 0.012 * sH);
+    thBroochL = Math.asin(clamp(broochAbsX / rB, 0.24, 0.92));
+  }
+  const yRearNape = wp.neck_01[1] - 0.028 * sH;
+  const yBackStart = wp.neck_01[1] - 0.078 * sH;
+  const shoulderSpanS = 0.25;
+
+  const pinnedVertices = new Set<number>();
+  const leftPinchPts: Vec3[] = [];
+  const leftPinchNorms: Vec3[] = [];
+  const rightPinchPts: Vec3[] = [];
+  const rightPinchNorms: Vec3[] = [];
 
   for (let r = 0; r <= rows; r++) {
-    const tv = r / rows;
-    const baseY = topY + (botY - topY) * tv;
-    // Asymmetric Roman *sagum* drapes slightly broader behind the left shoulder (+X) while leaving right sword arm free (-X)
-    const leftEdgeX = tp.shldRx * (asymmetricRightShoulder ? 0.76 : 0.66) + Math.pow(tv, 0.85) * 0.11 * sH;
-    const rightEdgeX = -tp.shldRx * (asymmetricRightShoulder ? 0.58 : 0.66) - Math.pow(tv, 0.90) * 0.08 * sH;
-    const backDrapeZ = backAnchorZ - Math.pow(tv, 1.08) * 0.056 * sH;
-    const boneA = tv < 0.28 ? sp3Idx : tv < 0.56 ? sp2Idx : tv < 0.80 ? sp1Idx : pelIdx;
-    const boneB = tv < 0.28 ? sp2Idx : tv < 0.56 ? sp1Idx : pelIdx;
-    const [j, w] = normalizeWeights(boneA, 0.75, boneB, 0.25);
+    // Row 0 = tucked `+1.0 mm` contact lip against armor/yoke; Row 1 = `+6.8 mm` plush rolled wool fold crest;
+    // Rows 2..rows use quadratic station packing (`pow(..., 1.65)`) so ~13 fine rows sample the curved shoulder arch
+    // (`sPath <= 0.25`, eliminating coarse-chord sagitta clipping over the convex *humeralia* dome)!
+    const sPath = r === 0 ? 0.004 : r === 1 ? 0.001 : Math.pow((r - 1) / (rows - 1), 1.65);
+    const lipLift =
+      r === 0
+        ? 0.0010 * sH
+        : r === 1
+          ? 0.0068 * sH
+          : (0.0056 + 0.0012 * Math.exp(-sPath * 8)) * sH;
 
     for (let c = 0; c <= cols; c++) {
       const tu = c / cols;
-      const s = (tu - 0.5) * 2;
-      const x = rightEdgeX + (leftEdgeX - rightEdgeX) * tu;
-      const y = baseY - Math.pow(1 - tv, 2.0) * (s * s) * 0.014 * sH;
-      // Smoothly curve outer top corners forward slightly around the rear deltoid WITHOUT crossing into the baldric or focale!
-      const shoulderCurve = Math.pow(1 - tv, 2.2) * (s * s) * 0.014 * sH;
-      const pleat = Math.cos(tu * Math.PI * 8) * (0.004 + tv * 0.015) * sH;
-      const z = backDrapeZ + shoulderCurve + pleat;
-      const nx = s * 0.24;
-      const nz = -0.96;
-      const nl = Math.hypot(nx, 0.1, nz) || 1;
-      pushVertex(cloakPrim, [x, y, z], [nx / nl, 0.1 / nl, nz / nl], tu * 2.5, tv * 3.2, j, w);
+      // 1. Continuous single-sheet polar top-edge curve `(th0, y0)` around `(0, cz)`:
+      //    - Asymmetric *sagum*: wraps from the rear-upper dome of the right shoulder (`th = 1.26π`), snugly behind the
+      //      white *focale* across the C7 nape (`th = π`), over the inner-left shoulder (`th = π/2`), and folds into a
+      //      tight 1.8 cm gathered wool bundle clasped directly underneath the front-left *fibula* (`tu ∈ [0.74, 1.0]`).
+      //    - Symmetric cloak: wraps over BOTH shoulders into twin front *fibulae* (`tu ∈ [0, 0.26]` and `[0.74, 1.0]`).
+      let th0: number;
+      let y0: number;
+      let inLeftPinch = false;
+      let inRightPinch = false;
+
+      if (asymmetricRightShoulder) {
+        const thInnerPin = thBroochL - 0.045;
+        if (tu >= 0.74) {
+          const uOuter = (tu - 0.74) / 0.26;
+          // Tight 1.8 cm pinch completely enclosed behind the 2.9 cm bronze *fibula* disc (ZERO lateral red wingtip!)
+          th0 = thInnerPin + uOuter * 0.105;
+          y0 = broochY - (0.002 + uOuter * 0.002) * sH;
+          inLeftPinch = true;
+        } else {
+          const vCollar = (0.74 - tu) / 0.74;
+          const thRightRear = Math.PI * 1.26;
+          th0 = thInnerPin + Math.pow(vCollar, 0.90) * (thRightRear - thInnerPin);
+          const xApprox = Math.sin(th0) * 0.115 * sH;
+          const yShHere = sampleSlopedShoulderCrestY(xApprox);
+          const frontW = Math.pow(Math.max(0, Math.cos(th0)), 1.40);
+          const crestLW = Math.exp(-Math.pow((th0 - Math.PI * 0.50) / 0.42, 2));
+          const napeW = Math.exp(-Math.pow((th0 - Math.PI) / 0.50, 2));
+          const rightShW = smoothstep(Math.PI * 1.06, Math.PI * 1.26, th0);
+          const wSum = Math.max(1e-4, frontW + crestLW + napeW + rightShW);
+          y0 =
+            (frontW * (broochY - 0.002 * sH) +
+              crestLW * (yShHere + 0.001 * sH) +
+              napeW * yRearNape +
+              rightShW * (yShHere - 0.005 * sH)) /
+            wSum;
+          if (tu >= 0.68) inLeftPinch = true;
+        }
+      } else {
+        const thInnerL = thBroochL - 0.045;
+        const thInnerR = Math.PI * 2 - thInnerL;
+        if (tu >= 0.74) {
+          const uOuter = (tu - 0.74) / 0.26;
+          th0 = thInnerL + uOuter * 0.105;
+          y0 = broochY - (0.002 + uOuter * 0.002) * sH;
+          inLeftPinch = true;
+        } else if (tu <= 0.26) {
+          const uOuter = (0.26 - tu) / 0.26;
+          th0 = thInnerR - uOuter * 0.105;
+          y0 = broochY - (0.002 + uOuter * 0.002) * sH;
+          inRightPinch = true;
+        } else {
+          const uMid = (tu - 0.26) / 0.48;
+          th0 = thInnerR + (thInnerL - thInnerR) * uMid;
+          const xApprox = Math.sin(th0) * 0.115 * sH;
+          const yShHere = sampleSlopedShoulderCrestY(xApprox);
+          const frontW = Math.pow(Math.max(0, Math.cos(th0)), 1.40);
+          const crestW = Math.exp(-Math.pow((Math.abs(Math.sin(th0)) - 1) / 0.35, 2)) * (1 - frontW);
+          const napeW = Math.exp(-Math.pow((th0 - Math.PI) / 0.50, 2));
+          const wSum = Math.max(1e-4, frontW + crestW + napeW);
+          y0 = (frontW * (broochY - 0.002 * sH) + crestW * yShHere + napeW * yRearNape) / wSum;
+        }
+      }
+
+      // Keep upper-scapula landing width tucked cleanly inside the outer shoulder yoke (`0.62 * shldRx`) so the
+      // over-the-shoulder wrap hugs the sloped *humeralia* strap instead of flaring out horizontally over empty air!
+      const leftBackSpan = tp.shldRx * (asymmetricRightShoulder ? 0.62 : 0.60);
+      const rightBackSpan = -tp.shldRx * (asymmetricRightShoulder ? 0.58 : 0.60);
+      const xBackStart = rightBackSpan + tu * (leftBackSpan - rightBackSpan);
+      const zBackStart = sampleBackSupportMinZ(xBackStart, yBackStart) - lipLift;
+      const pRear: Vec3 = [xBackStart, yBackStart, zBackStart];
+
+      let pos: Vec3;
+      let nOut: Vec3;
+      let clBlendL = 0;
+      let clBlendR = 0;
+
+      if (sPath <= shoulderSpanS) {
+        const tSh = clamp(sPath / shoulderSpanS, 0, 1);
+        const sEase = tSh * tSh * (3 - 2 * tSh);
+        // Smooth polar collar point `pPolar0` + smooth `C¹` blend (`pinW`) into the upper-clavicle *fibula* gather
+        // (`uBrooch = 0.40`, `v ∈ [0.24, 0.74]` on `evalYokeStrapPt`) — ZERO discontinuous `tu` cliff and ZERO chest ribbon!
+        const uBrooch = 0.40;
+        const r0Sample = sampleSupportRadius(y0, th0, true) + lipLift;
+        const pPolar0: Vec3 = [Math.sin(th0) * r0Sample, y0, cz + Math.cos(th0) * r0Sample];
+        let pStart: Vec3 = pPolar0;
+        if (mailYokeSurf) {
+          const pinWL = smoothstep(0.56, 0.72, tu);
+          if (pinWL > 0.001) {
+            const uPinFrac = clamp((tu - 0.70) / 0.30, 0, 1);
+            const pYokeL = mailYokeSurf.evalYokeStrapPt(1, uBrooch, 0.24 + uPinFrac * 0.50, lipLift + 0.0016 * sH).pos;
+            pStart = [
+              pPolar0[0] * (1 - pinWL) + pYokeL[0] * pinWL,
+              pPolar0[1] * (1 - pinWL) + pYokeL[1] * pinWL,
+              pPolar0[2] * (1 - pinWL) + pYokeL[2] * pinWL,
+            ];
+          }
+          if (!asymmetricRightShoulder) {
+            const pinWR = smoothstep(0.44, 0.28, tu);
+            if (pinWR > 0.001) {
+              const uPinFrac = clamp((0.30 - tu) / 0.30, 0, 1);
+              const pYokeR = mailYokeSurf.evalYokeStrapPt(-1, uBrooch, 0.24 + uPinFrac * 0.50, lipLift + 0.0016 * sH).pos;
+              pStart = [
+                pStart[0] * (1 - pinWR) + pYokeR[0] * pinWR,
+                pStart[1] * (1 - pinWR) + pYokeR[1] * pinWR,
+                pStart[2] * (1 - pinWR) + pYokeR[2] * pinWR,
+              ];
+            }
+          }
+        }
+        const r0 = Math.hypot(pStart[0], pStart[2] - cz);
+
+        // Smoothly transition between over-the-shoulder arch (`cos(th0) > -0.25`) and rear-collar surface glide,
+        // with BOTH paths guaranteed to converge to the EXACT SAME 3D point `pRear` at `tSh = 1` (ZERO mid-back step & ZERO tear!)
+        const overShW = smoothstep(-0.28, 0.28, Math.cos(th0));
+
+        // Path A: Fine-subdivided sloped-shoulder-hugging elliptical arch + subtle radial brooch pleats
+        const phi = tSh * Math.PI;
+        const sinP = Math.sin(phi);
+        const cosP = Math.cos(phi);
+        const maxStrapX = mailYokeSurf ? mailYokeSurf.yokeOuterX - 0.003 * sH : tp.shldRx * 0.62;
+        const rawXArch = pStart[0] + (pRear[0] - pStart[0]) * (0.5 - 0.5 * cosP);
+        const xArch = clamp(rawXArch, -maxStrapX, maxStrapX);
+        const ySlopedCrest = sampleSlopedShoulderCrestY(xArch) + lipLift + 0.0018 * sH;
+        const yApex = Math.max(ySlopedCrest, Math.max(pStart[1], pRear[1]) + 0.003 * sH);
+        const yArch = phi <= Math.PI * 0.5 ? pStart[1] + (yApex - pStart[1]) * sinP : pRear[1] + (yApex - pRear[1]) * sinP;
+        const zMid = 0.5 * (pStart[2] + pRear[2]);
+        const zHalf = 0.5 * (pStart[2] - pRear[2]);
+        const broochPleat = Math.sin(tu * Math.PI * 14) * 0.0015 * sH * sinP;
+        const nArch = v3Norm([Math.sign(xArch || 1) * 0.16 * sinP, sinP * 0.96, cosP * 0.96]);
+        const pArch: Vec3 = v3Add([xArch, yArch, zMid + zHalf * cosP], v3Scale(nArch, broochPleat));
+
+        // Path B: Polar rear-nape & right-rear-shoulder surface drape converging 100% onto `pRear` (`rRear`) at `tSh = 1`!
+        const rRear = Math.hypot(pRear[0], pRear[2] - cz);
+        let thRear = Math.atan2(pRear[0], pRear[2] - cz);
+        if (thRear < 0) thRear += Math.PI * 2;
+        const thCol = th0 + (thRear - th0) * sEase;
+        const yCol = y0 + (pRear[1] - y0) * sEase;
+        const rInterp = r0 * (1 - sEase) + rRear * sEase;
+        const rSurf = sampleSupportRadius(yCol, thCol, true) + lipLift;
+        // Fade polar cone overestimate smoothly to exact `rRear` as `tSh -> 1` so `pCol(tSh=1) === pRear` to 0.00 mm!
+        const rCol = Math.max(rInterp, rSurf * (1 - sEase) + rRear * sEase);
+        const pCol: Vec3 = [Math.sin(thCol) * rCol, yCol, cz + Math.cos(thCol) * rCol];
+        const nCol = v3Norm([Math.sin(thCol), 0.24 * (1 - tSh), Math.cos(thCol)]);
+
+        const blended: Vec3 = [
+          pCol[0] * (1 - overShW) + pArch[0] * overShW,
+          pCol[1] * (1 - overShW) + pArch[1] * overShW,
+          pCol[2] * (1 - overShW) + pArch[2] * overShW,
+        ];
+        nOut = v3Norm(v3Add(v3Scale(nCol, 1 - overShW), v3Scale(nArch, overShW)));
+        // Taper 3D lift to exact `pRear` at `tSh = 1` so `sPath = shoulderSpanS` joins `sPath > shoulderSpanS` seamlessly!
+        const lifted = liftOutsideSupport3D(blended, nOut, lipLift);
+        const endLock = smoothstep(0.82, 1.0, tSh);
+        pos = [
+          lifted[0] * (1 - endLock) + pRear[0] * endLock,
+          lifted[1] * (1 - endLock) + pRear[1] * endLock,
+          Math.min(lifted[2] * (1 - endLock) + pRear[2] * endLock, lifted[2]),
+        ];
+
+        if (pos[0] > 0.06 * sH) clBlendL = 0.18 * smoothstep(0.06 * sH, 0.12 * sH, pos[0]) * Math.sin(phi);
+        if (pos[0] < -0.06 * sH) clBlendR = 0.16 * smoothstep(0.06 * sH, 0.12 * sH, -pos[0]) * (1 - tSh);
+
+        if (r === 1 && inLeftPinch) {
+          leftPinchPts.push(pos);
+          leftPinchNorms.push(nOut);
+        }
+        if (r === 1 && inRightPinch) {
+          rightPinchPts.push(pos);
+          rightPinchNorms.push(nOut);
+        }
+      } else {
+        const tDown = (sPath - shoulderSpanS) / Math.max(0.05, 1 - shoulderSpanS);
+        const y = yBackStart + (botY - yBackStart) * tDown;
+        const leftEdgeX = leftBackSpan + Math.pow(tDown, 0.85) * 0.135 * sH;
+        const rightEdgeX = rightBackSpan - Math.pow(tDown, 0.88) * 0.095 * sH;
+        const x = rightEdgeX + (leftEdgeX - rightEdgeX) * tu;
+        const localBackZ = sampleBackSupportMinZ(x, y);
+        const freeHang = Math.pow(tDown, 1.22) * 0.026 * sH;
+        const pleat = Math.cos(tu * Math.PI * 7) * (0.0024 + tDown * 0.014) * sH * smoothstep(0.0, 0.22, tDown);
+        const selvedge = (c === 0 || c === cols ? 0.0030 * sH : 0) * smoothstep(0.04, 0.24, tDown);
+        const z = Math.min(localBackZ - 0.0038 * sH, localBackZ - lipLift - freeHang + pleat + selvedge);
+        pos = [x, y, z];
+        nOut = v3Norm([(tu - 0.5) * 0.36, 0.08, -0.96]);
+      }
+
+      const boneA = sPath < 0.36 ? sp3Idx : sPath < 0.58 ? sp2Idx : sPath < 0.80 ? sp1Idx : pelIdx;
+      const boneB = sPath < 0.36 ? sp2Idx : sPath < 0.58 ? sp1Idx : pelIdx;
+      const [j, w] =
+        clBlendL > 0.01
+          ? normalizeWeights(sp3Idx, 1 - clBlendL, clLIdx, clBlendL)
+          : clBlendR > 0.01
+            ? normalizeWeights(sp3Idx, 1 - clBlendR, clRIdx, clBlendR)
+            : sPath < 0.28
+              ? normalizeWeights(sp3Idx, 1, 0, 0)
+              : normalizeWeights(boneA, 0.75, boneB, 0.25);
+
+      const vIdx = pushVertex(cloakPrim, pos, nOut, tu * 2.6, sPath * 3.4, j, w);
+      if (r <= 14) pinnedVertices.add(vIdx);
     }
   }
+
   const stride = cols + 1;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -6918,33 +7251,27 @@ function appendDrapedCloak(
   }
 
   if (!skipFrontBrooches) {
-    // Authentic Roman circular cast-bronze *fibula* cloak brooch(es):
-    // For asymmetric *sagum* (`asymmetricRightShoulder`), pin cleanly on the outer-left shoulder yoke (`+0.84 rad`,
-    // centered on the left *humeralia* strap, balancing the right-shoulder sword baldric and 100% proud of `armorClearancePrims`!).
-    const broochY = topY - 0.022 * sH;
-    const signs: ReadonlyArray<-1 | 1> = asymmetricRightShoulder ? [1] : [-1, 1];
-    for (const sign of signs) {
-      const th = sign * 0.92;
-      const rChest = contour.sampleR(broochY, th) + 0.028 * sH;
-      const bp: Vec3 = [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest];
-      if (armorClearancePrims) {
-        let maxFrontZ = -Infinity;
-        for (const pr of armorClearancePrims) {
-          for (let i = 0; i + 2 < pr.pos.length; i += 3) {
-            if (pr.pos[i + 2] < contour.cz) continue;
-            if (Math.hypot(pr.pos[i] - bp[0], pr.pos[i + 1] - bp[1]) <= 0.022 * sH && pr.pos[i + 2] > maxFrontZ) {
-              maxFrontZ = pr.pos[i + 2];
-            }
-          }
-        }
-        if (Number.isFinite(maxFrontZ)) {
-          bp[2] = Math.max(bp[2], maxFrontZ + 0.0055 * sH);
-        }
+    // Surface-normal-oriented Roman gilded-bronze disc-and-umbo *fibula* brooch clasping the exact gathered wool pinch!
+    const emitFibulaAtPinch = (pts: Vec3[], norms: Vec3[]) => {
+      if (pts.length === 0) return;
+      let cxP = 0, cyP = 0, czP = 0;
+      let nxP = 0, nyP = 0, nzP = 0;
+      for (let i = 0; i < pts.length; i++) {
+        cxP += pts[i][0]; cyP += pts[i][1]; czP += pts[i][2];
+        nxP += norms[i][0]; nyP += norms[i][1]; nzP += norms[i][2];
       }
-      appendEllipsoid(trimPrim, bp, 0.0135 * sH, 0.0135 * sH, 0.0055 * sH, sp3Idx);
-      appendEllipsoid(trimPrim, [bp[0], bp[1], bp[2] + 0.004 * sH], 0.0068 * sH, 0.0068 * sH, 0.004 * sH, sp3Idx);
-    }
+      const center: Vec3 = [cxP / pts.length, cyP / pts.length, czP / pts.length];
+      const nB = v3Norm([nxP, nyP, Math.max(0.35, nzP)]);
+      const baseC = v3Add(center, v3Scale(nB, 0.0026 * sH));
+      const bossC = v3Add(center, v3Scale(nB, 0.0062 * sH));
+      appendEllipsoid(trimPrim, baseC, 0.0148 * sH, 0.0148 * sH, 0.0052 * sH, sp3Idx, sp3Idx, 1, 14, 8);
+      appendEllipsoid(trimPrim, bossC, 0.0074 * sH, 0.0074 * sH, 0.0044 * sH, sp3Idx, sp3Idx, 1, 10, 6);
+    };
+    emitFibulaAtPinch(leftPinchPts, leftPinchNorms);
+    if (!asymmetricRightShoulder) emitFibulaAtPinch(rightPinchPts, rightPinchNorms);
   }
+
+  return { pinnedVertices, sampleBackSupportMinZ };
 }
 
 /**
@@ -9856,39 +10183,37 @@ function buildMakeHumanConformalCharacter(
       if (outfit.cloak !== "none" && !hasMhcloCloak) {
         const isAsymmetricSagum = outfit.cloak === "asymmetric_shoulder_cloak";
         const cloakPrim = makePrim("draped_shoulder_cloak", [1, 1, 1, 1], 0.02, 0.90, true, accentTex);
-        appendDrapedCloak(
+        const { pinnedVertices: pinnedCloak, sampleBackSupportMinZ } = appendDrapedCloak(
           cloakPrim,
           trimPrim,
           body,
           armorBackMinZ,
           Boolean(mountedCuirass && mountedCuirass.ok),
           isAsymmetricSagum,
-          armorClearancePrims
+          garmentPrims,
+          mailYokeSurf
         );
-        const pinnedCloak = new Set<number>();
         const cvCount = cloakPrim.pos.length / 3;
-        const cloakPinY = neckY - 0.08 * sH;
-        for (let v = 0; v < cvCount; v++) {
-          if (cloakPrim.pos[v * 3 + 1] >= cloakPinY) pinnedCloak.add(v);
-        }
         const cloakDrape = bakeXpbdClothOntoMesh(cloakPrim, {
           pinnedVertices: pinnedCloak,
           colliders: bodyColliders,
           frames: 18,
           substepsPerFrame: 3,
-          wind: [0, 0, -0.55],
-          collisionMargin: 0.016,
+          wind: [0, 0, -0.38],
+          collisionMargin: 0.015,
           floorY: 0.04,
         });
-        // Strict rear-plane guard so military cloaks NEVER clip forward through backplates, baldrics, or between legs!
-        const rearLimitZ = worldPos.pelvis[2] - 0.145 * sH;
-        const backPlateLimitZ = armorBackMinZ !== undefined ? armorBackMinZ - 0.012 * sH : undefined;
+        // Local 3D rear-garment contact guard on simulated lower rows ONLY (preserving the pinned over-the-shoulder
+        // *fibula* wrap & rolled nape collar untouched while preventing lower folds from clipping into belt/skirt/legs!):
+        const calfRearLimitZ = worldPos.pelvis[2] - 0.138 * sH;
         for (let v = 0; v < cvCount; v++) {
+          if (pinnedCloak.has(v)) continue;
+          const cx = cloakPrim.pos[v * 3];
           const cy = cloakPrim.pos[v * 3 + 1];
-          if (cy < pelY && cloakPrim.pos[v * 3 + 2] > rearLimitZ) {
-            cloakPrim.pos[v * 3 + 2] = rearLimitZ;
-          } else if (backPlateLimitZ !== undefined && cy >= pelY && cloakPrim.pos[v * 3 + 2] > backPlateLimitZ) {
-            cloakPrim.pos[v * 3 + 2] = backPlateLimitZ;
+          const localBackLim = sampleBackSupportMinZ(cx, cy) - 0.0042 * sH;
+          const limZ = cy < kneeY + 0.04 * sH ? Math.min(localBackLim, calfRearLimitZ) : localBackLim;
+          if (cloakPrim.pos[v * 3 + 2] > limZ) {
+            cloakPrim.pos[v * 3 + 2] = limZ;
           }
         }
         recomputeSmoothNormals(cloakPrim);
@@ -11851,7 +12176,7 @@ export class TornusCharacterCompiler {
     );
 
     const normalizedKey = {
-      v: 98,
+      v: 104,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
