@@ -23,9 +23,11 @@ import {
   validateGlb20,
 } from "../engine/characterCompiler";
 import {
+  extractHistoricalEquipmentHints,
   fetchDynamicCharacterReferences,
   inferCharacterEra,
   isCommunityAssetCompatible,
+  verifyEquipmentAssemblyCoherence,
 } from "../engine/characterReference";
 import {
   bakeXpbdClothOntoMesh,
@@ -751,7 +753,12 @@ test("Generalizable Character Anatomy & Costume Fidelity Gate: real male/female 
     );
     assert.equal(maleSoldier.fidelityAudit?.hasRigidArmorGeometry, true);
     assert.equal(maleSoldier.fidelityAudit?.hasDrapedSkirt, true);
-    assert.equal(maleSoldier.fidelityAudit?.footwearArchitecture, "strapped_sandals");
+    assert.equal(maleSoldier.fidelityAudit?.footwearArchitecture, "calcei_boots");
+    assert.ok(maleSoldier.materialNames.includes("lorica_hamata_mail"));
+    assert.ok(maleSoldier.materialNames.includes("officer_pteruges"));
+    assert.ok(maleSoldier.materialNames.includes("phalerae_medals"));
+    assert.ok(maleSoldier.materialNames.includes("officer_baldric"));
+    assert.ok(maleSoldier.materialNames.includes("pugio_dagger_scabbard"));
     assert.ok((maleSoldier.fidelityAudit?.maxFootGroundGapMeters ?? 1) <= 0.012);
 
     const femaleComedian = await compiler.compile({
@@ -1116,7 +1123,8 @@ test("Zero-key Objaverse 798k GLB provider + universal GLB parser/bone-mounter +
   });
   assert.equal(leg.ok, true);
   assert.equal(leg.fidelityAudit?.passed, true, `Expected clean audit, got: ${leg.fidelityAudit?.issues.join("; ")}`);
-  assert.ok(leg.materialNames.includes("footwear_strapped_sandals"));
+  assert.ok(leg.materialNames.includes("footwear_caligae_sandals"));
+  assert.ok(leg.materialNames.includes("footwear_leather_laces"));
   assert.ok(leg.materialNames.includes("military_leather_belt"));
   assert.equal(validateGlb20(fs.readFileSync(leg.diskPath)).valid, true);
 });
@@ -1830,4 +1838,117 @@ test("Seam-safe topological erosion, canonical head landmarks, anatomical finger
   assert.equal(mountedSynth.primitives.length, 1, "Expected only the sculpted opaque metal helmet bowl to remain");
   assert.equal(mountedSynth.primitives[0].alphaMode, undefined, "Expected remaining mounted helmet primitive to be opaque");
   assert.ok(mountedSynth.crownTopY > 1.78 && mountedSynth.bowlRx > 0.07, `Expected valid crownTopY & bowlRx, got ${mountedSynth.crownTopY} / ${mountedSynth.bowlRx}`);
+});
+
+test("Multi-pass historical equipment atomization distinguishes officer vs enlisted kits and repairs assembly conflicts", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-hist-atomize-"));
+  const tinyJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0xff, 0xd9]);
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("generator=search")) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "1": {
+                index: 1,
+                title: "Centurion",
+                extract: "A centurion commanded a century of Roman soldiers.",
+                thumbnail: { source: "https://upload.wikimedia.org/wikipedia/commons/centurion_ref.jpg" },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (url.includes("titles=Centurion")) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "1": {
+                title: "Centurion",
+                extract:
+                  "== Uniform and equipment ==\n" +
+                  "Centurions wore chain-mail (lorica hamata) or scale armor (lorica squamata) in field service. " +
+                  "They wore transverse crests on their helmets while the optio adopted the longitudinal crest. " +
+                  "Decorated centurions displayed phalerae medals on a leather chest harness over their armor. " +
+                  "They wore a red sagum cloak, metal greaves on both shins, and carried their gladius on the left side with a pugio dagger.\n",
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(tinyJpg, { status: 200, headers: { "Content-Type": "image/jpeg" } });
+  }) as typeof fetch;
+
+  try {
+    const centDossier = await fetchDynamicCharacterReferences("Roman centurion", tmpDir, { fetchImpl: mockFetch });
+    assert.ok((centDossier.equipmentText ?? "").includes("lorica hamata"), "Pass 2 MUST fetch Uniform & Equipment section");
+    assert.equal(centDossier.equipmentHints?.torso, "mail_armor");
+    assert.equal(centDossier.equipmentHints?.belt, "officer_belt_baldric");
+    assert.equal(centDossier.equipmentHints?.underArmorSkirt, "pteruges");
+    assert.equal(centDossier.equipmentHints?.chestInsignia, "phalerae_harness");
+    assert.equal(centDossier.equipmentHints?.sidearm, "scabbard_left");
+    assert.equal(centDossier.equipmentHints?.secondarySidearm, "dagger_right");
+    assert.equal(centDossier.equipmentHints?.cloak, "asymmetric_shoulder_cloak");
+    assert.equal(centDossier.equipmentHints?.shinGuards, "contoured_greaves");
+    assert.equal(centDossier.equipmentHints?.footwear, "calcei_boots");
+    assert.equal(centDossier.equipmentHints?.headgearCrest, "transverse_arch");
+    assert.ok((centDossier.equipmentHints?.citations.length ?? 0) >= 3);
+
+    // Enlisted legionary gets distinct rank kit (segmented armor + studded apron + right-hip gladius + openwork caligae)
+    const legHints = extractHistoricalEquipmentHints(
+      "Roman legionary",
+      "Legionaries wore lorica segmentata, a cingulum apron belt, gladius on the right, and hobnailed caligae sandals.",
+      "ancient"
+    );
+    assert.equal(legHints.torso, "layered_banded_armor");
+    assert.equal(legHints.belt, "studded_apron");
+    assert.equal(legHints.sidearm, "scabbard_right");
+    assert.equal(legHints.shinGuards, "none");
+    assert.equal(legHints.footwear, "caligae_sandals");
+
+    // Optio gets longitudinal crest (distinct from centurion's transverse crest!)
+    const optioHints = extractHistoricalEquipmentHints(
+      "Roman optio",
+      "Centurions wore transverse crests while the optio adopted the longitudinal crest.",
+      "ancient"
+    );
+    assert.equal(optioHints.headgearCrest, "longitudinal_arch");
+
+    // Senior commander gets sculpted cuirass + pteruges + knotted sash (cinctorium)
+    const tribuneHints = extractHistoricalEquipmentHints("Roman tribune", "Senior officer wearing muscle cuirass.", "ancient");
+    assert.equal(tribuneHints.torso, "plate_cuirass");
+    assert.equal(tribuneHints.belt, "knotted_sash");
+    assert.equal(tribuneHints.underArmorSkirt, "pteruges");
+
+    // Whole-assembly coherence verifier repairs conflicting hybrids (enlisted apron on officer, colliding hip weapons, medieval sandals)
+    const conflictingKit = {
+      torso: "mail_armor",
+      belt: "studded_apron",
+      underArmorSkirt: "pteruges",
+      chestInsignia: "phalerae_harness",
+      sidearm: "scabbard_left",
+      secondarySidearm: "dagger_left",
+      cloak: "shoulder_cloak",
+      footwear: "calcei_boots",
+    };
+    const report = verifyEquipmentAssemblyCoherence(conflictingKit, "ancient", "field_officer");
+    assert.equal(report.coherent, false);
+    assert.equal(conflictingKit.belt, "officer_belt_baldric");
+    assert.equal(conflictingKit.secondarySidearm, "dagger_right");
+    assert.equal(conflictingKit.cloak, "asymmetric_shoulder_cloak");
+    assert.ok(report.repairs.length >= 3);
+
+    const medievalConflict = { torso: "plate_cuirass", footwear: "caligae_sandals" };
+    const medReport = verifyEquipmentAssemblyCoherence(medievalConflict, "medieval", "field_officer");
+    assert.equal(medReport.coherent, false);
+    assert.equal(medievalConflict.footwear, "tall_boots");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
