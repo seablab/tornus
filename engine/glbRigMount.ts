@@ -1224,14 +1224,15 @@ export function mountGlbTorsoCuirass(
 
   // 4. Scale anatomically onto MakeHuman's actual torso bounds:
   //    Bottom edge sits cleanly ABOVE the leather waist belt (`pelvisY + 0.052*sH`) to prevent belt Z-fighting,
-  //    while chest/rib width provides crisp clearance over the underlying tunic!
+  //    and top edge rises cleanly ABOVE MakeHuman's trapezius ridge (`neckY + 0.014*sH`) so sculpted bronze
+  //    shoulder straps rest ON TOP OF the shoulders instead of getting sliced by bare trapezius skin!
   const b2 = computeCombinedBounds(prims);
   const sH = target.heightScale;
   const dstBotY = target.pelvisY + 0.052 * sH;
-  const dstTopY = target.neckY - 0.016 * sH;
-  const dstH = Math.max(0.35 * sH, dstTopY - dstBotY);
-  const dstHalfX = Math.min(target.armholeHalfX * 1.18, target.chestHalfWidthX + 0.048 * sH);
-  const dstHalfZ = target.chestHalfDepthZ + 0.056 * sH;
+  const dstTopY = target.neckY + 0.014 * sH;
+  const dstH = Math.max(0.37 * sH, dstTopY - dstBotY);
+  const dstHalfX = Math.min(target.armholeHalfX * 1.20, target.chestHalfWidthX + 0.050 * sH);
+  const dstHalfZ = target.chestHalfDepthZ + 0.058 * sH;
 
   const scaleX = (dstHalfX * 2) / Math.max(1e-5, b2.size[0]);
   const scaleY = dstH / Math.max(1e-5, b2.size[1]);

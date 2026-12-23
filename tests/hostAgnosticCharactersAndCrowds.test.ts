@@ -71,7 +71,9 @@ test("Host-agnostic Character Compiler emits spec-compliant rigged GLB 2.0 parse
 
     const femaleStyle = resolveCharacterStyleDefaults({ name: "Mara Quip", role: "stand-up comedian", gender: "female" });
     assert.equal(femaleStyle.hair, "bob");
-    assert.equal(femaleStyle.garment, "blazer");
+    assert.equal(femaleStyle.garment, "casual");
+    const execStyle = resolveCharacterStyleDefaults({ name: "Elena Vance", role: "corporate executive", gender: "female" });
+    assert.equal(execStyle.garment, "blazer");
 
     const abeStyle = resolveCharacterStyleDefaults({ name: "Abraham Lincoln" });
     assert.equal(abeStyle.garment, "frock_coat");

@@ -411,12 +411,13 @@ function resolveEquipmentObjaverseSpec(
   if (kind === "sword") {
     const hint = `${ctx?.role ?? ""} ${ctx?.name ?? ""}`.toLowerCase();
     if (/\b(roman|centurion|legion|legionary|legionnaire|gladiator|greek|spartan|hoplite|ancient|segontium)\b/.test(hint)) {
-      return { cacheKey: "sword:roman", query: "roman gladius", targetLength: 0.74, axis: "up" };
+      // Historical Pompeii Roman gladius: ~0.62 m total length (~50 cm blade + ~12 cm hilt), never a giant broadsword!
+      return { cacheKey: "sword:roman", query: "roman gladius", targetLength: 0.62, axis: "up" };
     }
     if (/\b(samurai|shogun|ronin|katana|ninja|edo)\b/.test(hint)) {
-      return { cacheKey: "sword:katana", query: "katana sword", targetLength: 1.02, axis: "up" };
+      return { cacheKey: "sword:katana", query: "katana sword", targetLength: 1.00, axis: "up" };
     }
-    return { cacheKey: "sword:medieval", query: "medieval longsword", targetLength: 1.12, axis: "up" };
+    return { cacheKey: "sword:medieval", query: "medieval longsword", targetLength: 1.06, axis: "up" };
   }
   return { cacheKey: kind, ...base };
 }
@@ -634,22 +635,22 @@ async function upgradeEquipmentWithObjaverseGlb(
     let cachedP = sharedEquipmentGlbCache.get(spec.cacheKey);
     if (!cachedP) {
       cachedP = (async () => {
-        // Rule 1 Geometric Asset Vetting: search up to 5 ranked Objaverse hits and select the FIRST clean
-        // single-weapon mesh (rejecting wide side-by-side "sword + scabbard" showcase packs so a guard never
-        // waves a scabbard box instead of a drawn blade!).
+        // Rule 1 Geometric Asset Vetting: search up to 8 ranked Objaverse hits and pick the cleanest realistic
+        // single-weapon mesh — rejecting wide multi-object "sword + scabbard" showcase packs AND preferring
+        // realistic human-hand grip diameters (<= 3.2 cm) and blade widths (<= 5.8 cm) over chunky stylized props!
         const isSlenderWeapon =
           kind === "sword" || kind === "rifle" || kind === "sniper_rifle" || kind === "staff";
         let candidateIds: Array<string | null> = [null];
         try {
           const searchResp = await fetch(
-            `/api/tornus/assets/search?q=${encodeURIComponent(spec.query)}&kind=model&provider=objaverse&maxPolycount=15000&limit=5`
+            `/api/tornus/assets/search?q=${encodeURIComponent(spec.query)}&kind=model&provider=objaverse&maxPolycount=15000&limit=8`
           );
           if (searchResp.ok) {
             const sd = (await searchResp.json()) as { hits?: Array<{ id: string; name?: string }> };
             if (Array.isArray(sd.hits) && sd.hits.length > 0) {
               candidateIds = sd.hits
-                .filter((h) => !/\b(scabbard\s+only|sheath\s+only|pack|collection|set\s+of)\b/i.test(h.name ?? ""))
-                .slice(0, 4)
+                .filter((h) => !/\b(scabbard\s+only|sheath\s+only|pack|collection|set\s+of|blood|gore|toy|cartoon|lego)\b/i.test(h.name ?? ""))
+                .slice(0, 6)
                 .map((h) => h.id);
             }
           }
@@ -663,6 +664,7 @@ async function upgradeEquipmentWithObjaverseGlb(
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
         let longest = 0;
+        let fallbackCand: { obj: THREE.Object3D; id?: string; box: THREE.Box3; size: THREE.Vector3; center: THREE.Vector3; len: number } | null = null;
 
         for (const candId of candidateIds) {
           const resp = await fetch("/api/tornus/assets/resolve", {
@@ -688,10 +690,66 @@ async function upgradeEquipmentWithObjaverseGlb(
           const len = Math.max(s.x, s.y, s.z);
           if (!Number.isFinite(len) || len < 1e-4) continue;
           const sortedDims = [s.x, s.y, s.z].sort((a, b2) => b2 - a);
-          // Skip multi-object side-by-side showcase packs (secondary width > 32% of length) when we have other candidates!
-          if (isSlenderWeapon && sortedDims[1] > sortedDims[0] * 0.32 && candId !== candidateIds[candidateIds.length - 1]) {
+          if (isSlenderWeapon && sortedDims[1] > sortedDims[0] * 0.30) {
             continue;
           }
+          // For swords, measure real-world blade width & grip diameter at spec.targetLength to reject chunky stylized props!
+          let realisticBladeOk = true;
+          if (kind === "sword") {
+            const longAx: 0 | 1 | 2 = s.x >= s.y && s.x >= s.z ? 0 : s.y >= s.z ? 1 : 2;
+            const lo = longAx === 0 ? b.min.x : longAx === 1 ? b.min.y : b.min.z;
+            const sc = spec.targetLength / len;
+            const midArr = [c.x, c.y, c.z];
+            const ax1 = (longAx + 1) % 3;
+            const ax2 = (longAx + 2) % 3;
+            let loSum = 0, loN = 0, hiSum = 0, hiN = 0;
+            const vTmp = new THREE.Vector3();
+            sceneObj.traverse((node) => {
+              const m = node as THREE.Mesh;
+              if (!m.isMesh || !m.geometry?.attributes?.position) return;
+              const pa = m.geometry.attributes.position;
+              const step = Math.max(1, Math.floor(pa.count / 900));
+              for (let i = 0; i < pa.count; i += step) {
+                vTmp.fromBufferAttribute(pa, i).applyMatrix4(m.matrixWorld);
+                const coords = [vTmp.x, vTmp.y, vTmp.z];
+                const f = (coords[longAx] - lo) / len;
+                const r = Math.hypot(coords[ax1] - midArr[ax1], coords[ax2] - midArr[ax2]);
+                if (f < 0.28) { loSum += r; loN++; }
+                else if (f > 0.72) { hiSum += r; hiN++; }
+              }
+            });
+            const hiltAtLo = loSum / Math.max(1, loN) >= hiSum / Math.max(1, hiN);
+            let maxBladeR = 0;
+            const gripRs: number[] = [];
+            sceneObj.traverse((node) => {
+              const m = node as THREE.Mesh;
+              if (!m.isMesh || !m.geometry?.attributes?.position) return;
+              const pa = m.geometry.attributes.position;
+              const step = Math.max(1, Math.floor(pa.count / 900));
+              for (let i = 0; i < pa.count; i += step) {
+                vTmp.fromBufferAttribute(pa, i).applyMatrix4(m.matrixWorld);
+                const coords = [vTmp.x, vTmp.y, vTmp.z];
+                let f = (coords[longAx] - lo) / len;
+                if (!hiltAtLo) f = 1 - f;
+                const r = Math.hypot(coords[ax1] - midArr[ax1], coords[ax2] - midArr[ax2]) * sc;
+                if (f >= 0.06 && f <= 0.16) gripRs.push(r);
+                if (f >= 0.38 && f <= 0.72 && r > maxBladeR) maxBladeR = r;
+              }
+            });
+            gripRs.sort((a, b2) => a - b2);
+            const medGripDiam = gripRs.length > 0 ? gripRs[Math.floor(gripRs.length * 0.5)] * 2 : 0;
+            const bladeWidth = maxBladeR * 2;
+            // Realistic forged sword: blade width 1.6..5.8 cm, grip diameter <= 3.3 cm
+            if (bladeWidth < 0.016 || bladeWidth > 0.058 || medGripDiam > 0.033) {
+              realisticBladeOk = false;
+            }
+          }
+
+          if (!fallbackCand) {
+            fallbackCand = { obj: sceneObj, id: bundle.id, box: b, size: s.clone(), center: c.clone(), len };
+          }
+          if (!realisticBladeOk) continue;
+
           raw = sceneObj;
           resolvedAssetId = bundle.id;
           box = b;
@@ -699,6 +757,14 @@ async function upgradeEquipmentWithObjaverseGlb(
           center.copy(c);
           longest = len;
           break;
+        }
+        if (!raw && fallbackCand) {
+          raw = fallbackCand.obj;
+          resolvedAssetId = fallbackCand.id;
+          box = fallbackCand.box;
+          size.copy(fallbackCand.size);
+          center.copy(fallbackCand.center);
+          longest = fallbackCand.len;
         }
         if (!raw || longest < 1e-4) return null;
 
@@ -719,31 +785,37 @@ async function upgradeEquipmentWithObjaverseGlb(
         holder.scale.setScalar(spec.targetLength / longest);
         holder.updateMatrixWorld(true);
 
-        // For upright swords/blades, auto-orient HILT DOWN (-Y) & BLADE TIP UP (+Y) by measuring crossguard
-        // bulk in the bottom 30% vs top 30%, then anchor the wooden hilt grip cleanly at (0,0,0)!
+        // For upright swords/blades, auto-orient HILT DOWN (-Y) & BLADE TIP UP (+Y) by measuring:
+        // 1) Crossguard/handguard MAX cross-section in top 35% vs bottom 35% (guards are strictly wider than blades!)
+        // 2) Extreme 5% tip vs pommel width (blade tips taper sharply to a point, pommels stay rounded!).
         if (kind === "sword") {
           const orientedBox = new THREE.Box3().setFromObject(holder);
           const oSize = new THREE.Vector3();
           const oCenter = new THREE.Vector3();
           orientedBox.getSize(oSize);
           orientedBox.getCenter(oCenter);
-          let topSpread = 0, topN = 0, botSpread = 0, botN = 0;
+          let topMaxR = 0, botMaxR = 0, topTipMaxR = 0, botTipMaxR = 0;
           const vTmp = new THREE.Vector3();
           holder.traverse((c) => {
             const m = c as THREE.Mesh;
             if (!m.isMesh || !m.geometry?.attributes?.position) return;
             const posAttr = m.geometry.attributes.position;
-            const step = Math.max(1, Math.floor(posAttr.count / 1200));
+            const step = Math.max(1, Math.floor(posAttr.count / 1500));
             for (let i = 0; i < posAttr.count; i += step) {
               vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
               const yf = (vTmp.y - orientedBox.min.y) / Math.max(1e-5, oSize.y);
               const r = Math.hypot(vTmp.x - oCenter.x, vTmp.z - oCenter.z);
-              if (yf > 0.70) { topSpread += r; topN++; }
-              else if (yf < 0.30) { botSpread += r; botN++; }
+              if (yf >= 0.65 && r > topMaxR) topMaxR = r;
+              if (yf <= 0.35 && r > botMaxR) botMaxR = r;
+              if (yf >= 0.94 && r > topTipMaxR) topTipMaxR = r;
+              if (yf <= 0.06 && r > botTipMaxR) botTipMaxR = r;
             }
           });
-          // Crossguard/pommel has wider cross-section than narrow blade tip -> flip if hilt is at top!
-          if (topN > 0 && botN > 0 && topSpread / topN > (botSpread / botN) * 1.15) {
+          // Flip 180° around Z whenever the crossguard (or blunter pommel end) is currently at +Y top!
+          const hiltIsAtTop =
+            topMaxR > botMaxR * 1.12 ||
+            (Math.abs(topMaxR - botMaxR) <= botMaxR * 0.12 && topTipMaxR > botTipMaxR * 1.25);
+          if (hiltIsAtTop) {
             holder.rotation.z += Math.PI;
             holder.updateMatrixWorld(true);
           }
@@ -869,8 +941,9 @@ export function createHumanoid(
     const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
     const hs = (rig.heightMeters || baseHeight) / 1.78;
     if (rig.source === "makehuman-cc0") {
-      // Exact post-curl closed-fist finger-ring centroid in MakeHuman `hand_r` local coordinates!
-      weaponMount.position.set(-0.028 * hs, -0.068 * hs, 0.088 * hs);
+      // Exact measured post-curl closed-fist ring centroid in MakeHuman `hand_r` local coordinates
+      // (computed directly from curled middle_02/middle_03/thumb_03/palm loop — palm faces +X!).
+      weaponMount.position.set(0.0 * hs, -0.065 * hs, 0.070 * hs);
       if (isUprightProp) {
         weaponMount.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), makeHumanFistGripAxis);
       } else {

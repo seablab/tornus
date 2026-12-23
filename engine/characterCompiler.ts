@@ -1524,6 +1524,10 @@ function extractConformalBodyShell(
     snapFrontMaxZ?: number;
     /** Snap short-sleeve outer boundary vertices onto a smooth vertical cuff plane (zero sawtooth sleeves!). */
     snapSleeveHemAbsX?: number;
+    /** Exact Sutherland-Hodgman triangle plane clip along Y <= clipMaxY (eliminates sawtooth neckline edges!). */
+    clipMaxY?: number;
+    /** Exact Sutherland-Hodgman triangle plane clip along |X| <= clipMaxAbsX (eliminates sawtooth short-sleeve hems!). */
+    clipMaxAbsX?: number;
     /** Gently widen lower-leg vertices below knee so tailored trousers drape straight instead of clinging like leggings! */
     straightLegBelowY?: number;
     /** Optional set to record covered body vertex indices so underlying skin can be culled cleanly! */
@@ -1595,16 +1599,98 @@ function extractConformalBodyShell(
     const o2 = ensureVert(v2, base.uvs[(i0 + 2) * 2], base.uvs[(i0 + 2) * 2 + 1]);
     pb.indices.push(o0, o1, o2);
     if (opts.coveredBodyVerts) {
-      opts.coveredBodyVerts.add(v0);
-      opts.coveredBodyVerts.add(v1);
-      opts.coveredBodyVerts.add(v2);
+      // Only mark body vertices as covered if they remain strictly INSIDE any plane-clipped hem (prevents over-culling bicep/neck skin!)
+      for (const vi of [v0, v1, v2]) {
+        const vx = vertsMeters[vi * 3];
+        const vy = vertsMeters[vi * 3 + 1];
+        if (opts.clipMaxY !== undefined && vy > opts.clipMaxY - 0.012) continue;
+        if (opts.clipMaxAbsX !== undefined && Math.abs(vx) > opts.clipMaxAbsX - 0.012) continue;
+        opts.coveredBodyVerts.add(vi);
+      }
     }
   }
 
-  // Laplacian fabric relaxation so tailored jackets/tunics/cuirasses bridge hollows cleanly without hugging ribs like spandex!
+  // Exact Sutherland-Hodgman triangle clipping against any half-space `evalSignedDist(x,y,z) <= 0`
+  // so conformal garment necklines and short-sleeve hems are mathematically smooth curves (zero sawteeth!).
+  const clipShellHalfSpace = (evalDist: (x: number, y: number, z: number) => number) => {
+    const oldIdx = pb.indices;
+    const newIdx: number[] = [];
+    const edgeCache = new Map<string, number>();
+
+    const interpVert = (a: number, b: number, da: number, db: number): number => {
+      const k = a < b ? `${a}_${b}` : `${b}_${a}`;
+      const ex = edgeCache.get(k);
+      if (ex !== undefined) return ex;
+      const denom = da - db;
+      const t = Math.abs(denom) > 1e-9 ? clamp(da / denom, 0, 1) : 0.5;
+      const px = pb.pos[a * 3] + (pb.pos[b * 3] - pb.pos[a * 3]) * t;
+      const py = pb.pos[a * 3 + 1] + (pb.pos[b * 3 + 1] - pb.pos[a * 3 + 1]) * t;
+      const pz = pb.pos[a * 3 + 2] + (pb.pos[b * 3 + 2] - pb.pos[a * 3 + 2]) * t;
+      let nx = pb.norm[a * 3] + (pb.norm[b * 3] - pb.norm[a * 3]) * t;
+      let ny = pb.norm[a * 3 + 1] + (pb.norm[b * 3 + 1] - pb.norm[a * 3 + 1]) * t;
+      let nz = pb.norm[a * 3 + 2] + (pb.norm[b * 3 + 2] - pb.norm[a * 3 + 2]) * t;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      const u = pb.uv[a * 2] + (pb.uv[b * 2] - pb.uv[a * 2]) * t;
+      const v = pb.uv[a * 2 + 1] + (pb.uv[b * 2 + 1] - pb.uv[a * 2 + 1]) * t;
+      const wMap = new Map<number, number>();
+      for (let kk = 0; kk < 4; kk++) {
+        const wa = pb.weights[a * 4 + kk] * (1 - t);
+        if (wa > 1e-5) wMap.set(pb.joints[a * 4 + kk], (wMap.get(pb.joints[a * 4 + kk]) ?? 0) + wa);
+        const wb = pb.weights[b * 4 + kk] * t;
+        if (wb > 1e-5) wMap.set(pb.joints[b * 4 + kk], (wMap.get(pb.joints[b * 4 + kk]) ?? 0) + wb);
+      }
+      const top4 = Array.from(wMap.entries()).sort((p, q) => q[1] - p[1]).slice(0, 4);
+      const wSum = top4.reduce((s, [, w]) => s + w, 0) || 1;
+      const jj: [number, number, number, number] = [0, 0, 0, 0];
+      const ww: [number, number, number, number] = [1, 0, 0, 0];
+      if (top4.length > 0) {
+        ww[0] = 0;
+        for (let kk = 0; kk < top4.length; kk++) {
+          jj[kk] = top4[kk][0];
+          ww[kk] = top4[kk][1] / wSum;
+        }
+      }
+      const nv = pushVertex(pb, [px, py, pz], [nx, ny, nz], u, v, jj, ww);
+      edgeCache.set(k, nv);
+      return nv;
+    };
+
+    for (let i = 0; i + 2 < oldIdx.length; i += 3) {
+      const tri = [oldIdx[i], oldIdx[i + 1], oldIdx[i + 2]];
+      const dists = tri.map((vi) => evalDist(pb.pos[vi * 3], pb.pos[vi * 3 + 1], pb.pos[vi * 3 + 2]));
+      const poly: number[] = [];
+      for (let e = 0; e < 3; e++) {
+        const a = tri[e];
+        const b = tri[(e + 1) % 3];
+        const da = dists[e];
+        const db = dists[(e + 1) % 3];
+        const inA = da <= 0;
+        const inB = db <= 0;
+        if (inA && inB) {
+          poly.push(b);
+        } else if (inA && !inB) {
+          poly.push(interpVert(a, b, da, db));
+        } else if (!inA && inB) {
+          poly.push(interpVert(a, b, da, db), b);
+        }
+      }
+      for (let p = 1; p + 1 < poly.length; p++) {
+        newIdx.push(poly[0], poly[p], poly[p + 1]);
+      }
+    }
+    pb.indices = newIdx;
+  };
+
+  // Laplacian fabric relaxation + boundary snapping (boundary snapping runs even when relaxPasses === 0!)
   const passes = opts.relaxPasses ?? 3;
   const vCount = localToOrig.length;
-  if (passes > 0 && vCount > 12) {
+  const needsSnap =
+    opts.snapBottomHemY !== undefined ||
+    opts.snapTopHemY !== undefined ||
+    opts.snapFrontMaxZ !== undefined ||
+    opts.snapSleeveHemAbsX !== undefined;
+  if ((passes > 0 || needsSnap) && vCount > 12) {
     const neighbors: Array<Set<number>> = Array.from({ length: vCount }, () => new Set<number>());
     const edgeCount = new Map<string, number>();
     const addEdge = (a: number, b: number) => {
@@ -1735,6 +1821,20 @@ function extractConformalBodyShell(
         pb.pos[v * 3 + 2] += nz * push;
       }
     }
+    recomputeSmoothNormals(pb);
+  }
+
+  // Exact mathematical plane-clipping AFTER relaxation so garment necklines & short-sleeve hems are razor-smooth!
+  if (opts.clipMaxY !== undefined) {
+    const maxY = opts.clipMaxY;
+    clipShellHalfSpace((_x, y) => y - maxY);
+  }
+  if (opts.clipMaxAbsX !== undefined) {
+    const maxX = opts.clipMaxAbsX;
+    clipShellHalfSpace((x) => x - maxX);
+    clipShellHalfSpace((x) => -x - maxX);
+  }
+  if (opts.clipMaxY !== undefined || opts.clipMaxAbsX !== undefined) {
     recomputeSmoothNormals(pb);
   }
 
@@ -2287,9 +2387,10 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
     else if (isLincoln) garment = "frock_coat";
     else if (/\b(senator|priest|monk|scholar|philosopher|druid)\b/.test(hint)) garment = "robe";
     else if (isRomanCivilian) garment = "tunic";
-    else if (/\b(comedian|host|speaker|executive)\b/.test(hint)) garment = "blazer";
+    else if (/\b(comedian|comic|musician|artist|writer|student|traveler|civilian|casual|blogger)\b/.test(hint)) garment = "casual";
+    else if (/\b(host|speaker|executive|lawyer|anchor|politician)\b/.test(hint)) garment = "blazer";
     else if (/\b(officer|soldier|police|guard|patrol)\b/.test(hint)) garment = "uniform";
-    else garment = isFemale ? "blazer" : "suit_jacket";
+    else garment = isFemale ? "casual" : "suit_jacket";
   }
 
   let headgear: UniversalHeadgearPreset = req.headgear ?? "none";
@@ -2855,17 +2956,47 @@ function appendAnatomicalRigidCuirass(
   banded: boolean,
   crevicePrim?: PrimitiveBuilder
 ): void {
-  const { boneWorldPos: wp, sH } = body;
+  const { boneWorldPos: wp, vertsMeters, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
   const sp1Idx = bIdx("spine_01");
   const sp2Idx = bIdx("spine_02");
   const sp3Idx = bIdx("spine_03");
+  const clLIdx = bIdx("clavicle_l");
+  const clRIdx = bIdx("clavicle_r");
 
   const contour = sampleAnatomicalTorsoContour(body);
   const pelY = wp.pelvis[1];
   const sp3Y = wp.spine_03[1];
   const neckY = wp.neck_01[1];
   const armholeHalfX = Math.max(0.132 * sH, Math.abs(wp.upperarm_l[0]) - 0.022 * sH);
+
+  // Measure MakeHuman's ACTUAL upper shoulder/trapezius surface top Y across |x| ∈ [0.04, 0.22]*sH
+  // so rigid breastplates and arched shoulder lames ALWAYS clear the real trapezius muscle by >= 18 mm!
+  const shBins = 16;
+  const shMinX = 0.04 * sH;
+  const shMaxX = 0.22 * sH;
+  const shoulderTopBins = new Float32Array(shBins).fill(neckY - 0.015 * sH);
+  const shoulderTopSeen = new Uint8Array(shBins);
+  for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+    const ax = Math.abs(vertsMeters[v * 3]);
+    const vy = vertsMeters[v * 3 + 1];
+    const vz = vertsMeters[v * 3 + 2];
+    if (ax < shMinX || ax > shMaxX) continue;
+    if (vy < sp3Y + 0.14 * sH || vy > neckY + 0.025 * sH) continue;
+    if (Math.abs(vz - contour.cz) > 0.10 * sH) continue;
+    const bi = clamp(Math.floor(((ax - shMinX) / (shMaxX - shMinX)) * shBins), 0, shBins - 1);
+    if (!shoulderTopSeen[bi] || vy > shoulderTopBins[bi]) {
+      shoulderTopBins[bi] = vy;
+      shoulderTopSeen[bi] = 1;
+    }
+  }
+  const sampleShoulderTopY = (absX: number): number => {
+    const f = clamp((absX - shMinX) / (shMaxX - shMinX), 0, 1) * (shBins - 1);
+    const i0 = Math.floor(f);
+    const i1 = Math.min(shBins - 1, i0 + 1);
+    const t = f - i0;
+    return shoulderTopBins[i0] * (1 - t) + shoulderTopBins[i1] * t;
+  };
 
   // 1. Bold overlapping horizontal anatomical girth lames (rigidly bound per band to spine_01 / spine_02!)
   //    On Corbridge-type lorica segmentata, 6 crisp overlapping horizontal iron bands wrap waist through lower chest
@@ -2940,7 +3071,7 @@ function appendAnatomicalRigidCuirass(
 
   // 2. Sculpted anatomical Front & Back Chest Plates strictly INBOARD of both armholes (ZERO shoulder clipping!)
   const chestBotY = bandTopY - 0.012 * sH;
-  const chestTopY = neckY - 0.026 * sH;
+  const chestTopY = Math.max(neckY - 0.014 * sH, sampleShoulderTopY(0.085 * sH) - 0.008 * sH);
   const [jc, wc] = normalizeWeights(sp3Idx, 1, 0, 0);
 
   for (const side of ["front", "back"] as const) {
@@ -3037,48 +3168,54 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // Overlapping arched forged-iron over-the-shoulder plates (lorica segmentata humeralia) sweeping smoothly
-  // from front breastplate over the collarbones & trapezius to back plate — eliminating bare shoulder gaps!
+  // Overlapping arched forged-iron over-the-shoulder plates (lorica segmentata humeralia) anchored directly
+  // ABOVE MakeHuman's measured trapezius ridge (`sampleShoulderTopY(absX) + 18 mm`) and clavicle-blended so
+  // armor rides ON TOP OF the shoulders cleanly even when raising an arm in a salute!
   const shoulderLameCount = banded ? 4 : 1;
   for (const sign of [-1, 1] as const) {
-    const strapSegs = 14;
-    const pivotY = sp3Y - 0.018 * sH;
-    const baseArchH = neckY - 0.006 * sH - pivotY;
-    const xStart = 0.046 * sH;
-    const xEnd = armholeHalfX * (banded ? 0.96 : 0.88);
+    const clavIdx = sign > 0 ? clLIdx : clRIdx;
+    const strapSegs = 16;
+    const xStart = 0.058 * sH;
+    const xEnd = armholeHalfX * (banded ? 1.00 : 0.90);
     const lameSpan = (xEnd - xStart) / shoulderLameCount;
 
     for (let li = 0; li < shoulderLameCount; li++) {
       const f = shoulderLameCount > 1 ? li / (shoulderLameCount - 1) : 0;
-      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.011 * sH : 0);
+      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.010 * sH : 0);
       const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.006 * sH : 0);
       const innerX = sign * inAbs;
       const outerX = sign * outAbs;
-      // Progressive stepping: outer lames arch neatly over collarbone & trapezius to telescope smoothly into deltoid pauldrons!
-      const archH = baseArchH * (1.00 - f * 0.10) + 0.005 * sH * (1 - f * 0.35);
-      const stepOut = (0.006 + f * 0.0055) * sH;
-      const arcSpan = Math.PI * (0.72 - f * 0.03);
+      // Blend shoulder-lame skinning progressively from spine_03 -> clavicle so saluting lifts the lames over the shoulder!
+      const clavW = 0.35 + f * 0.45;
+      const [jl, wl] = normalizeWeights(sp3Idx, 1 - clavW, clavIdx, clavW);
+      const stepOut = (0.005 + f * 0.006) * sH;
+      const arcSpan = Math.PI * (0.76 - f * 0.04);
 
       const sStart = steelPrim.pos.length / 3;
       const xCols = [
-        { x: innerX, radBoost: stepOut * 0.85 },
-        { x: outerX, radBoost: stepOut + 0.005 * sH },
+        { x: innerX, absX: inAbs, radBoost: stepOut * 0.85 },
+        { x: outerX, absX: outAbs, radBoost: stepOut + 0.006 * sH },
       ];
       for (const col of xCols) {
+        // Measure the exact real trapezius ridge height at this column X and clear it by +18..24 mm!
+        const realRidgeY = sampleShoulderTopY(col.absX);
+        const targetApexY = realRidgeY + (0.018 + f * 0.004) * sH + col.radBoost * 0.5;
+        const archCenterY = chestBotY + 0.018 * sH;
+        const localArchH = Math.max(0.11 * sH, targetApexY - archCenterY);
+
         for (let k = 0; k <= strapSegs; k++) {
           const u = k / strapSegs;
-          const ang = (u - 0.5) * arcSpan; // front chest -> over shoulder/collarbone -> back plate
-          const th = ang >= 0 ? 0.34 * sign : Math.PI - 0.34 * sign;
-          const rZ = Math.max(0.102 * sH, contour.sampleR(sp3Y, th) * Math.abs(Math.cos(th)) + 0.031 * sH) + col.radBoost;
+          const ang = (u - 0.5) * arcSpan; // front chest (+ang) -> top apex (0) -> back plate (-ang)
+          const th = ang >= 0 ? 0.36 * sign : Math.PI - 0.36 * sign;
+          const py = archCenterY + Math.cos(ang) * localArchH;
+          const bodyR = contour.sampleR(Math.min(py, chestTopY - 0.01 * sH), th);
+          const rZ = Math.max(0.108 * sH, bodyR * Math.abs(Math.cos(th)) + 0.036 * sH) + col.radBoost;
           const pz = contour.cz + Math.sin(ang) * rZ;
-          // Follow natural anatomical collarbone-to-deltoid slope outward smoothly
-          const slopeDrop = (Math.abs(col.x) - xStart) * 0.16;
-          const py = pivotY + Math.cos(ang) * (archH + col.radBoost * 0.7) - slopeDrop;
           const nx = sign * (0.14 + f * 0.28);
           const ny = Math.cos(ang);
           const nz = Math.sin(ang);
           const nl = Math.hypot(nx, ny, nz) || 1;
-          pushVertex(steelPrim, [col.x, py, pz], [nx / nl, ny / nl, nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jc, wc);
+          pushVertex(steelPrim, [col.x, py, pz], [nx / nl, ny / nl, nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jl, wl);
         }
       }
       const ss = strapSegs + 1;
@@ -3086,6 +3223,32 @@ function appendAnatomicalRigidCuirass(
         const a = sStart + k;
         if (sign > 0) steelPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
         else steelPrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
+      }
+
+      // Crisp dark AO crevice bevel strip along the outer overlap edge of each arched shoulder lame!
+      if (crevicePrim && banded && li < shoulderLameCount - 1) {
+        const cStart = crevicePrim.pos.length / 3;
+        const realRidgeY = sampleShoulderTopY(outAbs);
+        const targetApexY = realRidgeY + (0.018 + f * 0.004) * sH + (stepOut + 0.006 * sH) * 0.5;
+        const archCenterY = chestBotY + 0.018 * sH;
+        const localArchH = Math.max(0.11 * sH, targetApexY - archCenterY);
+        for (const [cxOff, rDrop] of [[0, 0.001 * sH], [0.004 * sH, -0.004 * sH]] as Array<[number, number]>) {
+          const cxVal = sign * (outAbs + cxOff);
+          for (let k = 0; k <= strapSegs; k++) {
+            const u = k / strapSegs;
+            const ang = (u - 0.5) * arcSpan;
+            const th = ang >= 0 ? 0.36 * sign : Math.PI - 0.36 * sign;
+            const py = archCenterY + Math.cos(ang) * (localArchH + rDrop);
+            const bodyR = contour.sampleR(Math.min(py, chestTopY - 0.01 * sH), th);
+            const rZ = Math.max(0.108 * sH, bodyR * Math.abs(Math.cos(th)) + 0.036 * sH) + stepOut + 0.005 * sH + rDrop;
+            pushVertex(crevicePrim, [cxVal, py, contour.cz + Math.sin(ang) * rZ], [sign * 0.4, Math.cos(ang), Math.sin(ang)], u, 0.5, jl, wl);
+          }
+        }
+        for (let k = 0; k < strapSegs; k++) {
+          const a = cStart + k;
+          if (sign > 0) crevicePrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
+          else crevicePrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
+        }
       }
 
       // Authentic Roman brass lobate hinge fastener cleanly proud of the upper pectoral front plate!
@@ -4361,9 +4524,13 @@ function buildMakeHumanConformalCharacter(
     }
     const wantsLongFrockCoat =
       isFormalHistoricalSuit && (style.garment === "frock_coat" || style.garment === "coat");
+    const isCasualTopLayered =
+      /turtle\s*neck|sweater|shirt|cardigan|top\s*01/.test(low) &&
+      community.clothesAssets.some((other) => /jean|pant|trouser/i.test(`${other.title} ${other.category}`));
     const fitted = fitMhcloCommunityAssetToBody(asset, body, {
       roughness: 0.84,
       ...(recoloredSuitPng ? { overrideBaseColorPng: recoloredSuitPng } : {}),
+      ...(isCasualTopLayered ? { normalOffsetMeters: 0.0078 * sH } : {}),
       ...(wantsLongFrockCoat
         ? {
             elongateCoatHem: {
@@ -4378,7 +4545,7 @@ function buildMakeHumanConformalCharacter(
       garmentPrims.push(fitted.primitive);
       fittedCommunityAssets.push(`${asset.id}:${asset.title}`);
       for (const dv of fitted.deletedBodyVertices) coveredBodyVerts.add(dv);
-      if (/suit|jacket|coat|tunic|armor|dress|gown/.test(low)) {
+      if (/suit|jacket|coat|tunic|armor|dress|gown|turtle\s*neck|sweater|shirt|cardigan|top\s*01/.test(low)) {
         hasMhcloFullOutfit = true;
         assetProvenance.torso = "tier2_cc0_artist_mesh";
       }
@@ -4388,9 +4555,27 @@ function buildMakeHumanConformalCharacter(
         if (fitted.primitive.pos[i] < gMinY) gMinY = fitted.primitive.pos[i];
       }
       const looksLikeSkirtByGeometry = gMinY > 0.28 * sH && gMinY < pelY - 0.14 * sH;
-      if (/pant|trouser/.test(low) || (/suit/.test(low) && !looksLikeSkirtByGeometry && gMinY <= 0.28 * sH)) {
+      if (/pant|trouser|jean/.test(low) || (/suit/.test(low) && !looksLikeSkirtByGeometry && gMinY <= 0.28 * sH)) {
         hasMhcloPants = true;
         assetProvenance.lower = "tier2_cc0_artist_mesh";
+        // Community pants/jeans without delete_verts (e.g. 807 Bootcut Jeans) still cover thighs/calves down to ankle cuff!
+        if (fitted.deletedBodyVertices.size === 0) {
+          for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+            const vy = body.vertsMeters[v * 3 + 1];
+            if (vy >= 0.11 * sH && vy <= pelY + 0.04 * sH && sumW(v, legBones) > 0.45) {
+              coveredBodyVerts.add(v);
+            }
+          }
+        }
+      }
+      if (/turtle\s*neck|sweater|shirt|cardigan/.test(low) && fitted.deletedBodyVertices.size === 0) {
+        for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+          const vy = body.vertsMeters[v * 3 + 1];
+          const vx = body.vertsMeters[v * 3];
+          if (vy >= pelY + 0.03 * sH && vy <= neckY - 0.015 * sH && Math.abs(vx) < wristX - 0.04 * sH && sumW(v, torsoArmBones) > 0.45) {
+            coveredBodyVerts.add(v);
+          }
+        }
       }
       if (/skirt|dress|gown/.test(low) || (/suit/.test(low) && looksLikeSkirtByGeometry)) {
         hasMhcloSkirt = true;
@@ -4637,6 +4822,44 @@ function buildMakeHumanConformalCharacter(
         : null;
       const cuirassBounds = mountedCuirass?.ok ? mountedCuirass.bounds : undefined;
 
+      // Build a true per-height, per-angle polar radial envelope directly from the mounted cuirass vertices
+      // so underlying `undertunic_upper` cloth clears EVERY concave bronze rib/flank curve by >= 18 mm!
+      let sampleCuirassMinR: ((y: number, x: number, z: number) => number | null) | null = null;
+      if (mountedCuirass?.ok && cuirassBounds && mountedCuirass.primitives.length > 0) {
+        const yBins = 16;
+        const aBins = 24;
+        const grid = new Float32Array(yBins * aBins).fill(Infinity);
+        const yMin = cuirassBounds.minY;
+        const ySpan = Math.max(0.05, cuirassBounds.maxY - yMin);
+        for (const mp of mountedCuirass.primitives) {
+          for (let i = 0; i + 2 < mp.pos.length; i += 3) {
+            const px = mp.pos[i];
+            const py = mp.pos[i + 1];
+            const pz = mp.pos[i + 2];
+            const yb = clamp(Math.floor(((py - yMin) / ySpan) * yBins), 0, yBins - 1);
+            const ang = Math.atan2(px, pz - torsoContour.cz);
+            const ab = ((Math.floor(((ang + Math.PI) / (Math.PI * 2)) * aBins) % aBins) + aBins) % aBins;
+            const r = Math.hypot(px, pz - torsoContour.cz);
+            if (r > 0.04 * sH && r < grid[yb * aBins + ab]) {
+              grid[yb * aBins + ab] = r;
+            }
+          }
+        }
+        sampleCuirassMinR = (y: number, x: number, z: number): number | null => {
+          if (y < yMin - 0.016 * sH || y > cuirassBounds.maxY - 0.006 * sH) return null;
+          const yb = clamp(Math.floor(((y - yMin) / ySpan) * yBins), 0, yBins - 1);
+          const ang = Math.atan2(x, z - torsoContour.cz);
+          const ab = ((Math.floor(((ang + Math.PI) / (Math.PI * 2)) * aBins) % aBins) + aBins) % aBins;
+          // Check neighbor cells too so sparse angle bins never leave a single un-occluded seam
+          let minVal = grid[yb * aBins + ab];
+          const abL = (ab + aBins - 1) % aBins;
+          const abR = (ab + 1) % aBins;
+          if (grid[yb * aBins + abL] < minVal) minVal = grid[yb * aBins + abL];
+          if (grid[yb * aBins + abR] < minVal) minVal = grid[yb * aBins + abR];
+          return Number.isFinite(minVal) ? minVal : null;
+        };
+      }
+
       const undertunicUpper = extractConformalBodyShell(body, {
         name: "undertunic_upper",
         baseColor: [1, 1, 1, 1],
@@ -4645,18 +4868,26 @@ function buildMakeHumanConformalCharacter(
         baseColorPng: secondaryTex,
         thicknessMeters: 0.0048 * sH,
         // Keep undertunic 100% CONTINUOUS across collar, clavicles, shoulders, armpits & sleeves (ZERO see-through holes!)
-        // while recessing the entire armor-covered chest/rib/flank envelope inward (-26 mm for tight sculpted cuirasses!)
-        // so ZERO undertunic fabric pokes through sculpted bronze waist flanks!
-        thicknessFn: (vx, vy) => {
+        // while recessing EVERY torso/rib/flank vertex strictly inside the mounted cuirass's real polar radial contour!
+        thicknessFn: (vx, vy, vz, origV) => {
+          if (sampleCuirassMinR) {
+            const armW = body.vertBoneWeight(origV, uaL) + body.vertBoneWeight(origV, uaR);
+            const cuirR = sampleCuirassMinR(vy, vx, vz);
+            if (cuirR !== null && armW < 0.42) {
+              const bodyR = Math.hypot(vx, vz - torsoContour.cz);
+              const targetR = cuirR - 0.018 * sH;
+              return Math.min(-0.018 * sH, targetR - bodyR);
+            }
+          }
           const coreMinY = cuirassBounds ? cuirassBounds.minY - 0.018 * sH : pelY + 0.018 * sH;
-          const coreMaxY = cuirassBounds ? cuirassBounds.maxY - 0.010 * sH : neckY - 0.044 * sH;
+          const coreMaxY = cuirassBounds ? cuirassBounds.maxY - 0.010 * sH : neckY - 0.036 * sH;
           const coreMaxX = cuirassBounds
             ? Math.max(armholeHalfX * 1.26, Math.max(Math.abs(cuirassBounds.minX), Math.abs(cuirassBounds.maxX)) * 1.08)
             : outfit.torso === "plate_cuirass"
               ? armholeHalfX * 1.08
               : armholeHalfX * 0.96;
           const inArmoredCore = vy >= coreMinY && vy <= coreMaxY && Math.abs(vx) < coreMaxX;
-          if (inArmoredCore) return cuirassBounds ? -0.026 * sH : -0.010 * sH;
+          if (inArmoredCore) return cuirassBounds ? -0.026 * sH : -0.012 * sH;
           const inTransitionBand =
             vy >= coreMinY - 0.012 * sH &&
             vy <= coreMaxY + 0.014 * sH &&
@@ -4665,14 +4896,16 @@ function buildMakeHumanConformalCharacter(
         },
         relaxPasses: cuirassBounds || outfit.torso === "plate_cuirass" ? 0 : 2,
         uvScale: 3.8,
-        snapTopHemY: neckY - 0.032 * sH,
-        snapSleeveHemAbsX: sleeveCutX,
+        // Exact Sutherland-Hodgman plane clipping produces razor-smooth tunic necklines & short-sleeve hems (ZERO sawteeth!)
+        clipMaxY: neckY - 0.030 * sH,
+        clipMaxAbsX: sleeveCutX,
         coveredBodyVerts,
         keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
           const wTorso = avgTriW(v0, v1, v2, [pelIdx, sp1Idx, sp2Idx, sp3Idx, clL, clR, uaL, uaR]);
           if (wTorso < 0.35) return false;
-          if (cy > neckY - 0.030 * sH || cy < pelY - 0.025 * sH) return false;
-          if (Math.abs(cx) > sleeveCutX) return false;
+          // Retain triangles slightly past clip planes so Sutherland-Hodgman slices clean continuous curves!
+          if (cy > neckY - 0.004 * sH || cy < pelY - 0.025 * sH) return false;
+          if (Math.abs(cx) > sleeveCutX + 0.035 * sH) return false;
           return true;
         },
       });
@@ -5145,6 +5378,15 @@ function buildMakeHumanConformalCharacter(
       px -= nx * helmRecess;
       py -= ny * helmRecess;
       pz -= nz * helmRecess;
+    }
+    // Rule 2: Armored shoulder-strap trapezius clearance — gently recess bare shoulder/trapezius skin directly
+    // beneath rigid cuirass shoulder yokes & lorica humeralia so trapezius skin NEVER slices through shoulder armor!
+    if (isArmored && py >= sp3Y + 0.16 * sH && py <= neckY + 0.016 * sH && Math.abs(px) >= 0.064 * sH && Math.abs(px) <= 0.168 * sH) {
+      const shT = clamp((Math.abs(px) - 0.064 * sH) / (0.022 * sH), 0, 1);
+      const shRecess = shT * 0.011 * sH;
+      px -= nx * shRecess;
+      py -= ny * shRecess;
+      pz -= nz * shRecess;
     }
     const fdr = fingerDeltasR.get(origV);
     if (fdr) {
@@ -6438,8 +6680,14 @@ export class TornusCharacterCompiler {
     //   and tailored suits/shoes (1324 / 1317 / 1117 / 1732).
     // - Intentionally retire unvetted low-quality community items (e.g., olive cloth "52: Spartan Warrior Greves"
     //   and front-leg-clipping "2128: Hero cape 1") in favor of brushed metallic bronze greaves & rear-draped XPBD cloaks!
+    const isCasualSeparatesOutfit =
+      explicitIds.length === 0 &&
+      (style.era === "modern" || style.era === "20th_century") &&
+      style.garment === "casual" &&
+      style.gender === "female";
     const isTailoredSuitOutfit =
       explicitIds.length === 0 &&
+      !isCasualSeparatesOutfit &&
       (style.era === "modern" || style.era === "20th_century" || style.era === "19th_century") &&
       (style.garment === "blazer" ||
         style.garment === "suit_jacket" ||
@@ -6454,7 +6702,7 @@ export class TornusCharacterCompiler {
     const wantsCommunityBeard =
       style.facialHair === "chin_beard" || style.facialHair === "full_beard";
 
-    const [dynSkinId, dynEyebrowsId, dynHairId, dynBeardId, dynClothesId, dynShoesId] = await Promise.all([
+    const [dynSkinId, dynEyebrowsId, dynHairId, dynBeardId, dynClothesId, dynPantsId, dynShoesId] = await Promise.all([
       this.selectDynamicCommunityAssetId(
         style.gender === "female" ? "light skin natural makeup" : "light skin male bronze",
         { type: "skin", era: style.era },
@@ -6485,18 +6733,31 @@ export class TornusCharacterCompiler {
             { preferredIds: ["877"] }
           )
         : Promise.resolve(null),
-      isTailoredSuitOutfit
+      isCasualSeparatesOutfit
         ? this.selectDynamicCommunityAssetId(
-            style.gender === "female"
-              ? "female suit"
-              : prefersFormalBowtieSuit
-                ? "suit jacket bowtie"
-                : "mens suit",
+            "turtle neck sweater",
             { type: "clothes", era: style.era },
-            { preferredIds: [style.gender === "female" ? "1324" : prefersFormalBowtieSuit ? "1317" : "1733"] }
+            { preferredIds: ["1104"] }
+          )
+        : isTailoredSuitOutfit
+          ? this.selectDynamicCommunityAssetId(
+              style.gender === "female"
+                ? "female suit"
+                : prefersFormalBowtieSuit
+                  ? "suit jacket bowtie"
+                  : "mens suit",
+              { type: "clothes", era: style.era },
+              { preferredIds: [style.gender === "female" ? "1324" : prefersFormalBowtieSuit ? "1317" : "1733"] }
+            )
+          : Promise.resolve(null),
+      isCasualSeparatesOutfit
+        ? this.selectDynamicCommunityAssetId(
+            "bootcut jeans",
+            { type: "clothes", era: style.era },
+            { preferredIds: ["807"] }
           )
         : Promise.resolve(null),
-      isTailoredSuitOutfit && style.outfitSpec.footwear === "flat_shoes"
+      (isTailoredSuitOutfit || isCasualSeparatesOutfit) && style.outfitSpec.footwear === "flat_shoes"
         ? this.selectDynamicCommunityAssetId(
             style.gender === "female" ? "flats" : "mens loafers",
             { type: "shoes", era: style.era },
@@ -6505,7 +6766,7 @@ export class TornusCharacterCompiler {
         : Promise.resolve(null),
     ]);
 
-    const autoClothesIds = dynClothesId ? [dynClothesId] : [];
+    const autoClothesIds = [dynClothesId, dynPantsId].filter((id): id is string => Boolean(id));
     const wantsIronSwatch =
       style.outfitSpec.torso === "layered_banded_armor" || style.outfitSpec.torso === "plate_cuirass";
 
@@ -6636,7 +6897,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 33,
+      v: 35,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
