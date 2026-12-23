@@ -121,6 +121,7 @@ export interface MaquetteDefect {
     | "unanchored_attachment"
     | "enclosed_skin_leak"
     | "lappet_silhouette_kink"
+    | "squared_shoulder_profile"
     | "detached_floating_island"
     | "empty_maquette"
     | "vlm_expectation_mismatch";
@@ -925,6 +926,42 @@ export function auditMaquetteAssembly(
     }
   }
 
+  // 6. Squared-Off Rear Shoulder Shelf Check (`panel 0` Front silhouette):
+  //    Whenever an over-shoulder yoke (`armor_yoke`) drapes over `outer_armor`, `outer_armor` must taper/slope smoothly
+  //    underneath the yoke rather than rising above `armor_yoke`'s top shoulder silhouette as a flat horizontal backboard!
+  const yokeIdxSet = new Set<number>(parts.filter((p) => p.role === "armor_yoke").map((p) => p.partIndex));
+  const baseArmorIdxSet = new Set<number>(parts.filter((p) => p.role === "outer_armor").map((p) => p.partIndex));
+  if (yokeIdxSet.size > 0 && baseArmorIdxSet.size > 0) {
+    let shelfCols = 0;
+    for (let px = 2; px < panelWidth - 2; px++) {
+      let topYokePy = Infinity;
+      let topArmorPy = Infinity;
+      for (let py = 2; py < height - 2; py++) {
+        const pid = partIdBuf[py * width + px]!;
+        if (yokeIdxSet.has(pid) && py < topYokePy) topYokePy = py;
+        if (baseArmorIdxSet.has(pid) && py < topArmorPy) topArmorPy = py;
+      }
+      if (Number.isFinite(topYokePy) && Number.isFinite(topArmorPy) && topArmorPy < topYokePy - 1) {
+        // Confirm `topArmorPy` is a REAR backboard shelf behind `topYokePy` (`zArmor < zYoke - 1.5 cm`) bordering open background/headgear above
+        const zArmor = zBuf[topArmorPy * width + px]!;
+        const zYoke = zBuf[topYokePy * width + px]!;
+        const abovePid = partIdBuf[(topArmorPy - 1) * width + px]!;
+        if (zArmor < zYoke - 0.015 && (abovePid === -1 || parts[abovePid]?.role === "headgear")) {
+          shelfCols++;
+        }
+      }
+    }
+    if (shelfCols >= 3) {
+      defects.push({
+        code: "squared_shoulder_profile",
+        severity: "major",
+        partId: parts.find((p) => p.role === "outer_armor")?.id ?? "outer_armor",
+        message: `Upper-back/shoulder armor rises as a squared-off horizontal shelf behind the sloped shoulder yoke (${shelfCols} front columns).`,
+        suggestedFix: "Taper upper-back collar/shoulder contour along the anatomical trapezius slope so it tucks cleanly beneath the rounded shoulder arch.",
+      });
+    }
+  }
+
   let penalty = 0;
   for (const d of defects) {
     penalty += d.severity === "critical" ? 28 : d.severity === "major" ? 16 : 6;
@@ -1143,7 +1180,7 @@ export async function runEarlyMaquetteGate(params: {
 export function verifyMaquetteGateFailingControls(): void {
   const cleanParts: MaquettePartInput[] = [
     { id: "draped_tunic_sleeves", role: "under_garment", box: { center: [0, 1.30, 0], size: [0.54, 0.24, 0.20] } },
-    { id: "lorica_hamata_mail", role: "outer_armor", box: { center: [0, 1.22, 0], size: [0.42, 0.50, 0.25] } },
+    { id: "lorica_hamata_mail", role: "outer_armor", box: { center: [0, 1.20, 0], size: [0.42, 0.46, 0.25] } },
     { id: "lorica_hamata_yoke", role: "armor_yoke", box: { center: [0, 1.38, 0], size: [0.44, 0.18, 0.265] } },
     { id: "shoulder_pteruges_l", role: "shoulder_lappets", box: { center: [0.23, 1.30, 0], size: [0.06, 0.12, 0.23] } },
     { id: "draped_tunic_skirt", role: "under_garment", box: { center: [0, 0.78, 0], size: [0.38, 0.38, 0.24] } },
@@ -1191,5 +1228,15 @@ export function verifyMaquetteGateFailingControls(): void {
   });
   if (bootLeakAudit.passed || !bootLeakAudit.defects.some((d) => d.code === "enclosed_skin_leak")) {
     throw new Error("MAQUETTE CONTROL 3 VIOLATION: enclosed footwear skin leak was not caught!");
+  }
+
+  // Failing Control 4: Squared-off rear torso backboard rising above the sloped shoulder yoke!
+  const squaredShoulderParts: MaquettePartInput[] = [
+    ...cleanParts,
+    { id: "lorica_hamata_rear_shelf", role: "outer_armor", box: { center: [0, 1.49, -0.10], size: [0.40, 0.06, 0.05] } },
+  ];
+  const squaredShoulderAudit = auditMaquetteAssembly(renderThreeViewMaquette(squaredShoulderParts));
+  if (squaredShoulderAudit.passed || !squaredShoulderAudit.defects.some((d) => d.code === "squared_shoulder_profile")) {
+    throw new Error("MAQUETTE CONTROL 4 VIOLATION: squared-off rear shoulder shelf was not caught!");
   }
 }
