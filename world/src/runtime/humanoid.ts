@@ -1300,16 +1300,20 @@ export function createHumanoid(
     if (!bone) return;
     let clampedRy = ry;
     let clampedRz = rz;
-    // Generalizable rigid-armor physical range-of-motion (ROM) constraint:
-    // Prevent any procedural stance/gesture from adducting an armored humerus INWARD through rigid chest/rib plate
-    // armor (`+rz` on right arm, `-rz` on left arm) or twisting the elbow across the breastplate!
+    // Generalizable rigid-armor physical range-of-motion (ROM) constraint + scapulohumeral clavicle telescoping:
+    // 1) Prevent any procedural stance/gesture from adducting an armored humerus INWARD through rigid chest/rib plates
+    //    or pitching sharply forward without lateral abduction clearance around the front shoulder lames.
+    // 2) Couple realistic scapulohumeral clavicle elevation onto `clavicle_r`/`clavicle_l` whenever an arm raises so
+    //    articulated shoulder plates telescope & compress cleanly over the shoulder instead of being pierced by the arm!
     if (activeRig.hasRigidArmor && !bypassArmorLimits) {
       if (name === "upperarm_r") {
-        clampedRz = Math.min(clampedRz, -0.02);
-        clampedRy = Math.min(clampedRy, 0.12);
+        const fwdLift = Math.max(0, -rx - 0.40);
+        clampedRz = Math.min(clampedRz, -0.02 - fwdLift * 0.34);
+        clampedRy = Math.min(clampedRy, 0.10);
       } else if (name === "upperarm_l") {
-        clampedRz = Math.max(clampedRz, 0.02);
-        clampedRy = Math.max(clampedRy, -0.12);
+        const fwdLift = Math.max(0, -rx - 0.40);
+        clampedRz = Math.max(clampedRz, 0.02 + fwdLift * 0.34);
+        clampedRy = Math.max(clampedRy, -0.10);
       }
     }
     const baseQ = activeRig.naturalRestLocalRotations.get(name) ?? activeRig.bindLocalRotations.get(name);
@@ -1317,6 +1321,23 @@ export function createHumanoid(
     tmpAdditiveQ.setFromEuler(tmpEuler);
     if (baseQ) tmpAdditiveQ.premultiply(baseQ);
     bone.quaternion.slerp(tmpAdditiveQ, Math.min(1, lerpAlpha));
+
+    if (!bypassArmorLimits && (name === "upperarm_r" || name === "upperarm_l")) {
+      const isRight = name === "upperarm_r";
+      const clavName = isRight ? "clavicle_r" : "clavicle_l";
+      const clavBone = activeRig.bones.get(clavName);
+      if (clavBone) {
+        const abductLift = isRight ? Math.max(0, -clampedRz - 0.08) : Math.max(0, clampedRz - 0.08);
+        const fwdElev = Math.max(0, -rx - 0.25);
+        const cRx = -Math.min(0.16, fwdElev * 0.14);
+        const cRz = (isRight ? -1 : 1) * Math.min(0.24, abductLift * 0.30 + fwdElev * 0.12);
+        const cBase = activeRig.naturalRestLocalRotations.get(clavName) ?? activeRig.bindLocalRotations.get(clavName);
+        tmpEuler.set(cRx, 0, cRz, "XYZ");
+        tmpAdditiveQ.setFromEuler(tmpEuler);
+        if (cBase) tmpAdditiveQ.premultiply(cBase);
+        clavBone.quaternion.slerp(tmpAdditiveQ, Math.min(1, lerpAlpha));
+      }
+    }
   };
 
   const addPostMixerEuler = (name: string, rx: number, ry: number, rz: number) => {

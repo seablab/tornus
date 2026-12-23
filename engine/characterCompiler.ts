@@ -3888,9 +3888,11 @@ function appendAnatomicalRigidCuirass(
     const rigidBone = fMid < 0.36 ? sp1Idx : fMid < 0.78 ? sp2Idx : sp3Idx;
     const [j, w] = normalizeWeights(rigidBone, 1, 0, 0);
 
+    const isTopBand = bi === bandCount - 1;
+    const yTopBand = isTopBand && banded ? yTop + 0.008 * sH : yTop;
     const ringDefs = [
-      { y: yTop, off: 0.010 * sH, ny: 0.72 },
-      { y: yTop - 0.002 * sH, off: 0.0145 * sH, ny: 0.08 },
+      { y: yTopBand, off: (isTopBand && banded ? 0.0155 : 0.010) * sH, ny: 0.72 },
+      { y: yTopBand - 0.002 * sH, off: (isTopBand && banded ? 0.0170 : 0.0145) * sH, ny: 0.08 },
       { y: yBot + 0.002 * sH, off: 0.019 * sH, ny: -0.06 },
       { y: yBot, off: 0.011 * sH, ny: -0.88 },
     ];
@@ -4646,9 +4648,9 @@ function appendCorbridgeCascadingHumeralia(
     uaW: number;
   }> = [
     { s0: 0.0, s1: 0.41, stepRad: 0.0055 * sH, dropFrac: 1.0, sp3W: 1.00, clavW: 0.00, uaW: 0.00 },
-    { s0: 0.36, s1: 0.63, stepRad: -0.0020 * sH, dropFrac: 0.68, sp3W: 0.56, clavW: 0.36, uaW: 0.08 },
-    { s0: 0.54, s1: 0.82, stepRad: -0.0068 * sH, dropFrac: 0.48, sp3W: 0.18, clavW: 0.44, uaW: 0.38 },
-    { s0: 0.73, s1: 1.00, stepRad: -0.0115 * sH, dropFrac: 0.28, sp3W: 0.0, clavW: 0.28, uaW: 0.72 },
+    { s0: 0.36, s1: 0.63, stepRad: -0.0020 * sH, dropFrac: 0.68, sp3W: 0.45, clavW: 0.43, uaW: 0.12 },
+    { s0: 0.54, s1: 0.82, stepRad: -0.0068 * sH, dropFrac: 0.48, sp3W: 0.12, clavW: 0.42, uaW: 0.46 },
+    { s0: 0.73, s1: 1.00, stepRad: -0.0115 * sH, dropFrac: 0.28, sp3W: 0.00, clavW: 0.22, uaW: 0.78 },
   ];
 
   const archSegs = 24;
@@ -8262,8 +8264,13 @@ function buildStandardAnimations(
         addRot("foot_l", 0, 0, legAlign);
         addRot("thigh_r", 0, 0, legAlign);
         addRot("foot_r", 0, 0, -legAlign);
-        addRot("upperarm_r", -0.78 * raise, 0.42 * raise, -0.16 * raise + restDrop * (1 - 0.55 * raise));
-        addRot("lowerarm_r", -1.12 * raise, 0.22 * raise, 0.42 * raise);
+        // Anatomical scapulohumeral rhythm + rigid-armor shoulder-plate clearance:
+        // Elevate `clavicle_r` smoothly with the raised arm so articulated shoulder plates (`Shingles 1–3`)
+        // telescope & compress cleanly underneath `Shingle 0`, while abducting `upperarm_r` outward (never twisting
+        // inward across the chest!) and flexing `lowerarm_r` crisply up toward the helmet brow!
+        addRot("clavicle_r", -0.10 * raise, -0.04 * raise, -0.22 * raise);
+        addRot("upperarm_r", -0.34 * raise, -0.05 * raise, -0.52 * raise + restDrop * (1 - raise));
+        addRot("lowerarm_r", -1.36 * raise, 0.16 * raise, 0.46 * raise);
         addRot("upperarm_l", 0.03 * raise, 0, 0.04 - restDrop);
         addRot("lowerarm_l", -0.12, 0, 0);
       } else if (slot === "sit") {
@@ -9287,7 +9294,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 67,
+      v: 68,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
