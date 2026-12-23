@@ -2709,7 +2709,7 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
   const primaryColor =
     req.primaryColor ??
     (garment === "armor"
-      ? "#b4bcc4"
+      ? "#969ca4"
       : garment === "tunic"
         ? isRomanCivilian
           ? "#8b3428"
@@ -3245,18 +3245,19 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
     0.082 * sH
   );
 
-  // Trim folded natural linen collar rising cleanly at the nape & dipping smoothly inside the front armor scoop!
-  const yBot = neckY - 0.036 * sH;
-  const yTop = Math.min(headY - 0.052 * sH, neckY + 0.022 * sH);
+  // Soft natural linen collar (`focale`): rises cleanly behind the nape and tucks into a soft folded V-drape inside
+  // the front armor neckline (NEVER sticking forward like a stiff flat horizontal bar under the chin!)
+  const yBot = neckY - 0.044 * sH;
+  const yTop = Math.min(headY - 0.052 * sH, neckY + 0.024 * sH);
   const segs = 28;
   const profile: Array<{ f: number; addR: number; ny: number; neckW: number }> = [
-    { f: 0.0, addR: 0.008 * sH, ny: -0.35, neckW: 0.15 },
-    { f: 0.28, addR: 0.011 * sH, ny: -0.05, neckW: 0.25 },
-    { f: 0.52, addR: 0.0085 * sH, ny: 0.10, neckW: 0.42 }, // Subtle cloth fold crease
-    { f: 0.76, addR: 0.0105 * sH, ny: 0.05, neckW: 0.58 }, // Trim upper folded linen roll
-    { f: 0.94, addR: 0.008 * sH, ny: 0.32, neckW: 0.72 },
-    { f: 1.0, addR: 0.004 * sH, ny: 0.78, neckW: 0.78 }, // Softly rolled upper lip
-    { f: 0.94, addR: 0.001 * sH, ny: 0.25, neckW: 0.78 }, // Inward tucked top lining against neck skin
+    { f: 0.0, addR: 0.0045 * sH, ny: -0.35, neckW: 0.15 },
+    { f: 0.30, addR: 0.0085 * sH, ny: -0.05, neckW: 0.28 },
+    { f: 0.56, addR: 0.0070 * sH, ny: 0.08, neckW: 0.45 }, // Subtle cloth fold crease
+    { f: 0.80, addR: 0.0082 * sH, ny: 0.12, neckW: 0.62 }, // Soft upper folded linen roll
+    { f: 0.96, addR: 0.0055 * sH, ny: 0.42, neckW: 0.74 },
+    { f: 1.0, addR: 0.0025 * sH, ny: 0.78, neckW: 0.78 }, // Softly rolled upper lip
+    { f: 0.93, addR: 0.0005 * sH, ny: 0.25, neckW: 0.78 }, // Inward tucked top lining against neck skin
   ];
 
   const starts: number[] = [];
@@ -3267,15 +3268,17 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
       const u = k / segs;
       const th = u * Math.PI * 2;
       const st = Math.sin(th);
-      const ct = Math.cos(th);
-      // Higher at the nape (matching authentic focale collar behind the neck!), dipping softly into the front throat scoop!
-      const napeLift = -ct * 0.014 * sH * smoothstep(0.15, 1.0, pr.f);
-      const frontTuck = Math.max(0, ct) * 0.012 * sH * smoothstep(0.25, 1.0, pr.f);
-      const foldWave = (Math.sin(th * 2 + 0.7) * 0.002 + Math.cos(th * 4 - pr.f * 2.0) * 0.0015) * sH;
-      const rx = rxBase + pr.addR + foldWave;
-      const rz = rzBase + pr.addR + foldWave;
+      const ct = Math.cos(th); // +1 = front throat, -1 = rear nape
+      const frontFactor = Math.max(0, ct);
+      // Higher & plush at the nape (matching real Roman focale!), smoothly dipping & slimming into the front V-scoop!
+      const napeLift = -ct * 0.012 * sH * smoothstep(0.15, 1.0, pr.f);
+      const frontTuckY = Math.pow(frontFactor, 1.25) * 0.026 * sH * smoothstep(0.10, 1.0, pr.f);
+      const radSlim = 1.0 - frontFactor * 0.38;
+      const foldWave = (Math.sin(th * 2 + 0.7) * 0.0018 + Math.cos(th * 4 - pr.f * 2.0) * 0.0012) * sH;
+      const rx = rxBase + pr.addR * radSlim + foldWave;
+      const rz = rzBase + pr.addR * radSlim + foldWave;
       const px = st * rx;
-      const py = yBot + (yTop - yBot) * pr.f + napeLift - frontTuck;
+      const py = yBot + (yTop - yBot) * pr.f + napeLift - frontTuckY;
       const pz = nCz + ct * rz;
       const nl = Math.hypot(st, pr.ny, ct) || 1;
       pushVertex(pb, [px, py, pz], [st / nl, pr.ny / nl, ct / nl], u * 3.0, pr.f * 1.4, j, w);
@@ -3874,12 +3877,16 @@ function appendAnatomicalRigidCuirass(
   for (const side of ["front", "back"] as const) {
     const isFront = side === "front";
     if (banded) {
-      // Split Left & Right upper plates (2 tiers: upper main plate + narrower lower sub-plate directly above Band 6!)
+      // Authentic Corbridge Type A upper torso:
+      // - BACK: split two-tier upper backplates (main upper plate + narrower lower sub-plate above Band 6!)
+      // - FRONT: clean unified single-tier split breastplates (no artificial mid-chest horizontal bar!)
       const yMidSplit = chestBotY + (chestTopY - chestBotY) * 0.30;
-      const tiers = [
-        { yLo: yMidSplit, yHi: chestTopY, off: 0.0030 * sH, rows: 5, isUpper: true },
-        { yLo: chestBotY - 0.006 * sH, yHi: yMidSplit + 0.008 * sH, off: 0.0005 * sH, rows: 3, isUpper: false },
-      ];
+      const tiers = isFront
+        ? [{ yLo: chestBotY - 0.004 * sH, yHi: chestTopY, off: 0.0025 * sH, rows: 7, isUpper: true }]
+        : [
+            { yLo: yMidSplit, yHi: chestTopY, off: 0.0030 * sH, rows: 5, isUpper: true },
+            { yLo: chestBotY - 0.006 * sH, yHi: yMidSplit + 0.008 * sH, off: 0.0005 * sH, rows: 3, isUpper: false },
+          ];
       const halfCols = 8;
       for (const lr of [-1, 1] as const) {
         const sxMin = lr > 0 ? 0.042 : -1.0;
@@ -3926,7 +3933,7 @@ function appendAnatomicalRigidCuirass(
           }
           appendBrassBorderRibbon(vPts, vNorms, 0.0032 * sH, sp3Idx);
 
-          // Rolled golden-brass scoop neckline border along the top edge of each upper plate!
+          // Rolled golden-brass scoop neckline border along the inner top edge of each upper plate!
           if (tier.isUpper) {
             const neckPts: Vec3[] = [];
             const neckNorms: Vec3[] = [];
@@ -4043,10 +4050,12 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // 3. Body-conforming arched collar yoke plates (`lorica segmentata` inner collar plates) + sculpted cast-brass
-  //    lobate (butterfly) hinges fastening them to BOTH rear backplates and front chestplates!
+  // 3. Flush integral collar-ridge bridge (top of trapezius ONLY — ZERO hanging separate front/back collar flaps!)
+  //    On real Corbridge Type A armor, the upper chestplate and upper backplate butt seamlessly edge-to-edge into
+  //    the curved top-of-shoulder collar plate via the inner brass lobate hinges, and immediately outside that seam
+  //    the broad unified `humeralia` fan sweeps continuously over chest, shoulder, and back as ONE architectural piece!
   const sampleShoulderFrontBackZ = (absX: number, yRef: number): { frontZ: number; backZ: number } => {
-    const sinTh = clamp(absX / Math.max(0.12 * sH, contour.sampleR(yRef, Math.PI * 0.5)), 0.15, 0.86);
+    const sinTh = clamp(absX / Math.max(0.12 * sH, contour.sampleR(yRef, Math.PI * 0.5)), 0.15, 0.88);
     const thFront = Math.asin(sinTh);
     const thBack = Math.PI - thFront;
     const rF = contour.sampleR(yRef, thFront);
@@ -4059,47 +4068,46 @@ function appendAnatomicalRigidCuirass(
 
   for (const sign of [-1, 1] as const) {
     const clavIdx = sign > 0 ? clLIdx : clRIdx;
-    const strapSegs = 16;
+    const strapSegs = 12;
     const xStart = 0.056 * sH;
-    // Broad single forged collar plate spanning neck opening -> acromion hinge seam (`|ua.x| - 16 mm`)
-    const xEnd = banded
-      ? Math.max(armholeHalfX * 0.96, Math.abs(wp.upperarm_l[0]) - 0.016 * sH)
-      : armholeHalfX * 0.94;
+    // Integral top collar arch spans strictly neck opening -> inner humeralia edge (`0.122 * sH` for Corbridge!),
+    // tucking seamlessly behind the top edge of the upper backplate & upper chestplate (ZERO gaps and ZERO flaps!)
+    const xEnd = banded ? 0.124 * sH : armholeHalfX * 0.94;
 
-    const evalLamePoint = (absX: number, u: number, radBoost: number): { y: number; z: number; ny: number; nz: number } => {
+    const evalCollarBridgePt = (absX: number, u: number, radBoost: number): { y: number; z: number; ny: number; nz: number } => {
+      // u = 0 -> flush rear upper-backplate top edge; u = 0.5 -> trapezius crest; u = 1 -> flush front chestplate top edge
       const realRidgeY = sampleShoulderTopY(absX);
-      const topY = realRidgeY + 0.014 * sH + radBoost * 0.65;
-      const baseY = chestBotY + (chestTopY - chestBotY) * 0.56;
-      const { frontZ, backZ } = sampleShoulderFrontBackZ(absX, (baseY + chestTopY) * 0.5);
-      const zFront = frontZ + 0.029 * sH + radBoost;
-      const zBack = backZ - 0.029 * sH - radBoost;
+      const topY = realRidgeY + 0.016 * sH + radBoost * 0.55;
+      const seamY = chestTopY - 0.024 * sH;
+      const { frontZ, backZ } = sampleShoulderFrontBackZ(absX, seamY);
+      const zFront = frontZ + 0.020 * sH + radBoost;
+      const zBack = backZ - 0.020 * sH - radBoost;
       const zMid = (zFront + zBack) * 0.5;
-      const zHalf = Math.max(0.060 * sH, (zFront - zBack) * 0.5);
-      const yH = Math.max(0.060 * sH, topY - baseY);
-      const ang = (u - 0.5) * Math.PI * 0.88;
+      const zHalf = Math.max(0.056 * sH, (zFront - zBack) * 0.5);
+      const yH = Math.max(0.036 * sH, topY - seamY);
+      const ang = (u - 0.5) * Math.PI; // -90° (flush back seam) -> 0° (ridge apex) -> +90° (flush front seam)
       const sa = Math.sin(ang);
       const ca = Math.cos(ang);
-      const sSign = sa >= 0 ? 1 : -1;
-      const z = zMid + sSign * Math.pow(Math.abs(sa), 0.84) * zHalf;
-      const y = baseY + Math.pow(Math.max(0, ca), 0.84) * yH;
+      const z = zMid + sa * zHalf;
+      const y = seamY + Math.pow(Math.max(0, ca), 0.78) * yH;
       return { y, z, ny: ca, nz: sa };
     };
 
     const innerX = sign * xStart;
     const outerX = sign * xEnd;
-    const [jl, wl] = normalizeWeights(sp3Idx, 0.56, clavIdx, 0.44);
+    const [jl, wl] = normalizeWeights(sp3Idx, 0.72, clavIdx, 0.28);
     const sStart = steelPrim.pos.length / 3;
     const xCols = [
-      { x: innerX, absX: xStart, radBoost: 0.002 * sH },
-      { x: outerX, absX: xEnd, radBoost: 0.006 * sH },
+      { x: innerX, absX: xStart, radBoost: 0.001 * sH },
+      { x: outerX, absX: xEnd, radBoost: 0.003 * sH },
     ];
     for (const col of xCols) {
       for (let k = 0; k <= strapSegs; k++) {
         const u = k / strapSegs;
-        const pt = evalLamePoint(col.absX, u, col.radBoost);
-        const nx = sign * 0.18;
+        const pt = evalCollarBridgePt(col.absX, u, col.radBoost);
+        const nx = sign * 0.14;
         const nl = Math.hypot(nx, pt.ny, pt.nz) || 1;
-        pushVertex(steelPrim, [col.x, pt.y, pt.z], [nx / nl, pt.ny / nl, pt.nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jl, wl);
+        pushVertex(steelPrim, [col.x, pt.y, pt.z], [nx / nl, pt.ny / nl, pt.nz / nl], col.x === innerX ? 0 : 1, u, jl, wl);
       }
     }
     const ss = strapSegs + 1;
@@ -4110,40 +4118,40 @@ function appendAnatomicalRigidCuirass(
     }
 
     if (banded) {
-      // Rolled golden-brass edging along the upper neck-side arch of each collar plate (strictly over the shoulder arch!)
+      // Rolled golden-brass collar-opening trim along the inner neck arch of the collar bridge
       const cRimPts: Vec3[] = [];
       const cRimNorms: Vec3[] = [];
-      for (let k = 2; k <= strapSegs - 2; k++) {
+      for (let k = 0; k <= strapSegs; k++) {
         const u = k / strapSegs;
-        const pt = evalLamePoint(xStart, u, 0.005 * sH);
+        const pt = evalCollarBridgePt(xStart, u, 0.003 * sH);
         cRimPts.push([innerX, pt.y, pt.z]);
-        cRimNorms.push(v3Norm([sign * 0.25, pt.ny, pt.nz]));
+        cRimNorms.push(v3Norm([sign * 0.22, pt.ny, pt.nz]));
       }
-      appendBrassBorderRibbon(cRimPts, cRimNorms, 0.0036 * sH, sp3Idx, 0.56, clavIdx);
+      appendBrassBorderRibbon(cRimPts, cRimNorms, 0.0035 * sH, sp3Idx, 0.72, clavIdx);
 
-      // Authentic Corbridge Type A ornate cast-brass LOBATE (butterfly) hinges symmetrically mounted on BOTH
-      // rear backplate-to-collar AND front chestplate-to-collar upper seams!
-      const hY = chestTopY - 0.020 * sH;
+      // Authentic Corbridge Type A ornate cast-brass INNER LOBATE HINGES right at the seamless seam where the
+      // upper backplate & upper chestplate meet the curved collar plate (immediately inboard of Shingle 0!)
+      const hY = chestTopY - 0.016 * sH;
       for (const isF of [true, false]) {
-        const hTh = isF ? sign * 0.54 : Math.PI - sign * 0.54;
-        const hf = evalTorsoFrame(hY, hTh, 0.029 * sH);
+        const hTh = isF ? sign * 0.56 : Math.PI - sign * 0.56;
+        const hf = evalTorsoFrame(hY, hTh, 0.0255 * sH);
         appendBrassLobateHinge(
           trimPrim,
           hf.pos,
           hf.uRight,
           hf.uUp,
           hf.uOut,
-          0.025 * sH,
+          0.024 * sH,
           0.036 * sH,
           thick * 0.85,
           sp3Idx,
-          0.65,
+          0.74,
           clavIdx
         );
       }
 
-      // Authentic Corbridge Type A vertical dark-brown leather suspension straps + rectangular brass buckles +
-      // tapered leather strap tongues anchoring the lower backplates & front chestplates straight onto Band 6 & 5!
+      // Authentic Corbridge Type A vertical dark-brown leather suspension straps + rectangular brass buckles
+      // anchoring the lower backplates & front chestplates straight onto Band 6 & 5 (just inboard of Shingle 0!)
       if (strapPrim) {
         const strapTopY = chestBotY + 0.022 * sH;
         const strapBotY = bandTopY - 0.070 * sH;
@@ -4154,12 +4162,9 @@ function appendAnatomicalRigidCuirass(
         for (const isF of [true, false]) {
           const stTh = isF ? sign * 0.34 : Math.PI - sign * 0.32;
           const sf = evalTorsoFrame(strapMidY, stTh, 0.0235 * sH);
-          // Main vertical dark-brown leather suspension strap
           appendOrientedBox(strapPrim, sf.pos, sf.uRight, sf.uUp, sf.uOut, 0.0155 * sH, strapH, 0.0065 * sH, sp2Idx, 0.65, sp3Idx);
-          // Rectangular cast-brass buckle frame + central buckle tongue bar
           const bf = evalTorsoFrame(buckleY, stTh, 0.0265 * sH);
           appendOrientedBox(trimPrim, bf.pos, bf.uRight, bf.uUp, bf.uOut, 0.0205 * sH, 0.0175 * sH, 0.0065 * sH, sp2Idx, 0.65, sp3Idx);
-          // Dark leather recessed interior inside the buckle frame so it reads immediately as an open buckle!
           appendOrientedBox(
             strapPrim,
             v3Add(bf.pos, v3Scale(bf.uOut, 0.0018 * sH)),
@@ -4173,7 +4178,6 @@ function appendAnatomicalRigidCuirass(
             0.65,
             sp3Idx
           );
-          // Brass buckle prong bar across the center
           appendOrientedBox(
             trimPrim,
             v3Add(bf.pos, v3Scale(bf.uOut, 0.0038 * sH)),
@@ -4194,17 +4198,19 @@ function appendAnatomicalRigidCuirass(
 }
 
 /**
- * Append museum-grade Corbridge Type A *lorica segmentata* cascading shoulder guards (`humeralia`):
- * 4 broad, crisp, squared-off front-to-back arched forged-steel lames stepping progressively outward & downward
- * over the loose draped wool tunic sleeves!
+ * Append ONE SINGLE UNIFIED Corbridge Type A *lorica segmentata* over-the-shoulder *humeralia* fan:
+ * 4 concentric, continuous front-to-back arched forged-steel plates generated in ONE unbroken shoulder-to-torso
+ * coordinate surface spanning seamlessly from the inner collar hinge (`|x| = 9.8 cm`, directly overlapping the
+ * outer upper chestplate & upper backplate with ZERO red triangular notch!) smoothly out over the acromion and
+ * down over the loose crimson wool sleeve!
  *
- * Features:
- * - Broad primary upper shoulder arch (`Shingle 0`) hinged directly to the collar yoke with prominent ornate
- *   cast-brass lobate (butterfly) hinges AND circular decorative brass rosette bosses on both front and back!
- * - 3 cascading outer stair-stepped rectangular-ended arches (`Shingles 1..3`) with rolled golden-brass edging
- *   framing every plate's lower lip and squared front/back ends, plus dark AO overlap crevices!
- * - Progressive `clavicle -> upperarm` skinning (`0.14 -> 0.92`) so the arches flare cleanly over the loose
- *   wool sleeve in resting idle AND telescope cleanly over one another during Gaius's raised-arm salute!
+ * - Shingle 0 (broad iconic primary shoulder arch): sweeps continuously from mid-chest -> over trapezius -> all the
+ *   way down the upper back right beside the vertical black leather buckle straps, with ornate cast-brass lobate
+ *   hinges, circular brass rosette bosses, and full rolled golden-brass perimeter trim!
+ * - Shingles 1, 2, 3: concentric stair-stepped continuations tucked underneath one another along the exact same
+ *   continuous curved shoulder dome, progressively shorter front-to-back with golden brass rim borders & dark AO
+ *   overlap shadows, skinned progressively `spine_03 -> clavicle -> upperarm` so the entire assembly reads as ONE
+ *   unified architectural shell at rest AND telescopes cleanly during raised-arm salutes!
  */
 function appendCorbridgeCascadingHumeralia(
   steelPrim: PrimitiveBuilder,
@@ -4212,7 +4218,7 @@ function appendCorbridgeCascadingHumeralia(
   body: MorphedMakeHumanBody,
   crevicePrim?: PrimitiveBuilder
 ): void {
-  const { boneWorldPos: wp, sH } = body;
+  const { boneWorldPos: wp, vertsMeters, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
   const sp3Idx = bIdx("spine_03");
   const clL = bIdx("clavicle_l");
@@ -4220,27 +4226,84 @@ function appendCorbridgeCascadingHumeralia(
   const uaL = bIdx("upperarm_l");
   const uaR = bIdx("upperarm_r");
 
-  // 4 broad stair-stepped front-to-back arched forged-steel lames cascading cleanly OVER the loose wool sleeves
-  // (`rOuter = 0.104 -> 0.089 * sH` strictly clears the `0.066..0.072 * sH` upper wool sleeve by +1.8..3.4 cm
-  // in BOTH resting idle AND raised-arm salute, framing the emergent boxy crimson sleeves just like Corbridge Type A!)
+  const contour = sampleAnatomicalTorsoContour(body);
+  const sp3Y = wp.spine_03[1];
+  const neckY = wp.neck_01[1];
+  const bandTopY = Math.min(wp.upperarm_l[1] - 0.050 * sH, sp3Y + 0.076 * sH);
+
+  // Measure real trapezius ridge height so the unified humeralia fan flows flush from the collar across the shoulder!
+  let ridgeY = neckY - 0.015 * sH;
+  for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+    const ax = Math.abs(vertsMeters[v * 3]);
+    const vy = vertsMeters[v * 3 + 1];
+    const vz = vertsMeters[v * 3 + 2];
+    if (ax >= 0.08 * sH && ax <= 0.16 * sH && vy >= sp3Y + 0.14 * sH && vy <= neckY + 0.025 * sH && Math.abs(vz - contour.cz) < 0.09 * sH) {
+      if (vy > ridgeY) ridgeY = vy;
+    }
+  }
+
+  // Continuous 3-point quadratic Bezier top-of-shoulder spine curve from collar seam (`sLat=0`) -> acromion -> outer deltoid (`sLat=1`)
+  const uaAbsX = Math.abs(wp.upperarm_l[0]);
+  const p0X = 0.098 * sH;
+  const p0Y = ridgeY + 0.022 * sH;
+  const p1X = uaAbsX + 0.032 * sH;
+  const p1Y = Math.max(ridgeY + 0.008 * sH, wp.upperarm_l[1] + 0.092 * sH);
+  const p2X = uaAbsX + 0.090 * sH;
+  const p2Y = wp.upperarm_l[1] + 0.020 * sH;
+
+  const evalSpineApex = (sLat: number): { absX: number; y: number; nX: number; nY: number } => {
+    const s = clamp(sLat, 0, 1.06);
+    const omt = 1 - s;
+    const absX = omt * omt * p0X + 2 * omt * s * p1X + s * s * p2X;
+    const y = omt * omt * p0Y + 2 * omt * s * p1Y + s * s * p2Y;
+    // Analytic Bezier tangent -> outward upward-and-lateral normal perpendicular to the shoulder dome!
+    const tx = 2 * omt * (p1X - p0X) + 2 * s * (p2X - p1X);
+    const ty = 2 * omt * (p1Y - p0Y) + 2 * s * (p2Y - p1Y);
+    const tl = Math.hypot(tx, ty) || 1;
+    // Rotate (+tx, +ty) by +90° CCW in (absX, Y) plane -> (-ty, +tx) points UP & OUTWARD!
+    return { absX, y, nX: -ty / tl, nY: tx / tl };
+  };
+
+  const sampleFrontBackZ = (absX: number, yRef: number, sLat: number, uaZ: number): { frontZ: number; backZ: number } => {
+    const rSide = Math.max(0.13 * sH, contour.sampleR(yRef, Math.PI * 0.5));
+    const sinTh = clamp(absX / rSide, 0.16, 0.86);
+    const thF = Math.asin(sinTh);
+    const thB = Math.PI - thF;
+    // Over the upper backplate/chestplate (`sLat <= 0.42`), sit cleanly +14 mm proud of the torso armor so Shingle 0
+    // glides cleanly over the upper backplate & chestplate even during spine twists & raised salutes!
+    const torsoF = contour.cz + Math.cos(thF) * contour.sampleR(yRef, thF) + 0.036 * sH;
+    const torsoB = contour.cz + Math.cos(thB) * contour.sampleR(yRef, thB) - 0.036 * sH;
+    // Over the outer deltoid & loose wool sleeve (`sLat -> 1`), smoothly clear the `0.065 * sH` upper wool sleeve!
+    const sleeveHalfZ = (0.106 - sLat * 0.016) * sH;
+    const sleeveF = uaZ + sleeveHalfZ;
+    const sleeveB = uaZ - sleeveHalfZ;
+    const blend = smoothstep(0.26, 0.72, sLat);
+    return {
+      frontZ: Math.max(torsoF * (1 - blend) + sleeveF * blend, uaZ + (0.090 - sLat * 0.012) * sH),
+      backZ: Math.min(torsoB * (1 - blend) + sleeveB * blend, uaZ - (0.088 - sLat * 0.012) * sH),
+    };
+  };
+
+  // 4 concentric continuous stair-stepped Corbridge Type A arches in ONE unified `sLat ∈ [0, 1]` surface:
+  // - Shingle 0 (`sLat 0.00..0.41`): broad iconic primary shoulder guard overlapping outer chest & backplates down to `bandTopY + 1.6 cm`!
+  // - Shingles 1..3: tucked cleanly underneath one another (`stepRad` steps inward by -4.5 mm per plate!), with crisp diagonal
+  //   stair-stepped corners matching the real Corbridge Type A silhouette and leaving the loose crimson sleeve 100% clip-free!
   const shingles: Array<{
-    t0Deg: number;
-    t1Deg: number;
-    rOuter: number;
-    rZ: number;
-    archHalf: number;
+    s0: number;
+    s1: number;
+    stepRad: number;
+    dropFrac: number; // 1.0 = drops all the way to bandTopY + 1.6 cm; crisp diagonal stair-step per outer lame!
     sp3W: number;
     clavW: number;
     uaW: number;
   }> = [
-    { t0Deg: -28, t1Deg: 16, rOuter: 0.102 * sH, rZ: 0.108 * sH, archHalf: 1.54, sp3W: 0.28, clavW: 0.58, uaW: 0.14 },
-    { t0Deg: 4, t1Deg: 34, rOuter: 0.097 * sH, rZ: 0.100 * sH, archHalf: 1.36, sp3W: 0.04, clavW: 0.56, uaW: 0.40 },
-    { t0Deg: 22, t1Deg: 51, rOuter: 0.092 * sH, rZ: 0.093 * sH, archHalf: 1.20, sp3W: 0.0, clavW: 0.32, uaW: 0.68 },
-    { t0Deg: 39, t1Deg: 68, rOuter: 0.087 * sH, rZ: 0.087 * sH, archHalf: 1.04, sp3W: 0.0, clavW: 0.08, uaW: 0.92 },
+    { s0: 0.0, s1: 0.41, stepRad: 0.005 * sH, dropFrac: 1.0, sp3W: 0.56, clavW: 0.36, uaW: 0.08 },
+    { s0: 0.32, s1: 0.62, stepRad: 0.0005 * sH, dropFrac: 0.80, sp3W: 0.14, clavW: 0.56, uaW: 0.30 },
+    { s0: 0.53, s1: 0.82, stepRad: -0.0040 * sH, dropFrac: 0.60, sp3W: 0.02, clavW: 0.34, uaW: 0.64 },
+    { s0: 0.73, s1: 1.00, stepRad: -0.0085 * sH, dropFrac: 0.40, sp3W: 0.0, clavW: 0.12, uaW: 0.88 },
   ];
 
-  const deg2rad = Math.PI / 180;
-  const archSegs = 20;
+  const archSegs = 24;
 
   for (const sign of [-1, 1] as const) {
     const clIdx = sign > 0 ? clL : clR;
@@ -4250,60 +4313,81 @@ function appendCorbridgeCascadingHumeralia(
     for (let si = 0; si < shingles.length; si++) {
       const sh = shingles[si];
       const [j, w] = normalizeWeights(sp3Idx, sh.sp3W, clIdx, sh.clavW, uaIdx, sh.uaW);
-      const t0 = sh.t0Deg * deg2rad;
-      const t1 = sh.t1Deg * deg2rad;
 
-      // Solid crisp sheet-iron plate profile: tucked upper inner rim -> broad flat-stepped outer face -> squared lower lip
-      const ringDefs: Array<{ tilt: number; rAdd: number; zAdd: number }> = [
-        { tilt: t0, rAdd: -0.005 * sH, zAdd: -0.003 * sH },
-        { tilt: t0, rAdd: 0, zAdd: 0 },
-        { tilt: (t0 + t1) * 0.5, rAdd: 0.0014 * sH, zAdd: 0.001 * sH },
-        { tilt: t1, rAdd: 0.0022 * sH, zAdd: 0.0015 * sH },
-        { tilt: t1, rAdd: -0.0042 * sH, zAdd: -0.003 * sH },
-      ];
+      const evalSurf = (sLat: number, archU: number, thickOff: number): Vec3 => {
+        const ap = evalSpineApex(sLat);
+        const radTot = sh.stepRad + thickOff;
+        // Exact bottom Y of this shingle at front & rear squared tips (Shingle 0 drops right down beside the leather buckle straps!)
+        const minTipY = bandTopY + 0.016 * sH + (1 - sh.dropFrac) * 0.085 * sH;
+        const apexY = ap.y + ap.nY * radTot;
+        const dropH = Math.max(0.048 * sH, apexY - minTipY);
+        const midY = apexY - dropH * 0.5;
+        const { frontZ, backZ } = sampleFrontBackZ(ap.absX, midY, sLat, uaP[2]);
+        const zFront = frontZ + radTot;
+        const zBack = backZ - radTot;
+        const zMid = (zFront + zBack) * 0.5;
+        const zHalf = Math.max(0.068 * sH, (zFront - zBack) * 0.5);
 
-      const evalArchPos = (tilt: number, archAng: number, rOff: number, zOff: number): { p: Vec3; n: Vec3 } => {
-        const ca = Math.cos(archAng);
-        const sa = Math.sin(archAng);
-        const R = sh.rOuter + rOff;
-        const Rz = sh.rZ + zOff;
-        // Superellipse `0.86` gives the broad flat-sided architectural Corbridge arch profile curving cleanly front & back!
-        const cSign = ca >= 0 ? 1 : -1;
+        // Superellipse arch curve (`-90°` rear bottom squared end -> `0°` top shoulder crest -> `+90°` front bottom squared end!)
+        const ang = archU * (Math.PI * 0.5);
+        const sa = Math.sin(ang);
+        const ca = Math.cos(ang);
         const sSign = sa >= 0 ? 1 : -1;
-        const radProj = cSign * Math.pow(Math.abs(ca), 0.86) * R;
-        const zProj = sSign * Math.pow(Math.abs(sa), 0.86) * Rz;
-        const st = Math.sin(tilt);
-        const ct = Math.cos(tilt);
-        const px = uaP[0] + sign * st * radProj;
-        const py = uaP[1] + ct * radProj;
-        const pz = uaP[2] + zProj;
-        const nx = sign * st * (ca / Math.max(1e-4, R));
-        const ny = ct * (ca / Math.max(1e-4, R));
-        const nz = sa / Math.max(1e-4, Rz);
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        return { p: [px, py, pz], n: [nx / nl, ny / nl, nz / nl] };
+        const z = zMid + sSign * Math.pow(Math.abs(sa), 0.72) * zHalf;
+        const y = minTipY + Math.pow(Math.max(0, ca), 0.76) * dropH;
+
+        // Authentic subtle diagonal outward splay toward the bottom front & rear ends (just like the Corbridge photo:
+        // top hugs the collar at |x| ≈ 9.8 cm, lower squared tips flare gently +2.2 cm outward clearing the vertical straps!)
+        const downFrac = 1 - Math.max(0, ca);
+        const outwardSplay = downFrac * (0.022 - sLat * 0.006) * sH;
+        const absX = ap.absX + ap.nX * radTot + outwardSplay;
+        return [sign * absX, y, z];
       };
+
+      const evalSurfWithNorm = (sLat: number, archU: number, thickOff: number): { p: Vec3; n: Vec3 } => {
+        const p = evalSurf(sLat, archU, thickOff);
+        const epsS = 0.012;
+        const epsU = 0.025;
+        const pS0 = evalSurf(Math.max(0, sLat - epsS), archU, thickOff);
+        const pS1 = evalSurf(Math.min(1.04, sLat + epsS), archU, thickOff);
+        const pU0 = evalSurf(sLat, Math.max(-1, archU - epsU), thickOff);
+        const pU1 = evalSurf(sLat, Math.min(1, archU + epsU), thickOff);
+        const dS = v3Sub(pS1, pS0);
+        const dU = v3Sub(pU1, pU0);
+        // Outward normal: `cross(dU, dS)` for left (`sign > 0`), `cross(dS, dU)` for right (`sign < 0`)!
+        const nRaw = sign > 0 ? v3Cross(dU, dS) : v3Cross(dS, dU);
+        return { p, n: v3Norm(nRaw) };
+      };
+
+      // Solid 5-ring forged sheet-iron cross-section across `sLat ∈ [s0, s1]` (tucked inner rim -> flat broad face -> rolled outer edge)
+      const sMid = (sh.s0 + sh.s1) * 0.5;
+      const ringDefs: Array<{ sLat: number; thickOff: number }> = [
+        { sLat: sh.s0, thickOff: -0.0045 * sH },
+        { sLat: sh.s0, thickOff: 0 },
+        { sLat: sMid, thickOff: 0.0012 * sH },
+        { sLat: sh.s1, thickOff: 0.0018 * sH },
+        { sLat: sh.s1, thickOff: -0.0040 * sH },
+      ];
 
       const starts: number[] = [];
       for (const rg of ringDefs) {
         starts.push(steelPrim.pos.length / 3);
         for (let k = 0; k <= archSegs; k++) {
           const u = k / archSegs;
-          const archAng = (u - 0.5) * 2 * sh.archHalf;
-          // Keep full crisp squared-off rectangular plate thickness right to ±archHalf (no pinched oval tips!)
-          const { p, n } = evalArchPos(rg.tilt, archAng, rg.rAdd, rg.zAdd);
+          const archU = (u - 0.5) * 2; // -1 (rear tip) -> 0 (top) -> +1 (front tip)
+          const { p, n } = evalSurfWithNorm(rg.sLat, archU, rg.thickOff);
           pushVertex(
             steelPrim,
             p,
             n,
-            u * 1.5,
-            si * 0.25 + ((rg.tilt - t0) / Math.max(0.05, t1 - t0)) * 0.25,
+            u * 1.6,
+            si * 0.25 + ((rg.sLat - sh.s0) / Math.max(0.05, sh.s1 - sh.s0)) * 0.25,
             j,
             w
           );
         }
       }
-      // Outward-facing right-handed winding (`+eR` on BOTH left & right shoulders!)
+      // Strictly outward right-handed winding proven at rear, top, and front on BOTH shoulders!
       for (let r = 0; r < ringDefs.length - 1; r++) {
         const a0 = starts[r];
         const b0 = starts[r + 1];
@@ -4313,8 +4397,8 @@ function appendCorbridgeCascadingHumeralia(
         }
       }
 
-      // Rolled golden-brass rim edging framing the overhanging lower edge AND both squared front/back terminal tips!
-      const trimR = 0.0032 * sH;
+      // Rolled golden-brass rim edging framing every plate's outer edge, inner edge (on Shingle 0!), and squared front/back ends!
+      const trimR = 0.0033 * sH;
       const pushBrassStripAlong = (samples: Array<{ p: Vec3; n: Vec3 }>) => {
         if (samples.length < 2) return;
         const bStart = trimPrim.pos.length / 3;
@@ -4326,7 +4410,7 @@ function appendCorbridgeCascadingHumeralia(
           const side = v3Norm(v3Cross(tan, nrm));
           const u = i / (samples.length - 1);
           pushVertex(trimPrim, v3Add(samples[i].p, v3Scale(side, -trimR)), nrm, u * 2, 0, j, w);
-          pushVertex(trimPrim, v3Add(samples[i].p, v3Scale(nrm, trimR * 0.7)), nrm, u * 2, 0.5, j, w);
+          pushVertex(trimPrim, v3Add(samples[i].p, v3Scale(nrm, trimR * 0.72)), nrm, u * 2, 0.5, j, w);
           pushVertex(trimPrim, v3Add(samples[i].p, v3Scale(side, trimR)), nrm, u * 2, 1, j, w);
         }
         for (let i = 0; i < samples.length - 1; i++) {
@@ -4336,33 +4420,39 @@ function appendCorbridgeCascadingHumeralia(
           trimPrim.indices.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
         }
       };
-      // Lower overhanging rim brass edging
-      const lowRim: Array<{ p: Vec3; n: Vec3 }> = [];
+
+      // Outer stepped edge brass border on all 4 shingles
+      const outerRim: Array<{ p: Vec3; n: Vec3 }> = [];
       for (let k = 0; k <= archSegs; k++) {
-        const u = k / archSegs;
-        const archAng = (u - 0.5) * 2 * sh.archHalf;
-        lowRim.push(evalArchPos(t1, archAng, 0.0028 * sH, 0.0022 * sH));
+        outerRim.push(evalSurfWithNorm(sh.s1, (k / archSegs - 0.5) * 2, 0.0024 * sH));
       }
-      pushBrassStripAlong(lowRim);
-      // Front & Back squared-off terminal end brass edging (making every stair-stepped corner gleam crisply!)
-      for (const endAng of [-sh.archHalf, sh.archHalf] as const) {
+      pushBrassStripAlong(outerRim);
+      // Inner long edge brass border on Shingle 0 (matching the crisp brass-framed broad plate in the museum photo!)
+      if (si === 0) {
+        const innerRim: Array<{ p: Vec3; n: Vec3 }> = [];
+        for (let k = 0; k <= archSegs; k++) {
+          innerRim.push(evalSurfWithNorm(sh.s0, (k / archSegs - 0.5) * 2, 0.0024 * sH));
+        }
+        pushBrassStripAlong(innerRim);
+      }
+      // Squared-off front & rear bottom tip brass edging on all 4 shingles!
+      for (const endU of [-1, 1] as const) {
         const endRim: Array<{ p: Vec3; n: Vec3 }> = [];
         for (let m = 0; m <= 5; m++) {
-          const tm = t0 + (t1 - t0) * (m / 5);
-          endRim.push(evalArchPos(tm, endAng, 0.0028 * sH, 0.0022 * sH));
+          const sm = sh.s0 + (sh.s1 - sh.s0) * (m / 5);
+          endRim.push(evalSurfWithNorm(sm, endU, 0.0024 * sH));
         }
         pushBrassStripAlong(endRim);
       }
 
-      // Crisp dark AO overlap crevice strip directly underneath each overhanging shoulder lame's lower lip!
+      // Crisp dark matte AO overlap crevice tucked directly underneath each overhanging plate's outer lip!
       if (crevicePrim && si < shingles.length - 1) {
         const cStart = crevicePrim.pos.length / 3;
-        for (const [dt, dr] of [[0, -0.0012 * sH], [0.068, -0.0044 * sH]] as Array<[number, number]>) {
+        for (const [ds, dr] of [[0, -0.0014 * sH], [0.022, -0.0048 * sH]] as Array<[number, number]>) {
           for (let k = 0; k <= archSegs; k++) {
-            const u = k / archSegs;
-            const archAng = (u - 0.5) * 2 * sh.archHalf;
-            const { p, n } = evalArchPos(t1 + dt, archAng, dr, dr * 0.6);
-            pushVertex(crevicePrim, p, n, u, 0.5, j, w);
+            const archU = (k / archSegs - 0.5) * 2;
+            const { p, n } = evalSurfWithNorm(sh.s1 + ds, archU, dr);
+            pushVertex(crevicePrim, p, n, k / archSegs, 0.5, j, w);
           }
         }
         const cs = archSegs + 1;
@@ -4373,14 +4463,13 @@ function appendCorbridgeCascadingHumeralia(
         }
       }
 
-      const midTilt = (t0 + t1) * 0.5;
       if (si === 0) {
-        // Shingle 0 (broad primary upper shoulder guard):
-        // (1) Prominent ornate cast-brass LOBATE (butterfly) hinge squarely on BOTH rear & front upper faces!
-        for (const hAng of [-0.88, 0.88] as const) {
-          const { p, n } = evalArchPos(midTilt, hAng, 0.0032 * sH, 0.0028 * sH);
-          const { p: pArch } = evalArchPos(midTilt, hAng + 0.06, 0.0032 * sH, 0.0028 * sH);
-          const uUp = v3Norm(v3Sub(pArch, p));
+        // Shingle 0 (broad primary shoulder arch):
+        // (1) Prominent ornate cast-brass LOBATE (butterfly) hinges squarely on BOTH rear & front upper slopes!
+        for (const hU of [-0.42, 0.42] as const) {
+          const { p, n } = evalSurfWithNorm(sMid, hU, 0.0026 * sH);
+          const pNext = evalSurf(sMid, hU + (hU < 0 ? 0.05 : -0.05), 0.0026 * sH);
+          const uUp = v3Norm(v3Sub(pNext, p));
           const uRight = v3Norm(v3Cross(uUp, n));
           appendBrassLobateHinge(
             trimPrim,
@@ -4388,41 +4477,40 @@ function appendCorbridgeCascadingHumeralia(
             uRight,
             uUp,
             n,
-            0.030 * sH,
-            0.044 * sH,
+            0.032 * sH,
+            0.046 * sH,
             0.0056 * sH,
-            clIdx,
-            0.80,
-            uaIdx
+            sp3Idx,
+            0.58,
+            clIdx
           );
         }
-        // (2) Sculpted circular brass decorative ROSETTE BOSS centered cleanly below each lobate hinge (rear & front!)
-        for (const rAng of [-1.20, 1.20] as const) {
-          const { p, n } = evalArchPos(midTilt, rAng, 0.0032 * sH, 0.0028 * sH);
-          const { p: pArch } = evalArchPos(midTilt, rAng + 0.05, 0.0032 * sH, 0.0028 * sH);
-          const uUp = v3Norm(v3Sub(pArch, p));
+        // (2) Sculpted circular brass decorative ROSETTE BOSS centered squarely beneath each lobate hinge (rear & front!)
+        for (const rU of [-0.68, 0.68] as const) {
+          const { p, n } = evalSurfWithNorm(sMid, rU, 0.0026 * sH);
+          const pNext = evalSurf(sMid, rU + (rU < 0 ? 0.05 : -0.05), 0.0026 * sH);
+          const uUp = v3Norm(v3Sub(pNext, p));
           const uRight = v3Norm(v3Cross(uUp, n));
-          // Flat beaded rosette outer washer + raised central circular dome stud
-          appendOrientedBox(trimPrim, p, uRight, uUp, n, 0.016 * sH, 0.016 * sH, 0.0044 * sH, clIdx, 0.80, uaIdx);
+          appendOrientedBox(trimPrim, p, uRight, uUp, n, 0.0165 * sH, 0.0165 * sH, 0.0042 * sH, sp3Idx, 0.58, clIdx);
           appendEllipsoid(
             trimPrim,
             v3Add(p, v3Scale(n, 0.0030 * sH)),
-            0.0072 * sH,
-            0.0072 * sH,
-            0.0072 * sH,
+            0.0074 * sH,
+            0.0074 * sH,
+            0.0074 * sH,
+            sp3Idx,
             clIdx,
-            uaIdx,
-            0.80,
+            0.58,
             7,
             5
           );
         }
       } else {
-        // Outer cascading arches (`Shingles 1..3`): paired small flat-peened brass strap rivets (hidden underside leather straps!)
+        // Outer cascading arches (`Shingles 1..3`): small flat-peened brass strap rivets marking hidden underside leather straps!
         const rivetBone = sh.uaW >= 0.5 ? uaIdx : clIdx;
-        for (const rAng of [-0.52, 0.52] as const) {
-          const { p } = evalArchPos(midTilt, rAng, 0.0026 * sH, 0.0020 * sH);
-          appendEllipsoid(trimPrim, p, 0.0036 * sH, 0.0036 * sH, 0.0036 * sH, rivetBone, rivetBone, 1, 6, 5);
+        for (const rU of [-0.46, 0.46] as const) {
+          const { p } = evalSurfWithNorm(sMid, rU, 0.0024 * sH);
+          appendEllipsoid(trimPrim, p, 0.0034 * sH, 0.0034 * sH, 0.0034 * sH, rivetBone, rivetBone, 1, 6, 5);
         }
       }
     }
@@ -6443,8 +6531,8 @@ function buildMakeHumanConformalCharacter(
         const armorSteelPrim = makePrim(
           "layered_steel_armor",
           [1, 1, 1, 1],
-          0.84,
-          0.28,
+          0.78,
+          0.34,
           true,
           primaryTex
         );
@@ -8521,7 +8609,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 46,
+      v: 48,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
