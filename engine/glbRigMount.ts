@@ -703,14 +703,25 @@ function finalizeMountedPrimitives(
       weights[v * 4 + 3] = 0;
     }
 
+    // Rule 5 / Wearable PBR hygiene: artist exports frequently tag feather crests, horsehair plumes, and fur
+    // trims with `alphaMode: "BLEND"` (depthWrite=false), causing ghostly translucent plumes against bright skies!
+    // Promote non-glass wearable BLEND materials to crisp alpha-tested `MASK` (depthWrite=true) automatically!
+    const isTransparentGlassMat = /\b(glass|lens|visor|crystal|gem|water|ice|hologram|transparent)\b/i.test(p.name);
+    const resolvedAlphaMode =
+      p.alphaMode === "BLEND" && !isTransparentGlassMat ? "MASK" : p.alphaMode;
+    const resolvedAlphaCutoff =
+      p.alphaMode === "BLEND" && !isTransparentGlassMat
+        ? 0.35
+        : p.alphaCutoff;
+
     const built: MountedGlbPrimitive = {
       name: `${namePrefix}_${idx}_${p.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 28)}`,
       baseColor: p.baseColor,
       metallic: p.metallic,
       roughness: p.roughness,
       doubleSided: p.doubleSided,
-      ...(p.alphaMode ? { alphaMode: p.alphaMode } : {}),
-      ...(p.alphaCutoff !== undefined ? { alphaCutoff: p.alphaCutoff } : {}),
+      ...(resolvedAlphaMode ? { alphaMode: resolvedAlphaMode } : {}),
+      ...(resolvedAlphaCutoff !== undefined ? { alphaCutoff: resolvedAlphaCutoff } : {}),
       ...(p.baseColorImg ? { baseColorPng: p.baseColorImg, baseColorMime: p.baseColorMime } : {}),
       ...(p.normalImg ? { normalPng: p.normalImg, normalMime: p.normalMime } : {}),
       ...(p.metallicRoughnessImg

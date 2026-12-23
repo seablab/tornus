@@ -941,9 +941,9 @@ export function createHumanoid(
     const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
     const hs = (rig.heightMeters || baseHeight) / 1.78;
     if (rig.source === "makehuman-cc0") {
-      // Exact measured post-curl closed-fist ring centroid in MakeHuman `hand_r` local coordinates
-      // (computed directly from curled middle_02/middle_03/thumb_03/palm loop — palm faces +X!).
-      weaponMount.position.set(0.0 * hs, -0.065 * hs, 0.070 * hs);
+      // Exact measured post-curl C-grip cylinder center in MakeHuman `hand_r` local coordinates
+      // (all 4 curled fingers wrap around this axis at r = 1.6..1.9 cm while the thumb locks across the front!).
+      weaponMount.position.set(-0.0119 * hs, -0.0731 * hs, 0.0680 * hs);
       if (isUprightProp) {
         weaponMount.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), makeHumanFistGripAxis);
       } else {

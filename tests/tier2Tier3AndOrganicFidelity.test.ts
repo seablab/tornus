@@ -1680,4 +1680,48 @@ test("Seam-safe topological erosion, canonical head landmarks, anatomical finger
   assert.equal(badUvSeam.passed, false, "Collapsed skin UV seam control MUST fail!");
   assert.ok((badUvSeam.maxSkinUvJump ?? 0) > 0.5, "Expected large UV edge jump measured");
   assert.ok(badUvSeam.issues.some((i) => /UV seam collapse/i.test(i)), "Expected explicit UV seam collapse issue");
+
+  // 6. High-detail bone preservation in decimatePrimitiveForLod (mid LOD MUST keep hand/finger vertices unwelded!)
+  const denseHand: {
+    name: string;
+    pos: number[];
+    norm: number[];
+    uv: number[];
+    joints: number[];
+    weights: number[];
+    indices: number[];
+  } = { name: "skin", pos: [], norm: [], uv: [], joints: [], weights: [], indices: [] };
+  // Build a connected 15x15 dense hand patch (2 mm spacing, 392 tris, bone 13) + connected 15x15 torso patch (4 cm spacing, 392 tris, bone 2)
+  const addConnectedGrid = (cols: number, rows: number, step: number, y0: number, bone: number) => {
+    const startV = denseHand.pos.length / 3;
+    for (let r = 0; r <= rows; r++) {
+      for (let c = 0; c <= cols; c++) {
+        denseHand.pos.push(c * step, y0 + r * step, 0);
+        denseHand.norm.push(0, 0, 1);
+        denseHand.uv.push(0.5, 0.5);
+        denseHand.joints.push(bone, 0, 0, 0);
+        denseHand.weights.push(1, 0, 0, 0);
+      }
+    }
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const a = startV + r * stride + c;
+        denseHand.indices.push(a, a + 1, a + stride + 1, a, a + stride + 1, a + stride);
+      }
+    }
+  };
+  addConnectedGrid(14, 14, 0.002, 0.0, 13); // 392 hand triangles inside 2.8 cm (smaller than coarse 1.7 cm mid LOD grid!)
+  addConnectedGrid(14, 14, 0.12, 0.5, 2);   // 392 torso triangles spanning 1.68 m extent
+  const midCollapsed = decimatePrimitiveForLod(denseHand, "mid");
+  const midPreserved = decimatePrimitiveForLod(denseHand, "mid", { preserveBones: new Set([13]) });
+  const countBone13Tris = (p: typeof denseHand) => {
+    let n = 0;
+    for (let i = 0; i + 2 < p.indices.length; i += 3) {
+      if (p.joints[p.indices[i] * 4] === 13) n++;
+    }
+    return n;
+  };
+  assert.ok(countBone13Tris(midCollapsed) < 120, `Unprotected 2mm hand triangles should collapse under coarse grid (got ${countBone13Tris(midCollapsed)})`);
+  assert.equal(countBone13Tris(midPreserved), 392, "preserveBones MUST keep 100% of hand/finger triangles intact on mid LOD!");
 });

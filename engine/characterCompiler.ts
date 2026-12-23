@@ -4274,6 +4274,10 @@ function computeMakeHumanFingerCurlDeltas(
 
   // Knuckle flexion axis: pinky->index on right hand, index->pinky on left hand so +rad ALWAYS curls inward to palm!
   const knuckleAxis = v3Norm(side === "r" ? v3Sub(idx1, pnk1) : v3Sub(pnk1, idx1));
+  const handJoint = jointPos(`hand_${side}`) ?? body.boneWorldPos[side === "r" ? "hand_r" : "hand_l"];
+  const handDir = v3Norm(v3Sub(mid1, handJoint));
+  // Palmar inward normal (+rad around knuckleAxis moves handDir into +palmNormal!)
+  const palmNormal = v3Norm(v3Cross(knuckleAxis, handDir));
 
   type FingerDef = {
     names: [string, string, string];
@@ -4292,22 +4296,35 @@ function computeMakeHumanFingerCurlDeltas(
       names: [`${fname}_01_${side}`, `${fname}_02_${side}`, `${fname}_03_${side}`],
       pivots: [p1, p2, p3],
       axis: knuckleAxis,
-      // Progressive anatomical fist curl (MCP ~66°, PIP ~82°, DIP ~55°)
-      angles: fname === "index" ? [1.10, 1.38, 0.90] : [1.18, 1.44, 0.95],
+      // Anatomical C-shaped cylindrical weapon wrap (~165° total) leaving a clean 2.6 cm grip cavity for sword/rifle handles!
+      angles: fname === "index" ? [0.88, 1.14, 0.78] : [0.92, 1.18, 0.82],
     });
   }
 
   const th1 = jointPos(`thumb_01_${side}`);
   const th2 = jointPos(`thumb_02_${side}`);
   const th3 = jointPos(`thumb_03_${side}`);
-  if (th1 && th2 && th3) {
-    // Thumb opposition axis: cross(thumbDir, towardMiddleKnuckle) so +rad ALWAYS swings thumb across the palm!
-    const thumbAxis = v3Norm(v3Cross(v3Sub(th2, th1), v3Sub(mid1, th1)));
+  const mid2 = jointPos(`middle_02_${side}`);
+  if (th1 && th2 && th3 && mid2) {
+    // Orient thumb opposition axis directly from thumb toward curled middle finger (+palmNormal side!) so the thumb
+    // wraps ACROSS the front of the handle rather than swinging backward behind the hand!
+    const curledMid2 = rotatePointAroundAxis(mid2, mid1, knuckleAxis, 0.92);
+    const thumbDir = v3Sub(th2, th1);
+    const toFrontLock = v3Sub(curledMid2, th1);
+    let thumbAxis = v3Norm(v3Cross(thumbDir, toFrontLock));
+    // Verify +rad moves thumb tip closer to curledMid2 (flip axis if needed!)
+    const testPos = rotatePointAroundAxis(th3, th1, thumbAxis, 0.45);
+    const testNeg = rotatePointAroundAxis(th3, th1, thumbAxis, -0.45);
+    const dPos = Math.hypot(...v3Sub(testPos, curledMid2));
+    const dNeg = Math.hypot(...v3Sub(testNeg, curledMid2));
+    if (dNeg < dPos) {
+      thumbAxis = [-thumbAxis[0], -thumbAxis[1], -thumbAxis[2]];
+    }
     fingers.push({
       names: [`thumb_01_${side}`, `thumb_02_${side}`, `thumb_03_${side}`],
       pivots: [th1, th2, th3],
       axis: thumbAxis,
-      angles: [0.68, 0.66, 0.52],
+      angles: [0.58, 0.56, 0.42],
     });
   }
 
@@ -5464,6 +5481,56 @@ function buildMakeHumanConformalCharacter(
         ensureSkin(v1, base.uvs[(i0 + 1) * 2], base.uvs[(i0 + 1) * 2 + 1]),
         ensureSkin(v2, base.uvs[(i0 + 2) * 2], base.uvs[(i0 + 2) * 2 + 1])
       );
+    }
+  }
+
+  // Recompute welded smooth normals on all curled hand/finger vertices (shared across UV seams via `origToSkinIndices`)
+  // so bent fingers shade smoothly like real skin instead of carrying flat open-hand normals!
+  if ((bakedCurlR > 0.05 || bakedCurlL > 0.05) && skinPrim.indices.length >= 3) {
+    const skinVertToOrig = new Int32Array(Math.floor(skinPrim.pos.length / 3)).fill(-1);
+    for (const [ov, list] of origToSkinIndices.entries()) {
+      for (const li of list) skinVertToOrig[li] = ov;
+    }
+    const handNormAcc = new Map<number, [number, number, number]>();
+    for (let i = 0; i + 2 < skinPrim.indices.length; i += 3) {
+      const a = skinPrim.indices[i];
+      const b = skinPrim.indices[i + 1];
+      const c = skinPrim.indices[i + 2];
+      const oa = skinVertToOrig[a];
+      const ob = skinVertToOrig[b];
+      const oc = skinVertToOrig[c];
+      if (
+        !fingerDeltasR.has(oa) && !fingerDeltasR.has(ob) && !fingerDeltasR.has(oc) &&
+        !fingerDeltasL.has(oa) && !fingerDeltasL.has(ob) && !fingerDeltasL.has(oc)
+      ) {
+        continue;
+      }
+      const ax = skinPrim.pos[b * 3] - skinPrim.pos[a * 3];
+      const ay = skinPrim.pos[b * 3 + 1] - skinPrim.pos[a * 3 + 1];
+      const az = skinPrim.pos[b * 3 + 2] - skinPrim.pos[a * 3 + 2];
+      const bx = skinPrim.pos[c * 3] - skinPrim.pos[a * 3];
+      const by = skinPrim.pos[c * 3 + 1] - skinPrim.pos[a * 3 + 1];
+      const bz = skinPrim.pos[c * 3 + 2] - skinPrim.pos[a * 3 + 2];
+      const nx = ay * bz - az * by;
+      const ny = az * bx - ax * bz;
+      const nz = ax * by - ay * bx;
+      for (const ov of [oa, ob, oc]) {
+        if (ov < 0) continue;
+        const cur = handNormAcc.get(ov);
+        if (cur) { cur[0] += nx; cur[1] += ny; cur[2] += nz; }
+        else handNormAcc.set(ov, [nx, ny, nz]);
+      }
+    }
+    for (const [ov, acc] of handNormAcc.entries()) {
+      if (!fingerDeltasR.has(ov) && !fingerDeltasL.has(ov)) continue;
+      const l = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+      const list = origToSkinIndices.get(ov);
+      if (!list) continue;
+      for (const li of list) {
+        skinPrim.norm[li * 3] = acc[0] / l;
+        skinPrim.norm[li * 3 + 1] = acc[1] / l;
+        skinPrim.norm[li * 3 + 2] = acc[2] / l;
+      }
     }
   }
 
@@ -6897,7 +6964,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 35,
+      v: 36,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
@@ -7024,9 +7091,18 @@ export class TornusCharacterCompiler {
       primitives = buildProceduralFallbackPrimitives(req, style, boneWorldPos);
     }
 
-    // Apply silhouette-preserving mesh LOD decimation when `mid` (Fast mode) or `crowd` is requested
+    // Apply silhouette-preserving mesh LOD decimation when `mid` (Fast mode) or `crowd` is requested,
+    // strictly preserving high-detail anatomical hand/finger, head/face, and foot/toe vertices on `mid` LOD!
     if (lod !== "hero") {
-      primitives = primitives.map((p) => decimatePrimitiveForLod(p, lod));
+      const preserveBones =
+        lod === "mid"
+          ? new Set<number>(
+              (["head", "hand_l", "hand_r", "foot_l", "foot_r", "ball_l", "ball_r"] as const)
+                .map((bn) => UNIVERSAL_SKELETON_BONES.indexOf(bn))
+                .filter((i) => i >= 0)
+            )
+          : undefined;
+      primitives = primitives.map((p) => decimatePrimitiveForLod(p, lod, { preserveBones }));
     }
 
     const pelvisLocalPos = v3Sub(boneWorldPos.pelvis, boneWorldPos.Root);

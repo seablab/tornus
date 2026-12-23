@@ -30,7 +30,11 @@ export interface DecimatablePrimitive {
  */
 export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
   prim: T,
-  lod: CharacterLodLevel
+  lod: CharacterLodLevel,
+  opts?: {
+    /** Bone indices whose high-detail anatomy (e.g. hands/fingers, face, toes) must NEVER be collapsed by coarse spatial grid clustering! */
+    preserveBones?: ReadonlySet<number>;
+  }
 ): T {
   if (lod === "hero") return prim;
   const vCount = Math.floor(prim.pos.length / 3);
@@ -99,19 +103,41 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
   const oldToNew = new Int32Array(vCount);
   const clusterList: ClusterAccum[] = [];
 
+  const preserveBones = lod === "mid" ? opts?.preserveBones : undefined;
+
   for (let v = 0; v < vCount; v++) {
     const x = prim.pos[v * 3];
     const y = prim.pos[v * 3 + 1];
     const z = prim.pos[v * 3 + 2];
-    const useInv = lod === "mid" && isBoundaryVert[v] ? invBoundaryCell : invCell;
-    const gx = Math.floor((x - minX) * useInv);
-    const gy = Math.floor((y - minY) * useInv);
-    const gz = Math.floor((z - minZ) * useInv);
-    // Bucket UV island coarsely (6 bins) and separate boundary seams from interior clusters on `mid` LOD
-    const ub = Math.floor((prim.uv[v * 2] || 0) * 6);
-    const vb = Math.floor((prim.uv[v * 2 + 1] || 0) * 6);
-    const bFlag = lod === "mid" ? isBoundaryVert[v] : 0;
-    const key = `${bFlag}_${gx}_${gy}_${gz}_${ub}_${vb}`;
+    let key: string;
+    let keepExact = false;
+    if (preserveBones && preserveBones.size > 0) {
+      let bestBone = -1;
+      let bestW = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = prim.weights[v * 4 + k] || 0;
+        if (w > bestW) {
+          bestW = w;
+          bestBone = prim.joints[v * 4 + k] || 0;
+        }
+      }
+      if (bestW >= 0.35 && preserveBones.has(bestBone)) {
+        keepExact = true;
+      }
+    }
+    if (keepExact) {
+      key = `exact_${v}`;
+    } else {
+      const useInv = lod === "mid" && isBoundaryVert[v] ? invBoundaryCell : invCell;
+      const gx = Math.floor((x - minX) * useInv);
+      const gy = Math.floor((y - minY) * useInv);
+      const gz = Math.floor((z - minZ) * useInv);
+      // Bucket UV island coarsely (6 bins) and separate boundary seams from interior clusters on `mid` LOD
+      const ub = Math.floor((prim.uv[v * 2] || 0) * 6);
+      const vb = Math.floor((prim.uv[v * 2 + 1] || 0) * 6);
+      const bFlag = lod === "mid" ? isBoundaryVert[v] : 0;
+      key = `${bFlag}_${gx}_${gy}_${gz}_${ub}_${vb}`;
+    }
 
     let acc = clusters.get(key);
     if (!acc) {
