@@ -14,6 +14,7 @@ import {
 } from "../engine/assetBridge";
 import {
   auditCompiledCharacterFidelity,
+  encodeGlb20,
   encodeRgbaToPng,
   erodeCoveredBodyVertices,
   fitMhcloCommunityAssetToBody,
@@ -1724,4 +1725,109 @@ test("Seam-safe topological erosion, canonical head landmarks, anatomical finger
   };
   assert.ok(countBone13Tris(midCollapsed) < 120, `Unprotected 2mm hand triangles should collapse under coarse grid (got ${countBone13Tris(midCollapsed)})`);
   assert.equal(countBone13Tris(midPreserved), 392, "preserveBones MUST keep 100% of hand/finger triangles intact on mid LOD!");
+
+  // 7. Embedded morphed post-curl `weapon_socket_r` child node under `hand_r` (with full 3-axis orthonormal basis!)
+  const gripJsonLen = gripGlb.readUInt32LE(12);
+  const gripGltf = JSON.parse(gripGlb.subarray(20, 20 + gripJsonLen).toString("utf-8")) as {
+    nodes: Array<{ name?: string; translation?: number[]; rotation?: number[]; children?: number[] }>;
+    skins: Array<{ joints: number[] }>;
+  };
+  const handRIdx = gripGltf.nodes.findIndex((n) => n.name === "hand_r");
+  const socketRIdx = gripGltf.nodes.findIndex((n) => n.name === "weapon_socket_r");
+  assert.ok(handRIdx >= 0 && socketRIdx >= 0, "Expected compiled character GLB to embed weapon_socket_r node");
+  assert.ok(
+    gripGltf.nodes[handRIdx].children?.includes(socketRIdx),
+    "Expected weapon_socket_r to be a direct child of hand_r"
+  );
+  assert.ok(
+    !gripGltf.skins[0].joints.includes(socketRIdx),
+    "weapon_socket_r MUST NOT inflate the 23-bone skin.joints array"
+  );
+  const sockT = gripGltf.nodes[socketRIdx].translation ?? [];
+  const sockQ = gripGltf.nodes[socketRIdx].rotation ?? [];
+  assert.equal(sockT.length, 3);
+  assert.equal(sockQ.length, 4);
+  const sockDist = Math.hypot(sockT[0], sockT[1], sockT[2]);
+  const sockQLen = Math.hypot(sockQ[0], sockQ[1], sockQ[2], sockQ[3]);
+  assert.ok(sockDist >= 0.04 && sockDist <= 0.14, `Expected realistic hand_r->grip socket distance (4..14 cm), got ${sockDist}`);
+  assert.ok(Math.abs(sockQLen - 1.0) < 1e-4, `Expected unit-length socket quaternion, got |q|=${sockQLen}`);
+
+  // 8. Rule 1 Sub-Mesh Vetting: mountGlbHelmetToHead strips low-poly (<1200-tri) alpha-card plume fins off >=3000-tri metal helmets!
+  const makeTestHelmetPrim = (name: string, tris: number, alphaMode?: "BLEND" | "MASK") => {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const uv: number[] = [];
+    const joints: number[] = [];
+    const weights: number[] = [];
+    const indices: number[] = [];
+    const cols = alphaMode ? 12 : 60;
+    const rows = Math.max(2, Math.ceil(tris / (cols * 2)));
+    for (let r = 0; r <= rows; r++) {
+      const phi = (r / rows) * Math.PI * 0.65;
+      for (let c = 0; c <= cols; c++) {
+        const th = (c / cols) * Math.PI * 2;
+        const rad = alphaMode ? 0.01 : 0.11;
+        const yOff = alphaMode ? 0.14 + (r / rows) * 0.12 : Math.cos(phi) * 0.11;
+        pos.push(Math.sin(phi) * Math.cos(th) * rad, yOff, Math.sin(phi) * Math.sin(th) * (alphaMode ? 0.12 : 0.12));
+        norm.push(0, 1, 0);
+        uv.push(c / cols, r / rows);
+        joints.push(0, 0, 0, 0);
+        weights.push(1, 0, 0, 0);
+      }
+    }
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const a = r * stride + c;
+        indices.push(a, a + 1, a + stride + 1, a, a + stride + 1, a + stride);
+      }
+    }
+    return {
+      name,
+      baseColor: [0.75, 0.78, 0.82, 1] as [number, number, number, number],
+      metallic: alphaMode ? 0.0 : 0.8,
+      roughness: alphaMode ? 0.9 : 0.35,
+      ...(alphaMode ? { alphaMode } : {}),
+      pos,
+      norm,
+      uv,
+      joints,
+      weights,
+      indices,
+    };
+  };
+  const zeroBones = Object.fromEntries(
+    ["Root", "pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head",
+     "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l", "clavicle_r", "upperarm_r", "lowerarm_r", "hand_r",
+     "thigh_l", "calf_l", "foot_l", "ball_l", "thigh_r", "calf_r", "foot_r", "ball_r"].map((b) => [b, [0, 0, 0]])
+  ) as any;
+  const syntheticHelmet = encodeGlb20({
+    name: "SyntheticCrestedHelmet",
+    primitives: [
+      makeTestHelmetPrim("SculptedHelmetBowl", 3400),
+      makeTestHelmetPrim("LowResCardboardCrest", 180, "BLEND"),
+    ],
+    boneWorldPos: zeroBones,
+    animations: [],
+  });
+  const mountedSynth = mountGlbHelmetToHead(syntheticHelmet.glb, {
+    headBoneIndex: 6,
+    skullMinX: -0.085,
+    skullMaxX: 0.085,
+    cranialMinX: -0.075,
+    cranialMaxX: 0.075,
+    skullMinZ: -0.10,
+    skullForeheadZ: 0.10,
+    skullEyeY: 1.66,
+    browRidgeY: 1.68,
+    skullCrownY: 1.78,
+    skullChinY: 1.56,
+    heightScale: 1.0,
+    desiredCrestStyle: "transverse_arch",
+  });
+  assert.equal(mountedSynth.ok, true);
+  assert.equal(mountedSynth.strippedLowResCrest, true, "Expected <1200-tri BLEND cardboard crest to be stripped off >=3000-tri helmet bowl");
+  assert.equal(mountedSynth.primitives.length, 1, "Expected only the sculpted opaque metal helmet bowl to remain");
+  assert.equal(mountedSynth.primitives[0].alphaMode, undefined, "Expected remaining mounted helmet primitive to be opaque");
+  assert.ok(mountedSynth.crownTopY > 1.78 && mountedSynth.bowlRx > 0.07, `Expected valid crownTopY & bowlRx, got ${mountedSynth.crownTopY} / ${mountedSynth.bowlRx}`);
 });

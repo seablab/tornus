@@ -494,6 +494,99 @@ function generateHammeredMetalNormalPng(): Buffer {
 }
 
 /**
+ * Generate a seamless 256×256 directional horsehair PBR texture pair (diffuse + tangent-space normal PNGs)
+ * for sculpted 3D helmet crests (`crista transversa` / longitudinal plumes): deep root AO inside the bronze
+ * crest trough (`v = 0`), dense multi-scale combed vertical hair locks & individual horsehair fibers, and
+ * rich weathered bristle tips (`v = 1`).
+ */
+function generateHorsehairCrestPbrPngs(hexColor: string): { diffuse: Buffer; normal: Buffer } {
+  const size = 256;
+  // Clamp over-bright/pink tints toward authentic historical Roman madder crimson when red-dominant
+  const [rawR, rawG, rawB] = hexToRgb255(hexColor, "#8c1717");
+  const isReddish = rawR > rawG * 1.45 && rawR > rawB * 1.45;
+  const br = isReddish ? Math.min(rawR, 152) : rawR;
+  const bg = isReddish ? Math.min(rawG, 28) : rawG;
+  const bb = isReddish ? Math.min(rawB, 26) : rawB;
+
+  const twoPi = Math.PI * 2;
+  const diffRgba = new Uint8Array(size * size * 4);
+  const heightField = new Float32Array(size * size);
+
+  // Precompute per-column fibrous strand seeds so every pixel column represents coherent combed vertical hair strands!
+  const colFine = new Float32Array(size);
+  const colMed = new Float32Array(size);
+  const colClump = new Float32Array(size);
+  for (let x = 0; x < size; x++) {
+    const tx = x / size;
+    colFine[x] = (hash2d(x, 3, 101) - 0.5) * 0.36 + (hash2d(x >> 1, 7, 211) - 0.5) * 0.22;
+    colMed[x] = Math.sin(tx * twoPi * 32 + hash2d(x >> 2, 11, 307) * 0.7) * 0.14;
+    colClump[x] =
+      Math.sin(tx * twoPi * 10) * 0.13 +
+      Math.cos(tx * twoPi * 19 + 0.8) * 0.08;
+  }
+
+  for (let y = 0; y < size; y++) {
+    // glTF V=0 is bottom (root clamped in bronze trough), V=1 is top (feathered bristle tips); image row y=0 is top (V=1)!
+    const v = 1 - y / (size - 1);
+    // Root ambient occlusion deep inside the crest box -> rich mid-shaft sheen -> subtly sun-warmed bristle tips
+    const rootAo = 0.38 + 0.62 * Math.pow(clamp(v * 1.35, 0, 1), 0.72);
+    const tipWarm = Math.pow(clamp((v - 0.65) / 0.35, 0, 1), 1.4) * 0.16;
+    // Slight combed lateral wave down the strand length so fibers look organically grown, never stiff vertical barcodes
+    const waveShift = Math.sin(v * Math.PI * 2.2) * 2.6 + Math.cos(v * Math.PI * 4.5) * 1.1;
+
+    for (let x = 0; x < size; x++) {
+      const fx = ((x + waveShift) % size + size) % size;
+      const x0 = Math.floor(fx) % size;
+      const x1 = (x0 + 1) % size;
+      const frac = fx - Math.floor(fx);
+
+      const fine = colFine[x0] * (1 - frac) + colFine[x1] * frac;
+      const med = colMed[x0] * (1 - frac) + colMed[x1] * frac;
+      const clump = colClump[x0] * (1 - frac) + colClump[x1] * frac;
+      const microLen = (hash2d(x0, y >> 3, 409) - 0.5) * 0.08;
+      // Deeper crevices between hair locks near the tips where horsehair naturally separates into tufts
+      const tipSeparation = 0.65 + 0.55 * v;
+      const h = (clump * 0.55 + med * 0.30 + fine * 0.38) * tipSeparation;
+      heightField[y * size + x] = h;
+
+      const shade = rootAo * (0.94 + h * 0.88 + microLen);
+      const off = (y * size + x) * 4;
+      diffRgba[off] = clamp(Math.round((br + tipWarm * 55) * shade), 0, 255);
+      diffRgba[off + 1] = clamp(Math.round((bg + tipWarm * 18) * shade), 0, 255);
+      diffRgba[off + 2] = clamp(Math.round((bb + tipWarm * 10) * shade), 0, 255);
+      diffRgba[off + 3] = 255;
+    }
+  }
+
+  const normRgba = new Uint8Array(size * size * 4);
+  const strength = 2.35;
+  for (let y = 0; y < size; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(size - 1, y + 1);
+    for (let x = 0; x < size; x++) {
+      const xm = (x + size - 1) % size;
+      const xp = (x + 1) % size;
+      const dx = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dy = (heightField[yp * size + x] - heightField[ym * size + x]) * (strength * 0.35);
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const off = (y * size + x) * 4;
+      normRgba[off] = clamp(Math.round(((nx / len) * 0.5 + 0.5) * 255), 0, 255);
+      normRgba[off + 1] = clamp(Math.round(((ny / len) * 0.5 + 0.5) * 255), 0, 255);
+      normRgba[off + 2] = clamp(Math.round(((nz / len) * 0.5 + 0.5) * 255), 128, 255);
+      normRgba[off + 3] = 255;
+    }
+  }
+
+  return {
+    diffuse: encodeRgbaToPng(size, size, diffRgba),
+    normal: encodeRgbaToPng(size, size, normRgba),
+  };
+}
+
+/**
  * Palette-aware diffuse re-toning for multi-island tailored suit sheets (e.g., MakeHuman Community 1317):
  * re-tones the wool jacket/trousers island to `suitHex` while preserving woven micro-texture, optionally flattens
  * modern blue shirt pinstripes into plain ivory-white dress linen, and re-tones patterned bowties to solid silk!
@@ -601,6 +694,47 @@ function v3Dot(a: Vec3, b: Vec3): number {
 function v3Norm(a: Vec3): Vec3 {
   const l = Math.hypot(a[0], a[1], a[2]);
   return l > 1e-8 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 1, 0];
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** Convert a right-handed 3×3 orthonormal basis `[xAxis, yAxis, zAxis]` (columns) into a unit glTF quaternion `[x, y, z, w]`. */
+function mat3ColumnsToQuat(c0: Vec3, c1: Vec3, c2: Vec3): Quat {
+  const m00 = c0[0], m01 = c1[0], m02 = c2[0];
+  const m10 = c0[1], m11 = c1[1], m12 = c2[1];
+  const m20 = c0[2], m21 = c1[2], m22 = c2[2];
+  const trace = m00 + m11 + m22;
+  let x = 0, y = 0, z = 0, w = 1;
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1.0);
+    w = 0.25 / s;
+    x = (m21 - m12) * s;
+    y = (m02 - m20) * s;
+    z = (m10 - m01) * s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m00 - m11 - m22));
+    w = (m21 - m12) / s;
+    x = 0.25 * s;
+    y = (m01 + m10) / s;
+    z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m11 - m00 - m22));
+    w = (m02 - m20) / s;
+    x = (m01 + m10) / s;
+    y = 0.25 * s;
+    z = (m12 + m21) / s;
+  } else {
+    const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m22 - m00 - m11));
+    w = (m10 - m01) / s;
+    x = (m02 + m20) / s;
+    y = (m12 + m21) / s;
+    z = 0.25 * s;
+  }
+  const len = Math.hypot(x, y, z, w) || 1;
+  return [x / len, y / len, z / len, w / len];
 }
 
 function quatFromEulerXYZ(rx: number, ry: number, rz: number): Quat {
@@ -3859,84 +3993,239 @@ function appendContouredHelmet(
   }
 
   if (hg.crest === "transverse_arch" || hg.crest === "longitudinal_arch") {
-    const isTransverse = hg.crest === "transverse_arch";
-    const segArc = 20;
-    const radAxis = isTransverse ? bowlRx : bowlRz;
-    const thickHalf = 0.017 * sH;
-    const crestTall = 0.082 * sH;
-
-    for (const faceSign of [1, -1] as const) {
-      const boxStart = trimPrim.pos.length / 3;
-      const boxRings = 3;
-      for (let r = 0; r <= boxRings; r++) {
-        const rt = r / boxRings;
-        const rOff = -0.004 * sH + rt * 0.022 * sH;
-        const halfW = faceSign * (0.014 - rt * 0.002) * sH;
-        for (let k = 0; k <= segArc; k++) {
-          const u = k / segArc;
-          const ang = (u - 0.5) * Math.PI * 0.74;
-          const ax = Math.sin(ang) * (radAxis + rOff);
-          const ay = bowlY + Math.cos(ang) * (bowlRy + rOff);
-          const px = isTransverse ? ax : halfW;
-          const pz = isTransverse ? bowlCenterZ + halfW : bowlCenterZ + ax;
-          pushVertex(trimPrim, [px, ay, pz], [0, 0.5, faceSign * 0.8], u, rt, j, w);
-        }
-      }
-      const bs = segArc + 1;
-      for (let r = 0; r < boxRings; r++) {
-        for (let k = 0; k < segArc; k++) {
-          const a = boxStart + r * bs + k;
-          if (faceSign > 0) trimPrim.indices.push(a, a + bs, a + bs + 1, a, a + bs + 1, a + 1);
-          else trimPrim.indices.push(a, a + bs + 1, a + bs, a, a + 1, a + bs + 1);
-        }
-      }
-    }
-
-    const pRings = 6;
-    const pStart = plumePrim.pos.length / 3;
-    for (let k = 0; k <= segArc; k++) {
-      const u = k / segArc;
-      const ang = (u - 0.5) * Math.PI * 0.96;
-      const taper = Math.sin(u * Math.PI);
-      const localTall = crestTall * (0.28 + 0.72 * Math.pow(taper, 0.55));
-      const baseR = radAxis + 0.006 * sH;
-      const baseRy = bowlRy + 0.006 * sH;
-      const dirA = Math.sin(ang);
-      const dirY = Math.cos(ang);
-
-      for (let pr = 0; pr <= pRings; pr++) {
-        const vFrac = pr / pRings;
-        const loopAng = vFrac * Math.PI * 2;
-        const hOut = (0.5 - 0.5 * Math.cos(loopAng)) * localTall;
-        const sideW = Math.sin(loopAng) * thickHalf * (0.55 + 0.45 * taper);
-
-        const rA = baseR + hOut;
-        const rY = baseRy + hOut;
-        const ax = dirA * rA;
-        const ay = bowlY + dirY * rY;
-        const px = isTransverse ? ax : sideW;
-        const pz = isTransverse ? bowlCenterZ + sideW : bowlCenterZ + ax;
-
-        const nx = isTransverse ? dirA * 0.4 : Math.sin(loopAng);
-        const ny = dirY * 0.65;
-        const nz = isTransverse ? Math.sin(loopAng) : dirA * 0.4;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        pushVertex(plumePrim, [px, ay, pz], [nx / nl, ny / nl, nz / nl], u * 2.5, vFrac, j, w);
-      }
-    }
-    const ps = pRings + 1;
-    for (let k = 0; k < segArc; k++) {
-      for (let pr = 0; pr < pRings; pr++) {
-        const a = pStart + k * ps + pr;
-        const b = a + 1;
-        const c = a + ps + 1;
-        const d = a + ps;
-        plumePrim.indices.push(a, d, c, a, c, b);
-      }
-    }
+    appendVolumetricHorsehairCrest(trimPrim, plumePrim, {
+      crownTopY: helmetCrownY,
+      crownCenterZ: bowlCenterZ,
+      bowlRx,
+      bowlRz,
+      headIdx,
+      sH,
+      transverse: hg.crest === "transverse_arch",
+    });
   } else if (hg.crest === "plume") {
     appendBox(trimPrim, [0, helmetCrownY + 0.005 * sH, bowlCenterZ], 0.028 * sH, 0.022 * sH, 0.028 * sH, headIdx);
     appendEllipsoid(plumePrim, [0, helmetCrownY + 0.055 * sH, bowlCenterZ - 0.015 * sH], 0.022 * sH, 0.062 * sH, 0.055 * sH, headIdx);
+  }
+}
+
+/**
+ * Append a historically accurate 3D sculpted volumetric horsehair crest (`crista transversa` for Roman
+ * Centurions when `transverse = true`, or longitudinal front-to-back crest when `false`) mounted cleanly
+ * onto any artist-sculpted OR procedural metal helmet crown:
+ *   1. Forged bronze crest fork/stem (`furca`) + riveted bronze-bound arched crest trough (`capulus`)
+ *      seated directly into `crownTopY` with zero floating gap.
+ *   2. Dense volumetric 3D sculpted horsehair fan (`72` arch segments × `16` loop rings) with multi-harmonic
+ *      fluted 3D hair-lock ridges, natural tapered fullness, organic tufted bristle tips, and exact smooth
+ *      triangle-recomputed normals mapped cleanly to `generateHorsehairCrestPbrPngs` (`v=0` dark root -> `v=1` tips).
+ */
+function appendVolumetricHorsehairCrest(
+  brassPrim: PrimitiveBuilder,
+  plumePrim: PrimitiveBuilder,
+  opts: {
+    crownTopY: number;
+    crownCenterZ: number;
+    bowlRx: number;
+    bowlRz: number;
+    headIdx: number;
+    sH: number;
+    transverse: boolean;
+  }
+): void {
+  const { crownTopY, crownCenterZ, bowlRx, bowlRz, headIdx, sH, transverse } = opts;
+  const [j, w] = normalizeWeights(headIdx, 1);
+
+  // Arch pivot sits cleanly inside the helmet dome so the crest box hugs the helmet curvature seamlessly!
+  const archR = (transverse ? Math.max(bowlRx, 0.092 * sH) : Math.max(bowlRz, 0.105 * sH)) * 1.04;
+  const pivotY = crownTopY - archR + 0.016 * sH;
+  const crestZ = crownCenterZ - 0.004 * sH;
+
+  // 1. Central forged bronze twist-lock stem (`furca`) anchoring the crest trough directly into the helmet dome
+  appendLoftedTube(
+    brassPrim,
+    [
+      { center: [0, crownTopY - 0.014 * sH, crestZ], rx: 0.014 * sH, rz: 0.014 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, crownTopY + 0.002 * sH, crestZ], rx: 0.012 * sH, rz: 0.012 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, crownTopY + 0.014 * sH, crestZ], rx: 0.0085 * sH, rz: 0.0085 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, crownTopY + 0.025 * sH, crestZ], rx: 0.013 * sH, rz: 0.013 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+    ],
+    14,
+    [0, 0, 1],
+    false,
+    true
+  );
+
+  // 2. Solid closed curved bronze-trimmed crest trough (`capulus`) arching ear-to-ear (transverse) or front-to-back
+  const boxSegs = 28;
+  const boxArcHalf = transverse ? 1.02 : 0.96; // ±58° ear-to-ear (~20 cm wide bronze trough)
+  const boxInnerR = archR + 0.004 * sH;
+  const boxOuterR = archR + 0.022 * sH;
+  const boxLoop: Array<{ r: number; t: number }> = [
+    { r: boxInnerR, t: -0.012 * sH },
+    { r: boxOuterR, t: -0.013 * sH },
+    { r: boxOuterR + 0.002 * sH, t: 0 },
+    { r: boxOuterR, t: 0.013 * sH },
+    { r: boxInnerR, t: 0.012 * sH },
+    { r: boxInnerR - 0.002 * sH, t: 0 },
+  ];
+  const bStart = brassPrim.pos.length / 3;
+  const bRingStride = boxLoop.length + 1;
+  for (let k = 0; k <= boxSegs; k++) {
+    const u = k / boxSegs;
+    const ang = (u - 0.5) * 2 * boxArcHalf;
+    const sa = Math.sin(ang);
+    const ca = Math.cos(ang);
+    const endTaper = 0.62 + 0.38 * Math.sin(u * Math.PI);
+    for (let r = 0; r <= boxLoop.length; r++) {
+      const pt = boxLoop[r % boxLoop.length];
+      const rad = pt.r;
+      const thick = pt.t * endTaper;
+      const aCoord = sa * rad;
+      const py = pivotY + ca * rad;
+      const px = transverse ? aCoord : thick;
+      const pz = transverse ? crestZ + thick : crestZ + aCoord;
+      const nOut = r === 2 ? 1 : r === 5 ? -1 : 0;
+      const nSide = pt.t > 0 ? 1 : pt.t < 0 ? -1 : 0;
+      const nx = transverse ? sa * nOut : nSide;
+      const ny = ca * nOut;
+      const nz = transverse ? nSide : sa * nOut;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      pushVertex(brassPrim, [px, py, pz], [nx / nl, ny / nl, nz / nl], u, r / boxLoop.length, j, w);
+    }
+  }
+  for (let k = 0; k < boxSegs; k++) {
+    for (let r = 0; r < boxLoop.length; r++) {
+      const a = bStart + k * bRingStride + r;
+      const b = a + 1;
+      const c = a + bRingStride + 1;
+      const d = a + bRingStride;
+      brassPrim.indices.push(a, d, c, a, c, b);
+    }
+  }
+  // End-cap bronze finials on left/right ends of the crest trough
+  for (const endSign of [-1, 1] as const) {
+    const ang = endSign * boxArcHalf;
+    const midR = (boxInnerR + boxOuterR) * 0.5;
+    const ex = transverse ? Math.sin(ang) * midR : 0;
+    const ey = pivotY + Math.cos(ang) * midR;
+    const ez = transverse ? crestZ : crestZ + Math.sin(ang) * midR;
+    appendEllipsoid(brassPrim, [ex, ey, ez], 0.011 * sH, 0.011 * sH, 0.011 * sH, headIdx, headIdx, 1, 8, 6);
+  }
+
+  // 3. Dense Sculpted Volumetric 3D Horsehair Fan (`72` arch segments × `16` cross-section loop samples)
+  //    Spans ±74° ear-to-ear (~30 cm wide sweeping centurion fan!) with fluted 3D hair locks & organic bristle tips!
+  const segArc = 72;
+  const arcHalfRad = transverse ? 1.29 : 1.22; // ±74° grand transverse fan arching past temples!
+  const baseThickHalf = 0.0165 * sH; // 3.3 cm lush packed horsehair width at root!
+  const maxCrestHeight = 0.094 * sH; // 9.4 cm tall majestic horsehair fan at crown center!
+  const halfSteps = 8; // 8 vertical bands up front face + 8 down back face = 16 loop segments!
+  const loopSteps = halfSteps * 2;
+  const pStart = plumePrim.pos.length / 3;
+  const pStride = loopSteps + 1;
+
+  for (let k = 0; k <= segArc; k++) {
+    const u = k / segArc;
+    const ang = (u - 0.5) * 2 * arcHalfRad;
+    const sa = Math.sin(ang);
+    const ca = Math.cos(ang);
+    const archEnv = Math.sin(u * Math.PI); // 0 at tips, 1 at crown center
+    // Broad full Roman fan profile that stays lush out toward the side tails before tapering cleanly at ends
+    const broadProfile = Math.pow(Math.max(0, archEnv), 0.34);
+    // Organic finely trimmed horsehair bristle silhouette along the upper edge (subtle irregular hair tufts, zero clam-shell bumps!)
+    const tuftJitter =
+      1.0 +
+      (0.011 * Math.sin(u * Math.PI * 56) +
+        0.008 * Math.sin(u * Math.PI * 98 + 1.3) +
+        0.006 * Math.cos(u * Math.PI * 142 + 2.3)) *
+        archEnv;
+    const localTall = maxCrestHeight * (0.14 + 0.86 * broadProfile) * tuftJitter;
+    // Root embeds 4 mm INSIDE the bronze crest trough so ZERO gap ever appears between trough & horsehair!
+    const rootR = boxOuterR - 0.004 * sH;
+    // Slight natural flare outward toward the hanging lateral horsehair ends
+    const endThickScale = 0.12 + 0.88 * Math.pow(Math.max(0, archEnv), 0.28);
+
+    for (let s = 0; s <= loopSteps; s++) {
+      // s = 0..halfSteps goes root -> top ridge along +side (+Z front for transverse);
+      // s = halfSteps..loopSteps goes top ridge -> root along -side (-Z back for transverse).
+      const isFront = s <= halfSteps;
+      const hFrac = isFront ? s / halfSteps : (loopSteps - s) / halfSteps; // 0 = root, 1 = bristle tip ridge
+      const sideSign = s === halfSteps ? 0 : isFront ? 1 : -1;
+
+      // Cross-section swells slightly just above the bronze clamp (packed horsehair bursting out!) then tapers cleanly to feathered bristle ridge
+      const swell = Math.sin(clamp(hFrac * 1.15, 0, 1) * Math.PI * 0.5) * 0.20 * (1 - hFrac);
+      const ridgeTaper = Math.pow(Math.max(0, 1 - Math.pow(hFrac, 2.2)), 0.52);
+      // Subtle fine vertical hair-lock ripples carved into the volumetric surface (catches light like combed horsehair!)
+      const lockWave =
+        (0.0014 * Math.sin(u * Math.PI * 52 + hFrac * 1.15 + (isFront ? 0 : 1.7)) +
+          0.0010 * Math.cos(u * Math.PI * 94 - hFrac * 1.65) +
+          0.0006 * Math.sin(u * Math.PI * 148 + 0.6)) *
+        Math.sin(hFrac * Math.PI) *
+        sH;
+      const halfW = (baseThickHalf * (0.76 * ridgeTaper + swell + 0.22 * (1 - hFrac)) * endThickScale + lockWave);
+      const sideCoord = sideSign * Math.max(0.0006 * sH, halfW);
+
+      // Subtle rounded top ridge + slight backward gravity cascade for living organic horsehair drape!
+      const rad = rootR + hFrac * localTall;
+      const cascadeBack = transverse ? -Math.pow(hFrac, 1.55) * 0.010 * sH * archEnv : 0;
+      const aCoord = sa * rad;
+      const py = pivotY + ca * rad;
+      const px = transverse ? aCoord : sideCoord;
+      const pz = transverse ? crestZ + sideCoord + cascadeBack : crestZ + aCoord;
+
+      // U tiles cleanly along arch (3.2x for fine combed strand resolution); V runs strictly 0 (dark root) -> 1 (tips)!
+      pushVertex(plumePrim, [px, py, pz], [0, 1, 0], u * 3.2, hFrac, j, w);
+    }
+  }
+
+  // Emit triangles (double-checked outward winding + recompute exact smooth normals on the newly added plume verts!)
+  const pTriStart = plumePrim.indices.length;
+  for (let k = 0; k < segArc; k++) {
+    for (let s = 0; s < loopSteps; s++) {
+      const a = pStart + k * pStride + s;
+      const b = a + 1;
+      const c = a + pStride + 1;
+      const d = a + pStride;
+      if (transverse) {
+        plumePrim.indices.push(a, b, c, a, c, d);
+      } else {
+        plumePrim.indices.push(a, c, b, a, d, c);
+      }
+    }
+  }
+
+  // Recompute smooth vertex normals directly from the volumetric horsehair triangles so every fluted hair-lock catches grazing sunlight!
+  const pVertEnd = plumePrim.pos.length / 3;
+  const acc = new Float32Array((pVertEnd - pStart) * 3);
+  for (let i = pTriStart; i + 2 < plumePrim.indices.length; i += 3) {
+    const ia = plumePrim.indices[i];
+    const ib = plumePrim.indices[i + 1];
+    const ic = plumePrim.indices[i + 2];
+    const ax = plumePrim.pos[ib * 3] - plumePrim.pos[ia * 3];
+    const ay = plumePrim.pos[ib * 3 + 1] - plumePrim.pos[ia * 3 + 1];
+    const az = plumePrim.pos[ib * 3 + 2] - plumePrim.pos[ia * 3 + 2];
+    const bx = plumePrim.pos[ic * 3] - plumePrim.pos[ia * 3];
+    const by = plumePrim.pos[ic * 3 + 1] - plumePrim.pos[ia * 3 + 1];
+    const bz = plumePrim.pos[ic * 3 + 2] - plumePrim.pos[ia * 3 + 2];
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    for (const iv of [ia, ib, ic]) {
+      const loc = iv - pStart;
+      if (loc >= 0 && loc < pVertEnd - pStart) {
+        acc[loc * 3] += nx;
+        acc[loc * 3 + 1] += ny;
+        acc[loc * 3 + 2] += nz;
+      }
+    }
+  }
+  for (let v = pStart; v < pVertEnd; v++) {
+    const loc = v - pStart;
+    const nx = acc[loc * 3];
+    const ny = acc[loc * 3 + 1];
+    const nz = acc[loc * 3 + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    plumePrim.norm[v * 3] = nx / len;
+    plumePrim.norm[v * 3 + 1] = ny / len;
+    plumePrim.norm[v * 3 + 2] = nz / len;
   }
 }
 
@@ -4242,17 +4531,28 @@ function rotatePointAroundAxis(p: Vec3, pivot: Vec3, axis: Vec3, rad: number): V
   ];
 }
 
+interface GlbSocketNodeSpec {
+  name: string;
+  parentBone: UniversalBoneName;
+  translation: Vec3;
+  rotation: Quat;
+}
+
 /**
- * Compute anatomical closed-fist finger-curl displacement deltas directly from MakeHuman's REAL
- * 30 finger bone weights (`weights.game_engine.json`) and knuckle joint cubes (`rig.game_engine.json`).
- * Keeps the exported skeleton at 23 universal bones while giving every character natural relaxed hands
- * AND crisp weapon-gripping fists (baked or driven via `hand_grip_r` / `hand_grip_l` morph targets)!
+ * Compute anatomical closed-fist finger-curl displacement deltas AND exact morphed post-curl hand weapon
+ * socket transform (`weapon_socket_r` / `weapon_socket_l`) directly from MakeHuman's REAL 30 finger bone
+ * weights (`weights.game_engine.json`) and knuckle joint cubes (`rig.game_engine.json`).
+ *
+ * Uses smoothstep-normalized finger influence (`smoothstep(0.08, 0.58, total)`) so `hand_r` palm weight leak
+ * never weakens knuckle flexion, wraps all 4 fingers completely across the front of a ~2.6 cm hilt cylinder
+ * while locking the thumb down across the curled index/middle phalanges, and emits a right-handed 3-axis
+ * weapon socket (`+X = blade flat / palm`, `+Y = hilt->blade / pinky->index`, `+Z = cutting edge / knuckles`)!
  */
 function computeMakeHumanFingerCurlDeltas(
   body: MorphedMakeHumanBody,
   side: "l" | "r"
-): Map<number, Vec3> {
-  const { base, vertsMeters } = body;
+): { deltas: Map<number, Vec3>; weaponSocket: GlbSocketNodeSpec | null } {
+  const { base, vertsMeters, sH } = body;
   const deltas = new Map<number, Vec3>();
 
   const jointPos = (boneName: string): Vec3 | null => {
@@ -4270,14 +4570,27 @@ function computeMakeHumanFingerCurlDeltas(
   const idx1 = jointPos(`index_01_${side}`);
   const mid1 = jointPos(`middle_01_${side}`);
   const pnk1 = jointPos(`pinky_01_${side}`);
-  if (!idx1 || !mid1 || !pnk1) return deltas;
+  if (!idx1 || !mid1 || !pnk1) return { deltas, weaponSocket: null };
 
   // Knuckle flexion axis: pinky->index on right hand, index->pinky on left hand so +rad ALWAYS curls inward to palm!
   const knuckleAxis = v3Norm(side === "r" ? v3Sub(idx1, pnk1) : v3Sub(pnk1, idx1));
-  const handJoint = jointPos(`hand_${side}`) ?? body.boneWorldPos[side === "r" ? "hand_r" : "hand_l"];
+  const handBoneName: UniversalBoneName = side === "r" ? "hand_r" : "hand_l";
+  const handJoint = body.boneWorldPos[handBoneName];
   const handDir = v3Norm(v3Sub(mid1, handJoint));
-  // Palmar inward normal (+rad around knuckleAxis moves handDir into +palmNormal!)
-  const palmNormal = v3Norm(v3Cross(knuckleAxis, handDir));
+  // Distal axis strictly orthogonal to knuckleAxis (pointing out through knuckles/thumb = cutting-edge plane!)
+  const uOut = v3Norm(v3Sub(handDir, v3Scale(knuckleAxis, v3Dot(handDir, knuckleAxis))));
+  // Palmar inward normal (+rad around knuckleAxis moves uOut into +uPalm!)
+  const uPalm = v3Norm(v3Cross(knuckleAxis, uOut));
+
+  // Ergonomic per-finger closed-fist curl angles calibrated against MakeHuman's pre-curved bind phalanges
+  // so index, middle, ring, and pinky ALL wrap tightly across the front (+uPalm) of a 2.65 cm grip cylinder
+  // and tuck their tips behind the handle into the palm crease!
+  const fingerAngles: Record<"index" | "middle" | "ring" | "pinky", [number, number, number]> = {
+    index: [0.44, 1.32, 1.08],
+    middle: [0.56, 1.40, 1.14],
+    ring: [0.50, 1.36, 1.12],
+    pinky: [0.36, 1.24, 1.06],
+  };
 
   type FingerDef = {
     names: [string, string, string];
@@ -4296,39 +4609,59 @@ function computeMakeHumanFingerCurlDeltas(
       names: [`${fname}_01_${side}`, `${fname}_02_${side}`, `${fname}_03_${side}`],
       pivots: [p1, p2, p3],
       axis: knuckleAxis,
-      // Anatomical C-shaped cylindrical weapon wrap (~165° total) leaving a clean 2.6 cm grip cavity for sword/rifle handles!
-      angles: fname === "index" ? [0.88, 1.14, 0.78] : [0.92, 1.18, 0.82],
+      angles: fingerAngles[fname],
     });
   }
 
   const th1 = jointPos(`thumb_01_${side}`);
   const th2 = jointPos(`thumb_02_${side}`);
   const th3 = jointPos(`thumb_03_${side}`);
+  const idx2 = jointPos(`index_02_${side}`);
+  const idx3 = jointPos(`index_03_${side}`);
   const mid2 = jointPos(`middle_02_${side}`);
-  if (th1 && th2 && th3 && mid2) {
-    // Orient thumb opposition axis directly from thumb toward curled middle finger (+palmNormal side!) so the thumb
-    // wraps ACROSS the front of the handle rather than swinging backward behind the hand!
-    const curledMid2 = rotatePointAroundAxis(mid2, mid1, knuckleAxis, 0.92);
-    const thumbDir = v3Sub(th2, th1);
-    const toFrontLock = v3Sub(curledMid2, th1);
-    let thumbAxis = v3Norm(v3Cross(thumbDir, toFrontLock));
-    // Verify +rad moves thumb tip closer to curledMid2 (flip axis if needed!)
-    const testPos = rotatePointAroundAxis(th3, th1, thumbAxis, 0.45);
-    const testNeg = rotatePointAroundAxis(th3, th1, thumbAxis, -0.45);
-    const dPos = Math.hypot(...v3Sub(testPos, curledMid2));
-    const dNeg = Math.hypot(...v3Sub(testNeg, curledMid2));
-    if (dNeg < dPos) {
+  const mid3 = jointPos(`middle_03_${side}`);
+  if (th1 && th2 && th3 && idx2 && idx3 && mid2 && mid3) {
+    // Locate distal thumb tip vertex so opposition swings the thumb cleanly DOWN & ACROSS the front (+uPalm)
+    // of the curled index/middle phalanges — locking the fist securely well below any weapon crossguard!
+    let thTip: Vec3 = th3;
+    let maxThD = 0;
+    for (const [vi, w] of base.weightsMap[`thumb_03_${side}`] ?? []) {
+      if (vi < 0 || vi > MAKEHUMAN_BODY_MAX_VERTEX || w < 0.5) continue;
+      const p: Vec3 = [vertsMeters[vi * 3], vertsMeters[vi * 3 + 1], vertsMeters[vi * 3 + 2]];
+      const d = Math.hypot(p[0] - th2[0], p[1] - th2[1], p[2] - th2[2]);
+      if (d > maxThD) {
+        maxThD = d;
+        thTip = p;
+      }
+    }
+    const i2c = rotatePointAroundAxis(idx2, idx1, knuckleAxis, fingerAngles.index[0]);
+    const i3c = rotatePointAroundAxis(rotatePointAroundAxis(idx3, idx1, knuckleAxis, fingerAngles.index[0]), i2c, knuckleAxis, fingerAngles.index[1]);
+    const m2c = rotatePointAroundAxis(mid2, mid1, knuckleAxis, fingerAngles.middle[0]);
+    const m3c = rotatePointAroundAxis(rotatePointAroundAxis(mid3, mid1, knuckleAxis, fingerAngles.middle[0]), m2c, knuckleAxis, fingerAngles.middle[1]);
+    // Target lock point right over the outside front (+uPalm) of curled index/middle fingers
+    const lockTarget: Vec3 = [
+      i3c[0] * 0.55 + m3c[0] * 0.45 + uPalm[0] * (0.012 * sH) + uOut[0] * (0.008 * sH),
+      i3c[1] * 0.55 + m3c[1] * 0.45 + uPalm[1] * (0.012 * sH) + uOut[1] * (0.008 * sH),
+      i3c[2] * 0.55 + m3c[2] * 0.45 + uPalm[2] * (0.012 * sH) + uOut[2] * (0.008 * sH),
+    ];
+    const vFrom = v3Norm(v3Sub(thTip, th1));
+    const vTo = v3Norm(v3Sub(lockTarget, th1));
+    let thumbAxis = v3Norm(v3Cross(vFrom, vTo));
+    const fullAng = Math.acos(clamp(v3Dot(vFrom, vTo), -1, 1));
+    const testPos = rotatePointAroundAxis(thTip, th1, thumbAxis, fullAng * 0.5);
+    const testNeg = rotatePointAroundAxis(thTip, th1, thumbAxis, -fullAng * 0.5);
+    if (Math.hypot(...v3Sub(testNeg, lockTarget)) < Math.hypot(...v3Sub(testPos, lockTarget))) {
       thumbAxis = [-thumbAxis[0], -thumbAxis[1], -thumbAxis[2]];
     }
     fingers.push({
       names: [`thumb_01_${side}`, `thumb_02_${side}`, `thumb_03_${side}`],
       pivots: [th1, th2, th3],
       axis: thumbAxis,
-      angles: [0.58, 0.56, 0.42],
+      angles: [fullAng * 0.72, fullAng * 0.50, fullAng * 0.36],
     });
   }
 
-  if (fingers.length === 0) return deltas;
+  if (fingers.length === 0) return { deltas, weaponSocket: null };
 
   // Collect per-vertex weights for each finger's 3 phalanges
   const vertFingerWeights = new Map<number, Map<number, [number, number, number]>>();
@@ -4357,11 +4690,15 @@ function computeMakeHumanFingerCurlDeltas(
   for (const [vi, fm] of vertFingerWeights.entries()) {
     const orig: Vec3 = [vertsMeters[vi * 3], vertsMeters[vi * 3 + 1], vertsMeters[vi * 3 + 2]];
     let dx = 0, dy = 0, dz = 0;
+    let totalBlend = 0;
     for (const [fi, [w1, w2, w3]] of fm.entries()) {
       const total = w1 + w2 + w3;
       if (total <= 1e-4) continue;
       const f = fingers[fi];
-      const influence = Math.min(1, total);
+      // Smoothstep-normalized influence eliminates MakeHuman `hand_r` palm-weight leak (~0.77 avg)
+      // so every true phalanx vertex bends a full 100% cleanly while knuckle-palm transitions stay smooth!
+      const influence = smoothstep(0.08, 0.58, total);
+      if (influence <= 1e-4) continue;
       const frac23 = (w2 + w3) / total;
       const frac3 = w3 / total;
 
@@ -4376,15 +4713,44 @@ function computeMakeHumanFingerCurlDeltas(
         piv3 = rotatePointAroundAxis(piv3, piv2, f.axis, f.angles[1] * influence * frac23);
         p = rotatePointAroundAxis(p, piv3, f.axis, f.angles[2] * influence * frac3);
       }
-      dx += (p[0] - orig[0]) * (total / Math.max(total, 1));
-      dy += (p[1] - orig[1]) * (total / Math.max(total, 1));
-      dz += (p[2] - orig[2]) * (total / Math.max(total, 1));
+      dx += (p[0] - orig[0]) * total;
+      dy += (p[1] - orig[1]) * total;
+      dz += (p[2] - orig[2]) * total;
+      totalBlend += total;
+    }
+    if (totalBlend > 1e-4) {
+      const normScale = 1 / totalBlend;
+      dx *= normScale;
+      dy *= normScale;
+      dz *= normScale;
     }
     if (Math.hypot(dx, dy, dz) > 1e-5) {
       deltas.set(vi, [dx, dy, dz]);
     }
   }
-  return deltas;
+
+  // Compute exact morphed post-curl hand grip cavity center & right-handed 3-axis weapon socket orientation!
+  //   socketY (+Y, hilt -> blade)          = pinky -> index
+  //   socketZ (+Z, cutting edge forward!)  = uOut (distal knuckles/thumb plane!)
+  //   socketX (+X, thin flat of blade!)    = cross(socketY, socketZ) (+uPalm on right hand, -uPalm on left -> det=+1!)
+  const socketY = v3Norm(v3Sub(idx1, pnk1));
+  const socketZ = v3Norm(v3Sub(uOut, v3Scale(socketY, v3Dot(uOut, socketY))));
+  const socketX = v3Norm(v3Cross(socketY, socketZ));
+  // Center along pinky..index midpoint, seated cleanly inside the closed 4-finger tunnel against the palm crease!
+  const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY));
+  const gripWorld: Vec3 = [
+    mid1[0] + socketY[0] * midFingerK + uOut[0] * (-0.0022 * sH) + uPalm[0] * (0.0278 * sH),
+    mid1[1] + socketY[1] * midFingerK + uOut[1] * (-0.0022 * sH) + uPalm[1] * (0.0278 * sH),
+    mid1[2] + socketY[2] * midFingerK + uOut[2] * (-0.0022 * sH) + uPalm[2] * (0.0278 * sH),
+  ];
+  const weaponSocket: GlbSocketNodeSpec = {
+    name: `weapon_socket_${side}`,
+    parentBone: handBoneName,
+    translation: v3Sub(gripWorld, handJoint),
+    rotation: mat3ColumnsToQuat(socketX, socketY, socketZ),
+  };
+
+  return { deltas, weaponSocket };
 }
 
 /**
@@ -4423,6 +4789,7 @@ function buildMakeHumanConformalCharacter(
   clothBakedVertices: number;
   clothMaxDrapeMeters: number;
   assetProvenance: Record<string, AssetProvenanceKind>;
+  socketNodes: GlbSocketNodeSpec[];
 } {
   const bIdx = (name: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(name);
   const { boneWorldPos: worldPos, sH } = body;
@@ -5349,10 +5716,15 @@ function buildMakeHumanConformalCharacter(
     2
   );
 
-  // Precompute MakeHuman anatomical finger-curl deltas from REAL finger bone weights & knuckle pivots!
+  // Precompute MakeHuman anatomical finger-curl deltas AND exact morphed post-curl hand weapon sockets!
   const handGripMode = community.handGrip ?? "none";
-  const fingerDeltasR = computeMakeHumanFingerCurlDeltas(body, "r");
-  const fingerDeltasL = computeMakeHumanFingerCurlDeltas(body, "l");
+  const handRigR = computeMakeHumanFingerCurlDeltas(body, "r");
+  const handRigL = computeMakeHumanFingerCurlDeltas(body, "l");
+  const fingerDeltasR = handRigR.deltas;
+  const fingerDeltasL = handRigL.deltas;
+  const socketNodes: GlbSocketNodeSpec[] = [];
+  if (handRigR.weaponSocket) socketNodes.push(handRigR.weaponSocket);
+  if (handRigL.weaponSocket) socketNodes.push(handRigL.weaponSocket);
   const bakedCurlR = handGripMode === "right" || handGripMode === "both" ? 1.0 : 0.22;
   const bakedCurlL = handGripMode === "left" || handGripMode === "both" ? 1.0 : 0.22;
 
@@ -5599,8 +5971,22 @@ function buildMakeHumanConformalCharacter(
     true,
     hatTex
   );
-  const crestBrassPrim = makePrim("helmet_brass", [1, 1, 1, 1], 0.80, 0.32, false, brassTex);
-  const crestPlumePrim = makePrim("helmet_crest", [1, 1, 1, 1], 0.04, 0.84, true, accentTex);
+  const crestBrassPrim = makePrim("helmet_brass", [1, 1, 1, 1], 0.80, 0.30, false, brassTex);
+  const horsehairPbr =
+    outfit.headgear.crest !== "none"
+      ? generateHorsehairCrestPbrPngs(outfit.headgear.crestColor || style.accentColor || "#8c1717")
+      : null;
+  const crestPlumePrim = makePrim(
+    "helmet_crest",
+    [1, 1, 1, 1],
+    0.04,
+    0.78,
+    true,
+    horsehairPbr ? horsehairPbr.diffuse : accentTex
+  );
+  if (horsehairPbr) {
+    crestPlumePrim.normalPng = horsehairPbr.normal;
+  }
 
   for (const eyeP of [sb.leftEye, sb.rightEye]) {
     appendEllipsoid(eyeWhitePrim, eyeP, 0.0122 * s, 0.0102 * s, 0.0102 * s, headIdx, headIdx, 1, 10, 8);
@@ -5713,6 +6099,7 @@ function buildMakeHumanConformalCharacter(
           skullChinY: sb.chinY,
           heightScale: sH,
           maxTriangles: 18_000,
+          desiredCrestStyle: hg.crest,
         })
       : null;
 
@@ -5722,6 +6109,22 @@ function buildMakeHumanConformalCharacter(
       helmetBrowOffsetMeters = mountedHelmet.browOffsetAboveEyeMeters;
       fittedCommunityAssets.push(`objaverse:${community.objaverseHelmet!.id}:${community.objaverseHelmet!.name}`);
       assetProvenance.headgear = "tier2_cc0_artist_mesh";
+      // When Rule 1 stripped a low-poly cardboard alpha-card crest off the metal helmet bowl (or caller requested a
+      // historically accurate centurion transverse crest on a bare galea), mount our volumetric sculpted 3D horsehair crest!
+      if (
+        (mountedHelmet.strippedLowResCrest || hg.crest === "transverse_arch") &&
+        (hg.crest === "transverse_arch" || hg.crest === "longitudinal_arch")
+      ) {
+        appendVolumetricHorsehairCrest(crestBrassPrim, crestPlumePrim, {
+          crownTopY: mountedHelmet.crownTopY,
+          crownCenterZ: mountedHelmet.crownCenterZ,
+          bowlRx: Math.max(mountedHelmet.bowlRx, headRx * 1.12),
+          bowlRz: headRz * 1.15,
+          headIdx,
+          sH,
+          transverse: hg.crest === "transverse_arch",
+        });
+      }
     } else {
       appendContouredHelmet(hatPrim, crestBrassPrim, crestPlumePrim, body, hg);
       helmetToSkullWidthRatio = 1.14;
@@ -5779,6 +6182,7 @@ function buildMakeHumanConformalCharacter(
     clothBakedVertices,
     clothMaxDrapeMeters,
     assetProvenance,
+    socketNodes,
   };
 }
 
@@ -6025,6 +6429,7 @@ export function encodeGlb20(params: {
   boneWorldPos: Record<UniversalBoneName, Vec3>;
   animations: BuiltAnimationClip[];
   textureBudget?: EmbeddedTextureBudget;
+  socketNodes?: GlbSocketNodeSpec[];
 }): {
   glb: Buffer;
   vertexCount: number;
@@ -6269,6 +6674,16 @@ export function encodeGlb20(params: {
     }
   }
 
+  // Register non-joint attachment socket nodes (e.g. `weapon_socket_r`, `weapon_socket_l`) as children of their parent bone
+  const validSockets = (params.socketNodes ?? []).filter((s) => boneToNode.has(s.parentBone));
+  const socketStartNode = jointStartNode + UNIVERSAL_SKELETON_BONES.length;
+  for (let si = 0; si < validSockets.length; si++) {
+    const pNode = boneToNode.get(validSockets[si].parentBone)!;
+    const arr = childrenMap.get(pNode) ?? [];
+    arr.push(socketStartNode + si);
+    childrenMap.set(pNode, arr);
+  }
+
   const rootChildren: number[] = [];
   for (let i = 0; i < meshNodes.length; i++) rootChildren.push(1 + i);
   rootChildren.push(jointStartNode);
@@ -6305,6 +6720,23 @@ export function encodeGlb20(params: {
     ibmFloats[off + 12] = -wp[0];
     ibmFloats[off + 13] = -wp[1];
     ibmFloats[off + 14] = -wp[2];
+  }
+
+  for (const sock of validSockets) {
+    nodes.push({
+      name: sock.name,
+      translation: [
+        Number(sock.translation[0].toFixed(5)),
+        Number(sock.translation[1].toFixed(5)),
+        Number(sock.translation[2].toFixed(5)),
+      ],
+      rotation: [
+        Number(sock.rotation[0].toFixed(6)),
+        Number(sock.rotation[1].toFixed(6)),
+        Number(sock.rotation[2].toFixed(6)),
+        Number(sock.rotation[3].toFixed(6)),
+      ],
+    });
   }
 
   const ibmAccessor = addFloatAccessor(ibmFloats, "MAT4", undefined, false);
@@ -6964,7 +7396,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 36,
+      v: 38,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
@@ -7055,6 +7487,7 @@ export class TornusCharacterCompiler {
     let clothBakedVertices = 0;
     let clothMaxDrapeMeters = 0;
     let assetProvenance: Record<string, AssetProvenanceKind> = { body: "procedural_placeholder" };
+    let socketNodes: GlbSocketNodeSpec[] = [];
 
     const refQuery = (req.role || req.name || "").trim();
     const shouldFetchRefs = !req.offlineOnly && !req.useProceduralOnly && refQuery.length >= 4 && style.era !== "modern";
@@ -7087,6 +7520,7 @@ export class TornusCharacterCompiler {
       clothBakedVertices = built.clothBakedVertices;
       clothMaxDrapeMeters = built.clothMaxDrapeMeters;
       assetProvenance = built.assetProvenance;
+      socketNodes = built.socketNodes;
     } else {
       primitives = buildProceduralFallbackPrimitives(req, style, boneWorldPos);
     }
@@ -7114,6 +7548,7 @@ export class TornusCharacterCompiler {
       boneWorldPos,
       animations: clips,
       textureBudget,
+      socketNodes,
     });
 
     const fidelityAudit = auditCompiledCharacterFidelity({

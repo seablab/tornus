@@ -301,16 +301,17 @@ function buildEquipmentMesh(kind: HumanoidEquipmentKind): {
     }
     group.add(muzzle);
   } else if (kind === "sword") {
-    const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.18, 8), wood);
-    hilt.position.set(0, -0.02, 0);
+    // Canonical upright blade frame: +Y = hilt->tip, ±Z = wide cutting edges (knuckles forward), ±X = thin blade flat (palm face)
+    const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.14, 10), wood);
+    hilt.position.set(0, 0.0, 0);
     group.add(hilt);
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.03), gunmetal);
-    guard.position.set(0, 0.08, 0);
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.022, 0.095), gunmetal);
+    guard.position.set(0, 0.075, 0);
     group.add(guard);
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.78, 0.012), makeMat(0xb8c2cc, 0.25, 0.88));
-    blade.position.set(0, 0.48, 0);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.48, 0.046), makeMat(0xb8c2cc, 0.25, 0.88));
+    blade.position.set(0, 0.32, 0);
     group.add(blade);
-    muzzle.position.set(0, 0.88, 0);
+    muzzle.position.set(0, 0.58, 0);
     group.add(muzzle);
   } else if (kind === "flashlight") {
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.02, 0.22, 10), darkSteel);
@@ -819,16 +820,62 @@ async function upgradeEquipmentWithObjaverseGlb(
             holder.rotation.z += Math.PI;
             holder.updateMatrixWorld(true);
           }
-          const finalBox = new THREE.Box3().setFromObject(holder);
+
+          // Canonicalize cutting-edge roll around +Y so EVERY sword's wide cutting edge lies strictly along ±Z
+          // (aligning naturally with `weapon_socket_r`'s +Z knuckles/thumb forward plane!) and thin flat faces ±X!
+          const uprightBox = new THREE.Box3().setFromObject(holder);
+          const uSize = new THREE.Vector3();
+          uprightBox.getSize(uSize);
+          let bladeMinX = Infinity, bladeMaxX = -Infinity;
+          let bladeMinZ = Infinity, bladeMaxZ = -Infinity;
+          holder.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (!m.isMesh || !m.geometry?.attributes?.position) return;
+            const posAttr = m.geometry.attributes.position;
+            const step = Math.max(1, Math.floor(posAttr.count / 1500));
+            for (let i = 0; i < posAttr.count; i += step) {
+              vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
+              const yf = (vTmp.y - uprightBox.min.y) / Math.max(1e-5, uSize.y);
+              if (yf >= 0.38 && yf <= 0.72) {
+                if (vTmp.x < bladeMinX) bladeMinX = vTmp.x;
+                if (vTmp.x > bladeMaxX) bladeMaxX = vTmp.x;
+                if (vTmp.z < bladeMinZ) bladeMinZ = vTmp.z;
+                if (vTmp.z > bladeMaxZ) bladeMaxZ = vTmp.z;
+              }
+            }
+          });
+          const bladeSpanX = Number.isFinite(bladeMinX) ? bladeMaxX - bladeMinX : 0;
+          const bladeSpanZ = Number.isFinite(bladeMinZ) ? bladeMaxZ - bladeMinZ : 0;
+          const canonicalRoot = new THREE.Group();
+          canonicalRoot.name = holder.name;
+          canonicalRoot.userData = { ...holder.userData };
+          canonicalRoot.add(holder);
+          if (bladeSpanX > bladeSpanZ * 1.08) {
+            canonicalRoot.rotation.y = Math.PI * 0.5;
+          }
+          canonicalRoot.updateMatrixWorld(true);
+
+          const finalBox = new THREE.Box3().setFromObject(canonicalRoot);
           const fSize = new THREE.Vector3();
           finalBox.getSize(fSize);
-          // Anchor wooden hilt grip (~14% above pommel) cleanly inside the closed finger ring!
-          const gripY = finalBox.min.y + fSize.y * 0.14;
-          holder.position.set(
-            holder.position.x - (finalBox.min.x + finalBox.max.x) * 0.5,
-            holder.position.y - gripY,
-            holder.position.z - (finalBox.min.z + finalBox.max.z) * 0.5
+          // Anchor wooden/bone hilt grip (~14.6% above pommel) strictly at (0, 0, 0) inside `weapon_socket_r`!
+          const gripY = finalBox.min.y + fSize.y * 0.146;
+          canonicalRoot.position.set(
+            canonicalRoot.position.x - (finalBox.min.x + finalBox.max.x) * 0.5,
+            canonicalRoot.position.y - gripY,
+            canonicalRoot.position.z - (finalBox.min.z + finalBox.max.z) * 0.5
           );
+          canonicalRoot.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (m.isMesh) {
+              m.castShadow = true;
+              m.receiveShadow = true;
+              if (m.geometry) m.geometry.userData.__tornusSharedGlb = true;
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              for (const mat of mats) if (mat) mat.userData.__tornusSharedGlb = true;
+            }
+          });
+          return { template: canonicalRoot, assetId: resolvedAssetId };
         } else if (spec.axis === "forward") {
           holder.position.set(0, 0.02, spec.targetLength * 0.28);
         } else {
@@ -938,11 +985,19 @@ export function createHumanoid(
     weaponMount.add(equip.group);
   }
   const attachEquipmentToRig = (rig: CompiledHumanoidRig) => {
+    // Prefer the compiled GLB's embedded morphed post-curl `weapon_socket_r` child node (exact cavity center
+    // AND full right-handed 3-axis palm/knuckle orientation `[+X=palm flat, +Y=hilt->blade, +Z=cutting edge]`!)
+    const embeddedSocket = isUprightProp ? rig.root.getObjectByName("weapon_socket_r") : null;
+    if (embeddedSocket) {
+      weaponMount.position.set(0, 0, 0);
+      weaponMount.quaternion.identity();
+      embeddedSocket.add(weaponMount);
+      return;
+    }
+
     const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
     const hs = (rig.heightMeters || baseHeight) / 1.78;
     if (rig.source === "makehuman-cc0") {
-      // Exact measured post-curl C-grip cylinder center in MakeHuman `hand_r` local coordinates
-      // (all 4 curled fingers wrap around this axis at r = 1.6..1.9 cm while the thumb locks across the front!).
       weaponMount.position.set(-0.0119 * hs, -0.0731 * hs, 0.0680 * hs);
       if (isUprightProp) {
         weaponMount.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), makeHumanFistGripAxis);
@@ -1478,8 +1533,21 @@ export function createHumanoid(
         }
       } else if (weaponKind !== "none") {
         const swing = isMoving ? Math.sin(walkPhase) * 0.32 * (1 - aimBlend) : 0;
-        applyBonePose("upperarm_r", THREE.MathUtils.lerp(-0.3 + swing, -1.32, aimBlend) - recoil * 0.18, 0, -0.05, lerpFast);
-        applyBonePose("lowerarm_r", THREE.MathUtils.lerp(-0.62, -0.22, aimBlend), 0, 0, lerpFast);
+        const holdClose = isUprightProp ? 1 : 0;
+        applyBonePose(
+          "upperarm_r",
+          THREE.MathUtils.lerp(-0.24 + swing, -1.32, aimBlend) - recoil * 0.18,
+          THREE.MathUtils.lerp(0.14 * holdClose, 0, aimBlend),
+          THREE.MathUtils.lerp(0.12 * holdClose - 0.05 * (1 - holdClose), -0.05, aimBlend),
+          lerpFast
+        );
+        applyBonePose(
+          "lowerarm_r",
+          THREE.MathUtils.lerp(-0.82 * holdClose - 0.62 * (1 - holdClose), -0.22, aimBlend),
+          THREE.MathUtils.lerp(0.16 * holdClose, 0, aimBlend),
+          0,
+          lerpFast
+        );
         applyBonePose("upperarm_l", -swing - aimBlend * 0.32, aimBlend * 0.18, 0.08, lerpFast);
         applyBonePose("lowerarm_l", -0.22 - aimBlend * 0.42, 0, 0, lerpFast);
       } else {

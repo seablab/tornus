@@ -758,13 +758,175 @@ export interface HelmetMountTarget {
   skullChinY: number;
   heightScale: number;
   maxTriangles?: number;
+  /** Desired crest style so orphaned longitudinal crest-holder lugs can be stripped cleanly before mounting a sculpted volumetric crest. */
+  desiredCrestStyle?: "none" | "transverse_arch" | "longitudinal_arch" | "plume";
+}
+
+/**
+ * Strip disconnected narrow crest-holder lugs rising cleanly above the main sculpted helmet dome
+ * (e.g., hobbyist longitudinal crest brackets orphaned after stripping low-poly alpha-card plume fins).
+ */
+function stripOrphanedCrestHolderComponents(prims: ParsedGlbPrimitive[]): boolean {
+  let strippedAny = false;
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    if (vCount < 120 || p.indices.length < 360) continue;
+
+    // Weld vertices spatially at 0.5 mm quantization so UV-split sub-islands merge into true 3D physical parts
+    const weldMap = new Map<string, number>();
+    const vToWeld = new Int32Array(vCount);
+    let nW = 0;
+    for (let v = 0; v < vCount; v++) {
+      const k = `${Math.round(p.pos[v * 3] * 2000)}_${Math.round(p.pos[v * 3 + 1] * 2000)}_${Math.round(p.pos[v * 3 + 2] * 2000)}`;
+      let wid = weldMap.get(k);
+      if (wid === undefined) {
+        wid = nW++;
+        weldMap.set(k, wid);
+      }
+      vToWeld[v] = wid;
+    }
+
+    const adj: number[][] = Array.from({ length: nW }, () => []);
+    for (let i = 0; i + 2 < p.indices.length; i += 3) {
+      const a = vToWeld[p.indices[i]];
+      const b = vToWeld[p.indices[i + 1]];
+      const c = vToWeld[p.indices[i + 2]];
+      if (a !== b) { adj[a].push(b); adj[b].push(a); }
+      if (b !== c) { adj[b].push(c); adj[c].push(b); }
+      if (c !== a) { adj[c].push(a); adj[a].push(c); }
+    }
+
+    const wPos = new Float32Array(nW * 3);
+    for (let v = 0; v < vCount; v++) {
+      const w = vToWeld[v];
+      wPos[w * 3] = p.pos[v * 3];
+      wPos[w * 3 + 1] = p.pos[v * 3 + 1];
+      wPos[w * 3 + 2] = p.pos[v * 3 + 2];
+    }
+
+    const compOfWeld = new Int32Array(nW).fill(-1);
+    const comps: Array<{
+      id: number;
+      n: number;
+      minX: number; maxX: number;
+      minY: number; maxY: number;
+      minZ: number; maxZ: number;
+    }> = [];
+    let cid = 0;
+    for (let w = 0; w < nW; w++) {
+      if (compOfWeld[w] !== -1) continue;
+      const stack = [w];
+      compOfWeld[w] = cid;
+      let n = 0;
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      while (stack.length > 0) {
+        const u = stack.pop()!;
+        n++;
+        const x = wPos[u * 3], y = wPos[u * 3 + 1], z = wPos[u * 3 + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        for (const nb of adj[u]) {
+          if (compOfWeld[nb] === -1) {
+            compOfWeld[nb] = cid;
+            stack.push(nb);
+          }
+        }
+      }
+      comps.push({ id: cid, n, minX, maxX, minY, maxY, minZ, maxZ });
+      cid++;
+    }
+
+    if (comps.length < 2) continue;
+    // Main helmet dome is the largest-footprint component (broad in both X and Z!)
+    let mainComp = comps[0];
+    let bestArea = -1;
+    for (const c of comps) {
+      const area = (c.maxX - c.minX) * (c.maxZ - c.minZ);
+      if (c.n >= 120 && area > bestArea) {
+        bestArea = area;
+        mainComp = c;
+      }
+    }
+    const domeH = Math.max(1e-5, mainComp.maxY - mainComp.minY);
+    const domeW = Math.max(1e-5, Math.min(mainComp.maxX - mainComp.minX, mainComp.maxZ - mainComp.minZ));
+
+    const dropComps = new Set<number>();
+    for (const c of comps) {
+      if (c.id === mainComp.id) continue;
+      const spanX = c.maxX - c.minX;
+      const spanZ = c.maxZ - c.minZ;
+      const thinWidth = Math.min(spanX, spanZ);
+      const longSpan = Math.max(spanX, spanZ);
+      // Disconnected narrow crest-holder fin/bracket sticking well above the main cranial dome!
+      if (
+        c.maxY > mainComp.maxY + domeH * 0.12 &&
+        thinWidth < domeW * 0.30 &&
+        longSpan > thinWidth * 2.2
+      ) {
+        dropComps.add(c.id);
+      }
+    }
+
+    if (dropComps.size === 0) continue;
+    const keptIndices: number[] = [];
+    for (let i = 0; i + 2 < p.indices.length; i += 3) {
+      const a = p.indices[i], b = p.indices[i + 1], c = p.indices[i + 2];
+      if (
+        dropComps.has(compOfWeld[vToWeld[a]]) ||
+        dropComps.has(compOfWeld[vToWeld[b]]) ||
+        dropComps.has(compOfWeld[vToWeld[c]])
+      ) {
+        continue;
+      }
+      keptIndices.push(a, b, c);
+    }
+    if (keptIndices.length >= 300) {
+      // Compact vertex buffers so dropped bracket vertices are 100% excised from geometry & bounds scans!
+      const oldToNew = new Int32Array(vCount).fill(-1);
+      const newPos: number[] = [];
+      const newNorm: number[] = [];
+      const newUv: number[] = [];
+      const remapped = new Uint32Array(keptIndices.length);
+      const newMin: [number, number, number] = [Infinity, Infinity, Infinity];
+      const newMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      let nextNew = 0;
+      for (let i = 0; i < keptIndices.length; i++) {
+        const ov = keptIndices[i];
+        let nv = oldToNew[ov];
+        if (nv === -1) {
+          nv = nextNew++;
+          oldToNew[ov] = nv;
+          const x = p.pos[ov * 3], y = p.pos[ov * 3 + 1], z = p.pos[ov * 3 + 2];
+          newPos.push(x, y, z);
+          newNorm.push(p.norm[ov * 3], p.norm[ov * 3 + 1], p.norm[ov * 3 + 2]);
+          newUv.push(p.uv[ov * 2], p.uv[ov * 2 + 1]);
+          if (x < newMin[0]) newMin[0] = x; if (x > newMax[0]) newMax[0] = x;
+          if (y < newMin[1]) newMin[1] = y; if (y > newMax[1]) newMax[1] = y;
+          if (z < newMin[2]) newMin[2] = z; if (z > newMax[2]) newMax[2] = z;
+        }
+        remapped[i] = nv;
+      }
+      p.pos = new Float32Array(newPos);
+      p.norm = new Float32Array(newNorm);
+      p.uv = new Float32Array(newUv);
+      p.indices = remapped;
+      p.min = newMin;
+      p.max = newMax;
+      strippedAny = true;
+    }
+  }
+  return strippedAny;
 }
 
 /**
  * Parse ANY artist-sculpted helmet `.glb` (Roman galea, centurion helmet, Greek Corinthian,
- * medieval helm, samurai kabuto, sci-fi helmet), auto-detect its left/right symmetry plane and
- * open-face `+Z` forward direction, scale precisely to EAR-FREE cranial temple width (ignoring tall crests
- * and sticking-out ears!), align its front brow rim directly onto the anatomical brow ridge,
+ * medieval helm, samurai kabuto, sci-fi helmet), vet & strip low-poly cardboard alpha-card
+ * crest fins (and their orphaned crest-holder lugs) off high-detail metal helmet bowls,
+ * auto-detect left/right symmetry and open-face `+Z` forward direction, scale precisely to
+ * EAR-FREE cranial temple width, align its front brow rim onto the anatomical brow ridge,
  * and rigid-mount 100% onto the `head` bone!
  */
 export function mountGlbHelmetToHead(
@@ -780,6 +942,10 @@ export function mountGlbHelmetToHead(
   browOffsetAboveEyeMeters: number;
   helmetToSkullWidthRatio: number;
   crownClearanceMeters: number;
+  strippedLowResCrest: boolean;
+  crownTopY: number;
+  crownCenterZ: number;
+  bowlRx: number;
 } {
   const parsed = parseGlb20Meshes(glb);
   if (!parsed.ok) {
@@ -793,9 +959,45 @@ export function mountGlbHelmetToHead(
       browOffsetAboveEyeMeters: 0,
       helmetToSkullWidthRatio: 0,
       crownClearanceMeters: 0,
+      strippedLowResCrest: false,
+      crownTopY: 0,
+      crownCenterZ: 0,
+      bowlRx: 0,
     };
   }
-  const prims = parsed.primitives;
+
+  // Rule 1 Sub-Mesh Vetting: strip low-poly alpha-card plume/crest fins (`< 1,200` tris with BLEND/MASK alpha)
+  // off high-detail (`>= 3,000` tris) sculpted metal helmet bowls so callers can replace them with a volumetric
+  // historically accurate 3D sculpted horsehair crest instead of flat intersecting cardboard planes!
+  const opaqueTris = parsed.primitives.reduce(
+    (acc, p) => acc + (!p.alphaMode ? Math.floor(p.indices.length / 3) : 0),
+    0
+  );
+  let strippedLowResCrest = false;
+  let prims = parsed.primitives;
+  if (opaqueTris >= 3000) {
+    const filtered = parsed.primitives.filter((p) => {
+      const pTris = Math.floor(p.indices.length / 3);
+      const isGlassOrVisor = /\b(glass|lens|visor|crystal|gem)\b/i.test(p.name);
+      const isLowPolyAlphaCardPlume =
+        (p.alphaMode === "BLEND" || p.alphaMode === "MASK") &&
+        !isGlassOrVisor &&
+        pTris < 1200;
+      if (isLowPolyAlphaCardPlume) {
+        strippedLowResCrest = true;
+        return false;
+      }
+      return true;
+    });
+    if (filtered.length > 0) {
+      prims = filtered;
+    }
+  }
+  // When a cardboard alpha-card crest was stripped (or caller wants a transverse centurion crest),
+  // also remove any disconnected narrow longitudinal crest-holder lug protruding above the sculpted dome!
+  if (strippedLowResCrest || target.desiredCrestStyle === "transverse_arch") {
+    stripOrphanedCrestHolderComponents(prims);
+  }
   let yawDeg = 0;
 
   // 1. Align bilateral symmetry plane to X=0 (front/back along ±Z)
@@ -854,19 +1056,19 @@ export function mountGlbHelmetToHead(
   const sx2 = Math.max(1e-5, b2.size[0]);
   const sz2 = Math.max(1e-5, b2.size[2]);
 
-  // Collect front-centerline vertices to locate the EXACT bottom edge of the front brow visor/rim!
-  const frontCenterYs: number[] = [];
+  // Collect front-centerline vertices strictly on the ACTUAL frontmost brow rim/visor (NOT recessed interior lining!)
+  let maxFrontCenterZ = -Infinity;
   const templeAbsXs: number[] = [];
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
       const dx = p.pos[v * 3] - b2.mid[0];
       const y = p.pos[v * 3 + 1];
-      const dz = p.pos[v * 3 + 2] - b2.mid[2];
+      const z = p.pos[v * 3 + 2];
+      const dz = z - b2.mid[2];
       const yFrac = (y - b2.min[1]) / h2;
-      // Front-center strip strictly above chinstrap zone (yFrac > 0.28)
-      if (Math.abs(dx) < sx2 * 0.18 && dz > sz2 * 0.12 && yFrac > 0.28) {
-        frontCenterYs.push(y);
+      if (Math.abs(dx) < sx2 * 0.16 && dz > sz2 * 0.06 && yFrac > 0.28 && z > maxFrontCenterZ) {
+        maxFrontCenterZ = z;
       }
       // Cranial temple band (mid-height, excluding protruding rear neck-guard and narrow top crest)
       if (yFrac >= 0.34 && yFrac <= 0.66 && dz > -sz2 * 0.25) {
@@ -875,12 +1077,27 @@ export function mountGlbHelmetToHead(
     }
   }
 
+  const frontCenterYs: number[] = [];
+  const frontBandMinZ = Number.isFinite(maxFrontCenterZ) ? maxFrontCenterZ - sz2 * 0.16 : b2.mid[2] + sz2 * 0.12;
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      const dx = p.pos[v * 3] - b2.mid[0];
+      const y = p.pos[v * 3 + 1];
+      const z = p.pos[v * 3 + 2];
+      const yFrac = (y - b2.min[1]) / h2;
+      if (Math.abs(dx) < sx2 * 0.16 && z >= frontBandMinZ && yFrac > 0.28) {
+        frontCenterYs.push(y);
+      }
+    }
+  }
+
   frontCenterYs.sort((a, b) => a - b);
   templeAbsXs.sort((a, b) => a - b);
 
   const rawBrowY =
-    frontCenterYs.length >= 12
-      ? frontCenterYs[Math.floor(frontCenterYs.length * 0.04)]
+    frontCenterYs.length >= 8
+      ? frontCenterYs[Math.floor(frontCenterYs.length * 0.06)]
       : b2.min[1] + h2 * 0.44;
 
   // Measure the helmet dome's internal/external temple half-width right around brow -> crown!
@@ -946,7 +1163,7 @@ export function mountGlbHelmetToHead(
 
   // Transform all primitives cleanly onto MakeHuman's skull frame (+7 mm anterior clearance prevents forehead clipping!)
   const dstCenterX = 0;
-  const dstCenterZ = skullCenterZ + 0.007 * sH;
+  let dstCenterZ = skullCenterZ + 0.007 * sH;
 
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
@@ -954,6 +1171,37 @@ export function mountGlbHelmetToHead(
       p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scaleXZ + dstCenterX;
       p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - rawBrowY) * scaleY + targetBrowY;
       p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - rawBowlCenterZ) * scaleXZ + dstCenterZ;
+    }
+  }
+
+  // Universal anterior forehead-wall clearance invariant: flared rear neck-guards can bias `rawBowlCenterZ`
+  // backward and pull shallow helmet domes inside the forehead! Verify the mounted front dome wall sits at
+  // least +8 mm in front of `skullForeheadZ` and shift +Z forward cleanly if needed.
+  const frontWallZs: number[] = [];
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      const x = p.pos[v * 3];
+      const y = p.pos[v * 3 + 1];
+      const z = p.pos[v * 3 + 2];
+      if (Math.abs(x) < cranialRx * 0.45 && y >= targetBrowY + 0.002 * sH && y <= targetBrowY + 0.055 * sH && z > dstCenterZ) {
+        frontWallZs.push(z);
+      }
+    }
+  }
+  if (frontWallZs.length >= 6) {
+    frontWallZs.sort((a, b) => a - b);
+    const frontWallZ = frontWallZs[Math.floor(frontWallZs.length * 0.65)];
+    const minReqFrontZ = target.skullForeheadZ + 0.008 * sH;
+    if (frontWallZ < minReqFrontZ) {
+      const shiftZ = Math.min(0.030 * sH, minReqFrontZ - frontWallZ);
+      for (const p of prims) {
+        const vCount = Math.floor(p.pos.length / 3);
+        for (let v = 0; v < vCount; v++) {
+          p.pos[v * 3 + 2] += shiftZ;
+        }
+      }
+      dstCenterZ += shiftZ;
     }
   }
 
@@ -972,6 +1220,10 @@ export function mountGlbHelmetToHead(
     browOffsetAboveEyeMeters,
     helmetToSkullWidthRatio,
     crownClearanceMeters,
+    strippedLowResCrest,
+    crownTopY: Number(finalDomeTopY.toFixed(4)),
+    crownCenterZ: Number(dstCenterZ.toFixed(4)),
+    bowlRx: Number(finalBowlRx.toFixed(4)),
   };
 }
 
