@@ -2987,13 +2987,14 @@ function sampleAnatomicalTorsoContour(body: MorphedMakeHumanBody): {
   const laL = bIdx("lowerarm_l");
   const laR = bIdx("lowerarm_r");
 
-  const cz = (wp.spine_01[2] + wp.spine_02[2]) * 0.5 + 0.004 * sH;
   const yMin = wp.pelvis[1] - 0.02 * sH;
   const yMax = wp.neck_01[1] - 0.02 * sH;
-  const rows = 18;
-  const cols = 36;
-  const grid = new Float32Array(rows * cols).fill(0);
 
+  // Measure the TRUE geometric torso front/back centerline (`(minZ + maxZ) / 2`) across the actual torso mesh
+  // instead of using `spine_01`/`spine_02` (which sit along the rear backbone ~5 cm behind the torso center!).
+  let torsoMinZ = Infinity;
+  let torsoMaxZ = -Infinity;
+  const torsoVerts: number[] = [];
   for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
     const armW =
       body.vertBoneWeight(v, uaL) +
@@ -3009,13 +3010,29 @@ function sampleAnatomicalTorsoContour(body: MorphedMakeHumanBody): {
       body.vertBoneWeight(v, clL) +
       body.vertBoneWeight(v, clR);
     if (torsoW < 0.45) continue;
+    const y = vertsMeters[v * 3 + 1];
+    if (y < yMin || y > yMax) continue;
+    torsoVerts.push(v);
+    if (y >= wp.pelvis[1] + 0.06 * sH && y <= wp.neck_01[1] - 0.08 * sH) {
+      const vz = vertsMeters[v * 3 + 2];
+      if (vz < torsoMinZ) torsoMinZ = vz;
+      if (vz > torsoMaxZ) torsoMaxZ = vz;
+    }
+  }
+  const cz =
+    Number.isFinite(torsoMinZ) && Number.isFinite(torsoMaxZ)
+      ? (torsoMinZ + torsoMaxZ) * 0.5
+      : (wp.spine_01[2] + wp.spine_02[2]) * 0.5 + 0.048 * sH;
 
+  const rows = 18;
+  const cols = 36;
+  const grid = new Float32Array(rows * cols).fill(0);
+
+  for (const v of torsoVerts) {
     const x = vertsMeters[v * 3];
     const y = vertsMeters[v * 3 + 1];
     const z = vertsMeters[v * 3 + 2] - cz;
-    if (y < yMin || y > yMax) continue;
-
-    const rIdx = clamp(Math.floor(((y - yMin) / Math.max(0.05, yMax - yMin)) * (rows - 1)), 0, rows - 1);
+    const rIdx = clamp(Math.round(((y - yMin) / Math.max(0.05, yMax - yMin)) * (rows - 1)), 0, rows - 1);
     let ang = Math.atan2(x, z);
     if (ang < 0) ang += Math.PI * 2;
     const cIdx = Math.floor((ang / (Math.PI * 2)) * cols) % cols;
@@ -3025,29 +3042,43 @@ function sampleAnatomicalTorsoContour(body: MorphedMakeHumanBody): {
     }
   }
 
-  // Fill any empty cell cleanly from analytical torso profile & apply 2 angular smoothing passes for forged-plate crispness
+  // Fill any unpopulated polar cell by interpolating between its nearest populated angular neighbors in the SAME row
+  // (never snapping a recessed lumbar curve to a huge fallback ellipsoid!), then apply 1 light smoothing pass.
   for (let r = 0; r < rows; r++) {
     const tf = r / (rows - 1);
     const fallbackRx = tp.waistRx + (tp.chestRx - tp.waistRx) * tf;
     const fallbackRz = tp.waistRz + (tp.chestRz - tp.waistRz) * tf;
     for (let c = 0; c < cols; c++) {
-      if (grid[r * cols + c] < 0.04 * sH) {
+      if (grid[r * cols + c] > 0.015 * sH) continue;
+      let leftVal = 0, leftDist = 0;
+      let rightVal = 0, rightDist = 0;
+      for (let d = 1; d < cols; d++) {
+        const vL = grid[r * cols + ((c - d + cols) % cols)];
+        if (vL > 0.015 * sH) { leftVal = vL; leftDist = d; break; }
+      }
+      for (let d = 1; d < cols; d++) {
+        const vR = grid[r * cols + ((c + d) % cols)];
+        if (vR > 0.015 * sH) { rightVal = vR; rightDist = d; break; }
+      }
+      if (leftVal > 0 && rightVal > 0) {
+        grid[r * cols + c] = (leftVal * rightDist + rightVal * leftDist) / (leftDist + rightDist);
+      } else if (leftVal > 0 || rightVal > 0) {
+        grid[r * cols + c] = leftVal || rightVal;
+      } else {
         const th = ((c + 0.5) / cols) * Math.PI * 2;
-        const s = Math.sin(th);
-        const co = Math.cos(th);
-        grid[r * cols + c] = 1 / Math.hypot(s / Math.max(0.05, fallbackRx), co / Math.max(0.05, fallbackRz));
+        grid[r * cols + c] = 1 / Math.hypot(Math.sin(th) / Math.max(0.05, fallbackRx), Math.cos(th) / Math.max(0.05, fallbackRz));
       }
     }
   }
   const tmp = new Float32Array(grid.length);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 1; pass++) {
     tmp.set(grid);
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const prev = grid[r * cols + ((c + cols - 1) % cols)];
         const cur = grid[r * cols + c];
         const next = grid[r * cols + ((c + 1) % cols)];
-        tmp[r * cols + c] = prev * 0.22 + cur * 0.56 + next * 0.22;
+        tmp[r * cols + c] = prev * 0.16 + cur * 0.68 + next * 0.16;
       }
     }
     grid.set(tmp);
@@ -3152,10 +3183,10 @@ function appendAnatomicalRigidCuirass(
     const [j, w] = normalizeWeights(rigidBone, 1, 0, 0);
 
     const ringDefs = [
-      { y: yTop, off: 0.013 * sH, ny: 0.72 },
-      { y: yTop - 0.002 * sH, off: 0.019 * sH, ny: 0.08 },
-      { y: yBot + 0.002 * sH, off: 0.026 * sH, ny: -0.06 },
-      { y: yBot, off: 0.015 * sH, ny: -0.88 },
+      { y: yTop, off: 0.009 * sH, ny: 0.72 },
+      { y: yTop - 0.002 * sH, off: 0.013 * sH, ny: 0.08 },
+      { y: yBot + 0.002 * sH, off: 0.018 * sH, ny: -0.06 },
+      { y: yBot, off: 0.010 * sH, ny: -0.88 },
     ];
     const starts: number[] = [];
     for (const rd of ringDefs) {
@@ -3181,9 +3212,9 @@ function appendAnatomicalRigidCuirass(
     // Crisp dark AO overlap crevice strip directly underneath every overhanging steel band edge!
     if (crevicePrim && banded) {
       const cTop = yBot + 0.001 * sH;
-      const cBot = yBot - 0.0065 * sH;
+      const cBot = yBot - 0.006 * sH;
       const cStart = crevicePrim.pos.length / 3;
-      for (const [cyRing, cOff] of [[cTop, 0.0245 * sH], [cBot, 0.0205 * sH]] as Array<[number, number]>) {
+      for (const [cyRing, cOff] of [[cTop, 0.0172 * sH], [cBot, 0.0138 * sH]] as Array<[number, number]>) {
         for (let k = 0; k <= segs; k++) {
           const u = k / segs;
           const th = u * Math.PI * 2;
@@ -3199,13 +3230,13 @@ function appendAnatomicalRigidCuirass(
     }
 
     // Center-front brass tie hook on each girth lame
-    const rFront = contour.sampleR(cy, 0) + 0.026 * sH;
+    const rFront = contour.sampleR(cy, 0) + 0.0185 * sH;
     appendBox(trimPrim, [0, cy, contour.cz + rFront + 0.002 * sH], 0.026 * sH, 0.013 * sH, 0.009 * sH, rigidBone);
   }
 
-  // 2. Sculpted anatomical Front & Back Chest Plates strictly INBOARD of both armholes (ZERO shoulder clipping!)
+  // 2. Sculpted anatomical Front & Back Chest Plates strictly INBOARD of both armholes (hugging torso flush!)
   const chestBotY = bandTopY - 0.012 * sH;
-  const chestTopY = Math.max(neckY - 0.014 * sH, sampleShoulderTopY(0.085 * sH) - 0.008 * sH);
+  const chestTopY = Math.max(neckY - 0.022 * sH, sampleShoulderTopY(0.105 * sH) - 0.006 * sH);
   const [jc, wc] = normalizeWeights(sp3Idx, 1, 0, 0);
 
   for (const side of ["front", "back"] as const) {
@@ -3216,24 +3247,24 @@ function appendAnatomicalRigidCuirass(
     for (let r = 0; r <= rows; r++) {
       const tv = r / rows; // 0 = underarm seam, 1 = collarbone/neckline
       // Carve anatomical open armholes matching outer shoulder arches cleanly (ZERO upper-pec corner notch!)
-      const maxXAtRow = armholeHalfX * (1.03 - tv * 0.04);
+      const maxXAtRow = armholeHalfX * (1.01 - tv * 0.03);
       for (let c = 0; c <= cols; c++) {
         const tu = c / cols;
         const sx = (tu - 0.5) * 2; // -1 .. +1 across chest width
         // Anatomical scoop neckline dip at center throat/nape, rising cleanly onto collarbones at |sx| ~ 0.65
-        const collarDip = tv * Math.pow(Math.max(0, 1 - Math.abs(sx) * 1.42), 1.6) * 0.042 * sH;
+        const collarDip = tv * Math.pow(Math.max(0, 1 - Math.abs(sx) * 1.42), 1.6) * 0.040 * sH;
         const py = chestBotY + (chestTopY - chestBotY) * tv - collarDip;
 
         const baseHalfAngle = Math.asin(clamp(sx * 0.86, -0.88, 0.88));
         const th = isFront ? baseHalfAngle : Math.PI - baseHalfAngle;
         // Subtle sculpted anatomical pectoral contour on front breastplate!
-        const pecSculpt = isFront ? Math.sin(tv * Math.PI) * Math.sin(Math.abs(sx) * Math.PI * 0.85) * 0.007 * sH : 0;
-        const rSurf = contour.sampleR(py, th) + (0.028 + (1 - tv) * 0.004) * sH + pecSculpt;
+        const pecSculpt = isFront ? Math.sin(tv * Math.PI) * Math.sin(Math.abs(sx) * Math.PI * 0.85) * 0.006 * sH : 0;
+        const rSurf = contour.sampleR(py, th) + (0.017 + (1 - tv) * 0.003) * sH + pecSculpt;
         const px = clamp(Math.sin(th) * rSurf, -maxXAtRow, maxXAtRow);
         const pz = contour.cz + Math.cos(th) * rSurf;
 
         const nx = Math.sin(th) * 0.68;
-        const ny = 0.18 * tv;
+        const ny = 0.16 * tv;
         const nz = Math.cos(th);
         const nl = Math.hypot(nx, ny, nz) || 1;
         pushVertex(steelPrim, [px, py, pz], [nx / nl, ny / nl, nz / nl], tu * 1.6, tv * 1.4, jc, wc);
@@ -3253,8 +3284,8 @@ function appendAnatomicalRigidCuirass(
       const splitRows = 6;
       for (let r = 0; r <= splitRows; r++) {
         const tv = r / splitRows;
-        const py = chestBotY + (chestTopY - 0.038 * sH - chestBotY) * tv;
-        const rCenter = contour.sampleR(py, 0) + 0.0325 * sH;
+        const py = chestBotY + (chestTopY - 0.036 * sH - chestBotY) * tv;
+        const rCenter = contour.sampleR(py, 0) + 0.0212 * sH;
         const pz = contour.cz + rCenter;
         pushVertex(crevicePrim, [-0.004 * sH, py, pz], [0, 0, 1], 0, tv, jc, wc);
         pushVertex(crevicePrim, [0.004 * sH, py, pz], [0, 0, 1], 1, tv, jc, wc);
@@ -3265,8 +3296,8 @@ function appendAnatomicalRigidCuirass(
       }
       // Twin horizontal brass fastening clasps bridging the center breastplate seam
       for (const frac of [0.30, 0.66]) {
-        const by = chestBotY + (chestTopY - 0.042 * sH - chestBotY) * frac;
-        const rFront = contour.sampleR(by, 0) + 0.0345 * sH;
+        const by = chestBotY + (chestTopY - 0.040 * sH - chestBotY) * frac;
+        const rFront = contour.sampleR(by, 0) + 0.023 * sH;
         appendBox(trimPrim, [0, by, contour.cz + rFront], 0.038 * sH, 0.011 * sH, 0.009 * sH, sp3Idx);
       }
     }
@@ -3276,14 +3307,14 @@ function appendAnatomicalRigidCuirass(
   {
     const nSegs = 14;
     const nStart = trimPrim.pos.length / 3;
-    for (const dy of [-0.005 * sH, 0.006 * sH]) {
+    for (const dy of [-0.005 * sH, 0.005 * sH]) {
       for (let c = 0; c <= nSegs; c++) {
         const tu = c / nSegs;
         const sx = (tu - 0.5) * 2;
-        const collarDip = Math.pow(Math.max(0, 1 - Math.abs(sx) * 1.42), 1.6) * 0.042 * sH;
+        const collarDip = Math.pow(Math.max(0, 1 - Math.abs(sx) * 1.42), 1.6) * 0.040 * sH;
         const py = chestTopY - collarDip + dy;
         const th = Math.asin(clamp(sx * 0.84, -0.86, 0.86));
-        const rSurf = contour.sampleR(py, th) + 0.032 * sH;
+        const rSurf = contour.sampleR(py, th) + 0.021 * sH;
         pushVertex(
           trimPrim,
           [clamp(Math.sin(th) * rSurf, -armholeHalfX * 0.90, armholeHalfX * 0.90), py, contour.cz + Math.cos(th) * rSurf],
@@ -3302,54 +3333,74 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // Overlapping arched forged-iron over-the-shoulder plates (lorica segmentata humeralia) anchored directly
-  // ABOVE MakeHuman's measured trapezius ridge (`sampleShoulderTopY(absX) + 18 mm`) and clavicle-blended so
-  // armor rides ON TOP OF the shoulders cleanly even when raising an arm in a salute!
+  // Body-conforming overlapping arched forged-iron over-the-shoulder plates (`lorica segmentata` humeralia):
+  // Measure ACTUAL front Z and back Z of the upper torso at each column X so the lames hug the upper chest,
+  // arch snugly over the trapezius ridge (`+11..15 mm`), and drop cleanly flush onto the upper backplate
+  // with ZERO floating rear ribbons and ZERO hollow shoulder gaps!
+  const sampleShoulderFrontBackZ = (absX: number, yRef: number): { frontZ: number; backZ: number } => {
+    const sinTh = clamp(absX / Math.max(0.12 * sH, contour.sampleR(yRef, Math.PI * 0.5)), 0.15, 0.86);
+    const thFront = Math.asin(sinTh);
+    const thBack = Math.PI - thFront;
+    const rF = contour.sampleR(yRef, thFront);
+    const rB = contour.sampleR(yRef, thBack);
+    return {
+      frontZ: contour.cz + Math.cos(thFront) * rF,
+      backZ: contour.cz + Math.cos(thBack) * rB,
+    };
+  };
+
   const shoulderLameCount = banded ? 4 : 1;
   for (const sign of [-1, 1] as const) {
     const clavIdx = sign > 0 ? clLIdx : clRIdx;
     const strapSegs = 16;
-    const xStart = 0.058 * sH;
-    const xEnd = armholeHalfX * (banded ? 1.00 : 0.90);
+    const xStart = 0.064 * sH;
+    // Extend outermost shoulder lame cleanly to `1.08 * armholeHalfX` so it overlaps seamlessly over the deltoid pauldron cap!
+    const xEnd = armholeHalfX * (banded ? 1.08 : 0.94);
     const lameSpan = (xEnd - xStart) / shoulderLameCount;
+
+    const evalLamePoint = (absX: number, u: number, radBoost: number): { y: number; z: number; ny: number; nz: number } => {
+      // u = 0 -> rear backplate attachment, u = 0.5 -> shoulder ridge apex, u = 1 -> front chest plate attachment
+      const realRidgeY = sampleShoulderTopY(absX);
+      const topY = realRidgeY + 0.011 * sH + radBoost * 0.65;
+      const baseY = chestBotY + (chestTopY - chestBotY) * 0.42;
+      const { frontZ, backZ } = sampleShoulderFrontBackZ(absX, (baseY + chestTopY) * 0.5);
+      const zFront = frontZ + 0.022 * sH + radBoost;
+      const zBack = backZ - 0.020 * sH - radBoost;
+      const zMid = (zFront + zBack) * 0.5;
+      const zHalf = Math.max(0.055 * sH, (zFront - zBack) * 0.5);
+      const yH = Math.max(0.065 * sH, topY - baseY);
+      const ang = (u - 0.5) * Math.PI * 0.94; // -84.6° (back plate) -> 0° (shoulder apex) -> +84.6° (front chest)
+      const sa = Math.sin(ang);
+      const ca = Math.cos(ang);
+      // Slight superellipse fullness (pow 0.85) so the curved plate sweeps naturally over the shoulder & hugs front/back vertically!
+      const sSign = sa >= 0 ? 1 : -1;
+      const z = zMid + sSign * Math.pow(Math.abs(sa), 0.84) * zHalf;
+      const y = baseY + Math.pow(Math.max(0, ca), 0.84) * yH;
+      return { y, z, ny: ca, nz: sa };
+    };
 
     for (let li = 0; li < shoulderLameCount; li++) {
       const f = shoulderLameCount > 1 ? li / (shoulderLameCount - 1) : 0;
-      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.010 * sH : 0);
-      const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.006 * sH : 0);
+      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.008 * sH : 0);
+      const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.005 * sH : 0);
       const innerX = sign * inAbs;
       const outerX = sign * outAbs;
-      // Blend shoulder-lame skinning progressively from spine_03 -> clavicle so saluting lifts the lames over the shoulder!
-      const clavW = 0.35 + f * 0.45;
+      const clavW = 0.30 + f * 0.45;
       const [jl, wl] = normalizeWeights(sp3Idx, 1 - clavW, clavIdx, clavW);
-      const stepOut = (0.005 + f * 0.006) * sH;
-      const arcSpan = Math.PI * (0.76 - f * 0.04);
+      const stepOut = (0.003 + f * 0.0045) * sH;
 
       const sStart = steelPrim.pos.length / 3;
       const xCols = [
-        { x: innerX, absX: inAbs, radBoost: stepOut * 0.85 },
-        { x: outerX, absX: outAbs, radBoost: stepOut + 0.006 * sH },
+        { x: innerX, absX: inAbs, radBoost: stepOut * 0.75 },
+        { x: outerX, absX: outAbs, radBoost: stepOut + 0.004 * sH },
       ];
       for (const col of xCols) {
-        // Measure the exact real trapezius ridge height at this column X and clear it by +18..24 mm!
-        const realRidgeY = sampleShoulderTopY(col.absX);
-        const targetApexY = realRidgeY + (0.018 + f * 0.004) * sH + col.radBoost * 0.5;
-        const archCenterY = chestBotY + 0.018 * sH;
-        const localArchH = Math.max(0.11 * sH, targetApexY - archCenterY);
-
         for (let k = 0; k <= strapSegs; k++) {
           const u = k / strapSegs;
-          const ang = (u - 0.5) * arcSpan; // front chest (+ang) -> top apex (0) -> back plate (-ang)
-          const th = ang >= 0 ? 0.36 * sign : Math.PI - 0.36 * sign;
-          const py = archCenterY + Math.cos(ang) * localArchH;
-          const bodyR = contour.sampleR(Math.min(py, chestTopY - 0.01 * sH), th);
-          const rZ = Math.max(0.108 * sH, bodyR * Math.abs(Math.cos(th)) + 0.036 * sH) + col.radBoost;
-          const pz = contour.cz + Math.sin(ang) * rZ;
-          const nx = sign * (0.14 + f * 0.28);
-          const ny = Math.cos(ang);
-          const nz = Math.sin(ang);
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          pushVertex(steelPrim, [col.x, py, pz], [nx / nl, ny / nl, nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jl, wl);
+          const pt = evalLamePoint(col.absX, u, col.radBoost);
+          const nx = sign * (0.14 + f * 0.32);
+          const nl = Math.hypot(nx, pt.ny, pt.nz) || 1;
+          pushVertex(steelPrim, [col.x, pt.y, pt.z], [nx / nl, pt.ny / nl, pt.nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jl, wl);
         }
       }
       const ss = strapSegs + 1;
@@ -3362,20 +3413,12 @@ function appendAnatomicalRigidCuirass(
       // Crisp dark AO crevice bevel strip along the outer overlap edge of each arched shoulder lame!
       if (crevicePrim && banded && li < shoulderLameCount - 1) {
         const cStart = crevicePrim.pos.length / 3;
-        const realRidgeY = sampleShoulderTopY(outAbs);
-        const targetApexY = realRidgeY + (0.018 + f * 0.004) * sH + (stepOut + 0.006 * sH) * 0.5;
-        const archCenterY = chestBotY + 0.018 * sH;
-        const localArchH = Math.max(0.11 * sH, targetApexY - archCenterY);
-        for (const [cxOff, rDrop] of [[0, 0.001 * sH], [0.004 * sH, -0.004 * sH]] as Array<[number, number]>) {
+        for (const [cxOff, rDrop] of [[0, 0.0005 * sH], [0.0035 * sH, -0.0035 * sH]] as Array<[number, number]>) {
           const cxVal = sign * (outAbs + cxOff);
           for (let k = 0; k <= strapSegs; k++) {
             const u = k / strapSegs;
-            const ang = (u - 0.5) * arcSpan;
-            const th = ang >= 0 ? 0.36 * sign : Math.PI - 0.36 * sign;
-            const py = archCenterY + Math.cos(ang) * (localArchH + rDrop);
-            const bodyR = contour.sampleR(Math.min(py, chestTopY - 0.01 * sH), th);
-            const rZ = Math.max(0.108 * sH, bodyR * Math.abs(Math.cos(th)) + 0.036 * sH) + stepOut + 0.005 * sH + rDrop;
-            pushVertex(crevicePrim, [cxVal, py, contour.cz + Math.sin(ang) * rZ], [sign * 0.4, Math.cos(ang), Math.sin(ang)], u, 0.5, jl, wl);
+            const pt = evalLamePoint(outAbs, u, stepOut + 0.0035 * sH + rDrop);
+            pushVertex(crevicePrim, [cxVal, pt.y, pt.z], [sign * 0.4, pt.ny, pt.nz], u, 0.5, jl, wl);
           }
         }
         for (let k = 0; k < strapSegs; k++) {
@@ -3389,13 +3432,13 @@ function appendAnatomicalRigidCuirass(
       if (li === 1) {
         const bx = sign * ((inAbs + outAbs) * 0.5);
         const by = chestBotY + (chestTopY - chestBotY) * 0.45;
-        const rBuckle = contour.sampleR(by, sign * 0.38) + 0.037 * sH;
+        const rBuckle = contour.sampleR(by, sign * 0.38) + 0.025 * sH;
         appendBox(
           trimPrim,
           [bx, by, contour.cz + rBuckle * Math.cos(0.38)],
           0.018 * sH,
           0.028 * sH,
-          thick * 1.3,
+          thick * 1.25,
           sp3Idx
         );
       }
@@ -3458,25 +3501,26 @@ function appendRigidDeltoidPauldrons(
       const r = Math.hypot(outComp, frontComp);
       if (r > measuredArmR) measuredArmR = r;
     }
-    measuredArmR = clamp(measuredArmR, 0.056 * sH, 0.068 * sH);
+    measuredArmR = clamp(measuredArmR, 0.054 * sH, 0.064 * sH);
 
     const [j, w] = normalizeWeights(uaIdx, 1, 0, 0); // 100% rigid-mounted on upperarm!
     const lames = 3;
     for (let li = 0; li < lames; li++) {
       const f = li / (lames - 1);
-      // Curved domed overlapping pauldrons telescoping cleanly under the shoulder arches (ZERO boxy overhang or split gap!)
-      const alongStart = (-0.036 + li * 0.038) * sH;
-      const alongEnd = alongStart + 0.050 * sH;
-      const radTop = measuredArmR + (0.011 + f * 0.004) * sH;
-      const radBot = radTop + 0.003 * sH;
+      // Sleek domed deltoid shoulder guards telescoping directly out from underneath the outer shoulder arch
+      // (snug +6..10 mm sleeve fit, upper dome curving cleanly inward over the acromion — ZERO floating cuffs!)
+      const alongStart = (-0.044 + li * 0.034) * sH;
+      const alongEnd = alongStart + 0.044 * sH;
+      const radTop = measuredArmR + (0.006 + f * 0.003) * sH;
+      const radBot = radTop + 0.0025 * sH;
       const segPhi = 14;
-      const halfSpan = Math.PI * (0.54 - f * 0.04); // sleek curved deltoid cap arc (~194 deg)
+      const halfSpan = Math.PI * (0.50 - f * 0.04); // sleek curved deltoid cap arc (~180 deg)
 
       const rings = [
-        { along: alongStart - (li === 0 ? 0.010 * sH : 0), r: radTop * (li === 0 ? 0.72 : 0.94) },
+        { along: alongStart - (li === 0 ? 0.016 * sH : 0), r: radTop * (li === 0 ? 0.56 : 0.94) },
         { along: alongStart, r: radTop },
         { along: alongEnd, r: radBot },
-        { along: alongEnd, r: radBot - 0.005 * sH },
+        { along: alongEnd, r: radBot - 0.004 * sH },
       ];
       const starts: number[] = [];
       for (const rg of rings) {
@@ -3490,17 +3534,17 @@ function appendRigidDeltoidPauldrons(
             uaP[0] +
             axisDown[0] * rg.along +
             axisOut[0] * (cP * rg.r) +
-            axisFront[0] * (sP * rg.r * 1.04);
+            axisFront[0] * (sP * rg.r * 1.03);
           const py =
             uaP[1] +
             axisDown[1] * rg.along +
             axisOut[1] * (cP * rg.r) +
-            axisFront[1] * (sP * rg.r * 1.04);
+            axisFront[1] * (sP * rg.r * 1.03);
           const pz =
             uaP[2] +
             axisDown[2] * rg.along +
             axisOut[2] * (cP * rg.r) +
-            axisFront[2] * (sP * rg.r * 1.04);
+            axisFront[2] * (sP * rg.r * 1.03);
 
           const nx = axisOut[0] * cP + axisFront[0] * sP;
           const ny = axisOut[1] * cP + axisFront[1] * sP;
@@ -3509,12 +3553,13 @@ function appendRigidDeltoidPauldrons(
           pushVertex(steelPrim, [px, py, pz], [nx / nl, ny / nl, nz / nl], u * 1.5, li * 0.4, j, w);
         }
       }
+      // Outward-facing right-handed winding (`+axisOut` on BOTH left and right arms!) so pauldrons shade identically to chest steel!
       for (let r = 0; r < rings.length - 1; r++) {
         const a0 = starts[r];
         const b0 = starts[r + 1];
         for (let k = 0; k < segPhi; k++) {
-          if (sign > 0) steelPrim.indices.push(a0 + k, b0 + k, b0 + k + 1, a0 + k, b0 + k + 1, a0 + k + 1);
-          else steelPrim.indices.push(a0 + k, b0 + k + 1, b0 + k, a0 + k, a0 + k + 1, b0 + k + 1);
+          if (sign > 0) steelPrim.indices.push(a0 + k, b0 + k + 1, b0 + k, a0 + k, a0 + k + 1, b0 + k + 1);
+          else steelPrim.indices.push(a0 + k, b0 + k, b0 + k + 1, a0 + k, b0 + k + 1, a0 + k + 1);
         }
       }
       // Subtle dark AO crevice lip beneath each overlapping deltoid lame edge
@@ -3526,28 +3571,28 @@ function appendRigidDeltoidPauldrons(
             const phi = (u - 0.5) * 2 * halfSpan;
             const cP = Math.cos(phi);
             const sP = Math.sin(phi);
-            const px = uaP[0] + axisDown[0] * al + axisOut[0] * (cP * radC) + axisFront[0] * (sP * radC * 1.04);
-            const py = uaP[1] + axisDown[1] * al + axisOut[1] * (cP * radC) + axisFront[1] * (sP * radC * 1.04);
-            const pz = uaP[2] + axisDown[2] * al + axisOut[2] * (cP * radC) + axisFront[2] * (sP * radC * 1.04);
+            const px = uaP[0] + axisDown[0] * al + axisOut[0] * (cP * radC) + axisFront[0] * (sP * radC * 1.03);
+            const py = uaP[1] + axisDown[1] * al + axisOut[1] * (cP * radC) + axisFront[1] * (sP * radC * 1.03);
+            const pz = uaP[2] + axisDown[2] * al + axisOut[2] * (cP * radC) + axisFront[2] * (sP * radC * 1.03);
             pushVertex(crevicePrim, [px, py, pz], [axisOut[0] * cP + axisFront[0] * sP, axisOut[1] * cP + axisFront[1] * sP, axisOut[2] * cP + axisFront[2] * sP], u, 0.5, j, w);
           }
         }
         const cs = segPhi + 1;
         for (let k = 0; k < segPhi; k++) {
           const a = cStart + k;
-          if (sign > 0) crevicePrim.indices.push(a, a + cs, a + cs + 1, a, a + cs + 1, a + 1);
-          else crevicePrim.indices.push(a, a + cs + 1, a + cs, a, a + 1, a + cs + 1);
+          if (sign > 0) crevicePrim.indices.push(a, a + cs + 1, a + cs, a, a + 1, a + cs + 1);
+          else crevicePrim.indices.push(a, a + cs, a + cs + 1, a, a + cs + 1, a + 1);
         }
       }
     }
 
     // Subtle brass rivet boss flush on the outer deltoid pauldron
     const bossPos: Vec3 = [
-      uaP[0] + axisDown[0] * (0.02 * sH) + axisOut[0] * (measuredArmR + 0.016 * sH),
-      uaP[1] + axisDown[1] * (0.02 * sH) + axisOut[1] * (measuredArmR + 0.016 * sH),
-      uaP[2] + axisDown[2] * (0.02 * sH) + axisOut[2] * (measuredArmR + 0.016 * sH),
+      uaP[0] + axisDown[0] * (0.015 * sH) + axisOut[0] * (measuredArmR + 0.010 * sH),
+      uaP[1] + axisDown[1] * (0.015 * sH) + axisOut[1] * (measuredArmR + 0.010 * sH),
+      uaP[2] + axisDown[2] * (0.015 * sH) + axisOut[2] * (measuredArmR + 0.010 * sH),
     ];
-    appendEllipsoid(trimPrim, bossPos, 0.009 * sH, 0.009 * sH, 0.009 * sH, uaIdx);
+    appendEllipsoid(trimPrim, bossPos, 0.008 * sH, 0.008 * sH, 0.008 * sH, uaIdx);
   }
 }
 
@@ -3558,7 +3603,8 @@ function appendRigidDeltoidPauldrons(
 function appendDrapedCloak(
   cloakPrim: PrimitiveBuilder,
   trimPrim: PrimitiveBuilder,
-  body: MorphedMakeHumanBody
+  body: MorphedMakeHumanBody,
+  outerBackMinZ?: number
 ): void {
   const { boneWorldPos: wp, torsoProfile: tp, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
@@ -3567,19 +3613,28 @@ function appendDrapedCloak(
   const sp1Idx = bIdx("spine_01");
   const pelIdx = bIdx("pelvis");
 
-  const armorCz = (wp.spine_02[2] + wp.spine_03[2]) * 0.5 + 0.008 * sH;
-  const topY = wp.neck_01[1] - 0.036 * sH;
+  const contour = sampleAnatomicalTorsoContour(body);
+  const topY = wp.neck_01[1] - 0.042 * sH;
   const botY = wp.calf_l[1] + 0.02 * sH;
-  const rows = 12;
+  const rows = 14;
   const cols = 18;
   const start = cloakPrim.pos.length / 3;
 
+  // Measure actual upper-back cuirass/body surface Z at topY so the cape pins FLUSH behind the backplate with ZERO clipping!
+  const backShoulderR = contour.sampleR(topY, Math.PI);
+  const bareBackAnchorZ = contour.cz - (backShoulderR + 0.022 * sH);
+  const backAnchorZ =
+    outerBackMinZ !== undefined
+      ? Math.min(bareBackAnchorZ, outerBackMinZ - 0.008 * sH)
+      : bareBackAnchorZ;
+
   for (let r = 0; r <= rows; r++) {
     const tv = r / rows;
-    const y = topY + (botY - topY) * tv;
-    // Draped shoulder collar sits snugly on the back of the shoulders, widening gently into soft billowing rear hem folds
-    const halfW = tp.shldRx * 0.78 + tv * 0.085 * sH;
-    const backOffsetZ = -(tp.chestRz + 0.058 * sH + Math.pow(tv, 0.85) * 0.068 * sH);
+    const baseY = topY + (botY - topY) * tv;
+    // Snug shoulder-width collar at top, gracefully flaring into natural draped rear cape folds below the waist
+    const halfW = tp.shldRx * 0.64 + Math.pow(tv, 0.85) * 0.10 * sH;
+    // Follow the back smoothly from shoulder blades downward, gently billowing away from calves near hem
+    const backDrapeZ = backAnchorZ - Math.pow(tv, 1.1) * 0.055 * sH;
     const boneA = tv < 0.28 ? sp3Idx : tv < 0.56 ? sp2Idx : tv < 0.80 ? sp1Idx : pelIdx;
     const boneB = tv < 0.28 ? sp2Idx : tv < 0.56 ? sp1Idx : pelIdx;
     const [j, w] = normalizeWeights(boneA, 0.75, boneB, 0.25);
@@ -3588,11 +3643,12 @@ function appendDrapedCloak(
       const tu = c / cols;
       const s = (tu - 0.5) * 2; // -1 .. +1
       const x = s * halfW;
-      // Curve gently forward around the shoulders at the top, strictly behind legs & calves below the waist!
-      const shoulderWrap = Math.pow(1 - tv, 2.4) * (s * s) * 0.068 * sH;
-      const pleat = Math.cos(tu * Math.PI * 8) * (0.005 + tv * 0.015) * sH;
-      const z = armorCz + backOffsetZ + shoulderWrap + pleat;
-      const nx = s * 0.22;
+      // Gently curve the top neckline around the shoulder blades while staying strictly outside the cuirass backplate!
+      const y = baseY - Math.pow(1 - tv, 2.0) * (s * s) * 0.016 * sH;
+      const shoulderWrap = Math.pow(1 - tv, 2.0) * (s * s) * 0.012 * sH;
+      const pleat = Math.cos(tu * Math.PI * 8) * (0.004 + tv * 0.014) * sH;
+      const z = backDrapeZ + shoulderWrap + pleat;
+      const nx = s * 0.24;
       const nz = -0.96;
       const nl = Math.hypot(nx, 0.1, nz) || 1;
       pushVertex(cloakPrim, [x, y, z], [nx / nl, 0.1 / nl, nz / nl], tu * 2.5, tv * 3.2, j, w);
@@ -3606,14 +3662,17 @@ function appendDrapedCloak(
     }
   }
 
-  // Twin brass circular cloak clasps (fibulae) pinning the mantle at the front collarbones
+  // Twin brass circular cloak clasps (fibulae) seated FLUSH on the front bronze shoulder straps!
+  const broochY = topY - 0.024 * sH;
   for (const sign of [-1, 1] as const) {
+    const th = sign * 0.56;
+    const rChest = contour.sampleR(broochY, th) + 0.018 * sH;
     appendEllipsoid(
       trimPrim,
-      [sign * (tp.chestRx * 0.58), topY - 0.015 * sH, armorCz + tp.chestRz + 0.046 * sH],
-      0.016 * sH,
-      0.016 * sH,
-      0.010 * sH,
+      [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest],
+      0.014 * sH,
+      0.014 * sH,
+      0.007 * sH,
       sp3Idx
     );
   }
@@ -4582,14 +4641,14 @@ function computeMakeHumanFingerCurlDeltas(
   // Palmar inward normal (+rad around knuckleAxis moves uOut into +uPalm!)
   const uPalm = v3Norm(v3Cross(knuckleAxis, uOut));
 
-  // Ergonomic per-finger closed-fist curl angles calibrated against MakeHuman's pre-curved bind phalanges
-  // so index, middle, ring, and pinky ALL wrap tightly across the front (+uPalm) of a 2.65 cm grip cylinder
-  // and tuck their tips behind the handle into the palm crease!
+  // Deep palm-seated closed-fist curl angles calibrated against MakeHuman's pre-curved bind phalanges
+  // so the grip cylinder rests BACK inside the meat of the palm/thenar crease (not out at the knuckles!)
+  // while all 4 fingers wrap tightly across the front and tuck back into the palm!
   const fingerAngles: Record<"index" | "middle" | "ring" | "pinky", [number, number, number]> = {
-    index: [0.44, 1.32, 1.08],
-    middle: [0.56, 1.40, 1.14],
-    ring: [0.50, 1.36, 1.12],
-    pinky: [0.36, 1.24, 1.06],
+    index: [0.74, 1.48, 1.18],
+    middle: [0.84, 1.54, 1.22],
+    ring: [0.80, 1.50, 1.20],
+    pinky: [0.66, 1.42, 1.16],
   };
 
   type FingerDef = {
@@ -4736,12 +4795,12 @@ function computeMakeHumanFingerCurlDeltas(
   const socketY = v3Norm(v3Sub(idx1, pnk1));
   const socketZ = v3Norm(v3Sub(uOut, v3Scale(socketY, v3Dot(uOut, socketY))));
   const socketX = v3Norm(v3Cross(socketY, socketZ));
-  // Center along pinky..index midpoint, seated cleanly inside the closed 4-finger tunnel against the palm crease!
+  // Center along pinky..index midpoint, seated DEEP BACK inside the palm crease / thenar web (not out at the knuckles!)
   const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY));
   const gripWorld: Vec3 = [
-    mid1[0] + socketY[0] * midFingerK + uOut[0] * (-0.0022 * sH) + uPalm[0] * (0.0278 * sH),
-    mid1[1] + socketY[1] * midFingerK + uOut[1] * (-0.0022 * sH) + uPalm[1] * (0.0278 * sH),
-    mid1[2] + socketY[2] * midFingerK + uOut[2] * (-0.0022 * sH) + uPalm[2] * (0.0278 * sH),
+    mid1[0] + socketY[0] * midFingerK + uOut[0] * (-0.0165 * sH) + uPalm[0] * (0.0255 * sH),
+    mid1[1] + socketY[1] * midFingerK + uOut[1] * (-0.0165 * sH) + uPalm[1] * (0.0255 * sH),
+    mid1[2] + socketY[2] * midFingerK + uOut[2] * (-0.0165 * sH) + uPalm[2] * (0.0255 * sH),
   ];
   const weaponSocket: GlbSocketNodeSpec = {
     name: `weapon_socket_${side}`,
@@ -5185,6 +5244,17 @@ function buildMakeHumanConformalCharacter(
       const armholeHalfX = Math.max(0.132 * sH, Math.abs(worldPos.upperarm_l[0]) - 0.022 * sH);
       const sleeveCutX = elbowX - 0.045 * sH;
 
+      // Measure MakeHuman's actual upper shoulder ridge top Y at |x| ∈ [0.10..0.15]*sH so mounted bronze cuirass
+      // shoulder straps rest flush ON TOP OF the shoulders instead of stretching up around the neck!
+      let measuredShoulderTopY = neckY - 0.022 * sH;
+      for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+        const ax = Math.abs(body.vertsMeters[v * 3]);
+        const vy = body.vertsMeters[v * 3 + 1];
+        if (ax >= 0.10 * sH && ax <= 0.15 * sH && vy >= sp3Y + 0.16 * sH && vy <= neckY + 0.01 * sH) {
+          if (vy > measuredShoulderTopY) measuredShoulderTopY = vy;
+        }
+      }
+
       // Mount any artist-sculpted Objaverse cuirass FIRST so Rule 2 (Outer-Layer Occlusion) can measure its
       // exact fitted torso envelope and recess underlying `undertunic_upper` vertices cleanly underneath!
       const mountedCuirass = community.objaverseCuirass
@@ -5196,6 +5266,7 @@ function buildMakeHumanConformalCharacter(
             spine2Y: sp2Y,
             spine3Y: sp3Y,
             neckY,
+            shoulderTopY: measuredShoulderTopY,
             torsoCenterZ: torsoContour.cz,
             chestHalfWidthX: body.torsoProfile.chestRx,
             chestHalfDepthZ: body.torsoProfile.chestRz,
@@ -5490,7 +5561,7 @@ function buildMakeHumanConformalCharacter(
           const frogPrim = makePrim("sidearm_belt_frog", [1, 1, 1, 1], 0.08, 0.56, true, leatherTex);
           appendBox(
             frogPrim,
-            [sSign * (beltMaxOuterX + 0.010 * sH), beltCenterY - 0.008 * sH, torsoContour.cz + 0.026 * sH],
+            [sSign * (beltMaxOuterX + 0.010 * sH), beltCenterY - 0.008 * sH, torsoContour.cz - 0.014 * sH],
             0.030 * sH,
             0.058 * sH,
             0.042 * sH,
@@ -5504,7 +5575,7 @@ function buildMakeHumanConformalCharacter(
           const sSign = outfit.sidearm === "scabbard_left" ? 1 : -1;
           const scabPrim = makePrim("sidearm_scabbard", [1, 1, 1, 1], 0.14, 0.48, true, leatherTex);
           const hipX = sSign * (beltMaxOuterX + 0.020 * sH);
-          const hipZ = torsoContour.cz + 0.022 * sH;
+          const hipZ = torsoContour.cz - 0.014 * sH;
           sidearmAttachmentGapMeters = Number((Math.abs(hipX) - 0.016 * sH - beltMaxOuterX).toFixed(4));
           appendBox(scabPrim, [hipX, pelY - 0.16 * sH, hipZ - 0.02 * sH], 0.032 * sH, 0.44 * sH, 0.058 * sH, pelIdx);
           appendBox(scabPrim, [sSign * (beltMaxOuterX + 0.010 * sH), beltCenterY - 0.008 * sH, hipZ + 0.004 * sH], 0.028 * sH, 0.056 * sH, 0.040 * sH, pelIdx);
@@ -5529,7 +5600,7 @@ function buildMakeHumanConformalCharacter(
 
       if (outfit.cloak !== "none" && !hasMhcloCloak) {
         const cloakPrim = makePrim("draped_shoulder_cloak", [1, 1, 1, 1], 0.02, 0.90, true, accentTex);
-        appendDrapedCloak(cloakPrim, trimPrim, body);
+        appendDrapedCloak(cloakPrim, trimPrim, body, cuirassBounds?.minZ);
         const pinnedCloak = new Set<number>();
         const cvCount = cloakPrim.pos.length / 3;
         const cloakPinY = neckY - 0.08 * sH;
@@ -5545,11 +5616,15 @@ function buildMakeHumanConformalCharacter(
           collisionMargin: 0.016,
           floorY: 0.04,
         });
-        // Strict rear-plane guard below hip height so military shoulder cloaks NEVER swing forward between legs!
+        // Strict rear-plane guard so military cloaks NEVER clip forward through backplates or between legs!
         const rearLimitZ = worldPos.pelvis[2] - 0.145 * sH;
+        const backPlateLimitZ = cuirassBounds ? cuirassBounds.minZ - 0.006 * sH : undefined;
         for (let v = 0; v < cvCount; v++) {
-          if (cloakPrim.pos[v * 3 + 1] < pelY && cloakPrim.pos[v * 3 + 2] > rearLimitZ) {
+          const cy = cloakPrim.pos[v * 3 + 1];
+          if (cy < pelY && cloakPrim.pos[v * 3 + 2] > rearLimitZ) {
             cloakPrim.pos[v * 3 + 2] = rearLimitZ;
+          } else if (backPlateLimitZ !== undefined && cy >= pelY && cloakPrim.pos[v * 3 + 2] > backPlateLimitZ) {
+            cloakPrim.pos[v * 3 + 2] = backPlateLimitZ;
           }
         }
         recomputeSmoothNormals(cloakPrim);
@@ -7396,7 +7471,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 38,
+      v: 41,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,

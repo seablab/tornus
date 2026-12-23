@@ -1362,9 +1362,10 @@ export function mountGlbSidearmToHip(
   const scale = target.targetLengthMeters / Math.max(1e-5, b.size[1]);
   const inwardRawX = sign > 0 ? b.min[0] : b.max[0];
   const targetInwardX = sign * (target.hipOuterX + 0.005 * sH);
-  // Position hilt top cleanly above belt line (~pelvisY + 0.21*sH) so scabbard throat sits right against the belt!
+  // Position hilt top cleanly above belt line (~pelvisY + 0.21*sH) along the true lateral hip midline
+  // (slightly aft of torso center so resting arms hang naturally forward of the sidearm pommel without clipping!)
   const dstTopY = target.pelvisY + 0.21 * sH;
-  const dstZ = target.pelvisZ + 0.028 * sH;
+  const dstZ = target.pelvisZ - 0.014 * sH;
 
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
@@ -1391,6 +1392,8 @@ export interface TorsoCuirassMountTarget {
   spine2Y: number;
   spine3Y: number;
   neckY: number;
+  /** Measured anatomical top of shoulder/trapezius ridge so bronze shoulder straps rest flush on the shoulders! */
+  shoulderTopY?: number;
   torsoCenterZ: number;
   chestHalfWidthX: number;
   chestHalfDepthZ: number;
@@ -1485,17 +1488,19 @@ export function mountGlbTorsoCuirass(
     rotateYInPlace(prims, Math.PI, b1.mid);
   }
 
-  // 4. Scale anatomically onto MakeHuman's actual torso bounds:
-  //    Bottom edge sits cleanly ABOVE the leather waist belt (`pelvisY + 0.052*sH`) to prevent belt Z-fighting,
-  //    and top edge rises cleanly ABOVE MakeHuman's trapezius ridge (`neckY + 0.014*sH`) so sculpted bronze
-  //    shoulder straps rest ON TOP OF the shoulders instead of getting sliced by bare trapezius skin!
+  // 4. Scale anatomically onto MakeHuman's actual measured torso bounds:
+  //    - Bottom edge sits cleanly ABOVE the leather waist belt (`pelvisY + 0.052*sH`) to prevent belt Z-fighting.
+  //    - Top edge rests snugly ON TOP OF MakeHuman's actual measured shoulder ridge (`shoulderTopY + 0.010*sH`)
+  //      rather than stretching up to the neck and opening a hollow arch over the shoulders!
+  //    - Front-to-back depth hugs the actual ribcage & shoulder blades (`chestHalfDepthZ + 0.018*sH`, centered on
+  //      the true geometric chest centerline `torsoCenterZ` rather than the spine bone) so BOTH chest & backplate fit flush!
   const b2 = computeCombinedBounds(prims);
   const sH = target.heightScale;
   const dstBotY = target.pelvisY + 0.052 * sH;
-  const dstTopY = target.neckY + 0.014 * sH;
+  const dstTopY = target.shoulderTopY !== undefined ? target.shoulderTopY + 0.011 * sH : target.neckY - 0.016 * sH;
   const dstH = Math.max(0.37 * sH, dstTopY - dstBotY);
-  const dstHalfX = Math.min(target.armholeHalfX * 1.20, target.chestHalfWidthX + 0.050 * sH);
-  const dstHalfZ = target.chestHalfDepthZ + 0.058 * sH;
+  const dstHalfX = Math.min(target.armholeHalfX * 1.15, target.chestHalfWidthX + 0.028 * sH);
+  const dstHalfZ = target.chestHalfDepthZ + 0.019 * sH;
 
   const scaleX = (dstHalfX * 2) / Math.max(1e-5, b2.size[0]);
   const scaleY = dstH / Math.max(1e-5, b2.size[1]);
