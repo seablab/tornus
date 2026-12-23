@@ -3127,19 +3127,38 @@ function appendDrapedLooseSleeves(
       return clamp(measured, 0.042 * sH, (0.061 - tc * 0.006) * sH);
     };
 
-    // Build longitudinal profile: 9 exterior draped rings + 3 turned-inward shadowed cuff-interior rings!
+    // Build continuous longitudinal profile:
+    // - 6 smooth 1:1 hemispherical deltoid cap rings curving deeply inward inside the shoulder/cuirass armhole
+    //   (`capT0 = -0.14 -> capT1 = +0.10`, ~7.2 cm axial span matching the ~6.2 cm deltoid radius 1:1!)
+    //   so open-armhole cuirasses (e.g. Marcus) show ONE seamless rounded crimson wool shoulder with ZERO step!
+    // - 8 exterior loose-draped sleeve rings hanging boxy down toward the elbow
+    // - 3 rolled cuff-hem & shadowed interior sleeve wall rings
     interface SleeveRing {
       t: number;
       outer: boolean;
+      capSin?: number; // Radial scale of hemispherical shoulder cap (0.20 -> 1.0)
+      capCos?: number; // Axial normal tilt along -uAxis for silky-smooth spherical shoulder shading!
       innerInset?: number;
       cuffRoll?: number;
     }
     const ringDefs: SleeveRing[] = [];
-    const extRings = 9;
-    const tStart = underArmor ? -0.05 : -0.09;
-    for (let r = 0; r <= extRings; r++) {
+    const capT0 = -0.14;
+    const capT1 = 0.10;
+    const capAngles = [0.22, 0.48, 0.78, 1.08, 1.34, Math.PI * 0.5]; // 12.6° (deep inside armhole) -> 90° (full rounded deltoid)
+    for (const ang of capAngles) {
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      ringDefs.push({
+        t: capT1 - ca * (capT1 - capT0),
+        outer: true,
+        capSin: sa,
+        capCos: ca,
+      });
+    }
+    const extRings = 8;
+    for (let r = 1; r <= extRings; r++) {
       const f = r / extRings;
-      ringDefs.push({ t: tStart + (lenFrac - tStart) * f, outer: true });
+      ringDefs.push({ t: capT1 + (lenFrac - capT1) * f, outer: true });
     }
     // Rolled woven-wool hem edge + 4.4 cm deep shadowed inner sleeve interior wall (zero paper-thin open edge!)
     ringDefs.push({ t: lenFrac + 0.009, outer: false, cuffRoll: -0.004 * sH });
@@ -3149,24 +3168,28 @@ function appendDrapedLooseSleeves(
     const ringStarts: number[] = [];
     for (const rg of ringDefs) {
       ringStarts.push(pb.pos.length / 3);
-      const f = clamp((rg.t - tStart) / Math.max(0.05, lenFrac - tStart), 0, 1);
-      const rBase = sampleArmR(rg.t);
+      const f = clamp((rg.t - capT0) / Math.max(0.05, lenFrac - capT0), 0, 1);
+      const rBase = sampleArmR(Math.max(0, rg.t));
 
-      // Under armor, keep the shoulder cap (`f < 0.48`) smooth and sleek over the deltoid (ZERO 1980s football-pad puff
-      // and ZERO clipping through Corbridge humeralia arches or bronze cuirass armholes!), then let heavy woven wool
-      // hang loose & boxy around the mid-bicep down to the elbow cuff!
-      const emerge = underArmor ? smoothstep(0.28, 0.82, f) : smoothstep(0.08, 0.72, f);
+      // Under armor, keep the rounded deltoid cap (`f < 0.42`) sleek so it flows smoothly out of bronze cuirass
+      // armholes and stays strictly beneath Corbridge humeralia arches, then hangs loose & boxy down to the elbow!
+      const emerge = underArmor ? smoothstep(0.30, 0.84, f) : smoothstep(0.12, 0.74, f);
       const cuffTaper = Math.pow(f, 1.15);
 
-      const loftTop = (underArmor ? 0.0048 : 0.0085) * sH + emerge * flareOut;
-      const loftUnder = (underArmor ? 0.0065 : 0.011) * sH + emerge * flareUnder;
-      const loftSide = (underArmor ? 0.0068 : 0.012) * sH + emerge * flareSide;
+      const loftTop = (underArmor ? 0.0045 : 0.0085) * sH + emerge * flareOut;
+      const loftUnder = (underArmor ? 0.0060 : 0.011) * sH + emerge * flareUnder;
+      const loftSide = (underArmor ? 0.0065 : 0.012) * sH + emerge * flareSide;
 
-      // Smooth skinning: anchor shoulder root seamlessly across clavicle/upperarm; solid upperarm past mid-deltoid!
-      const uaW = smoothstep(0.0, 0.34, f);
-      const clW = (1 - uaW) * 0.78;
-      const sp3W = (1 - uaW) * 0.22;
+      // Rotation-invariant spherical shoulder-cap skinning:
+      // High upperarm weight (0.76 -> 1.00) around the spherical deltoid ball eliminates differential clavicle/upperarm
+      // shear creases when MakeHuman's 49° A-pose arm drops 38° into idle OR lifts into a raised salute!
+      const uaW = 0.76 + 0.24 * smoothstep(0.0, 0.28, f);
+      const clW = (1 - uaW) * 0.85;
+      const sp3W = (1 - uaW) * 0.15;
       const [j, w] = normalizeWeights(uaIdx, uaW, clIdx, clW, sp3Idx, sp3W);
+
+      const capSin = rg.capSin ?? 1.0;
+      const capCos = rg.capCos ?? 0.0;
 
       for (let k = 0; k <= radialSegs; k++) {
         const u = k / radialSegs;
@@ -3176,14 +3199,14 @@ function appendDrapedLooseSleeves(
 
         const topOrUnder = cp >= 0 ? loftTop : loftUnder;
         const baseLoft = topOrUnder * (cp * cp) + loftSide * (sp * sp);
-        // Organic woven-wool longitudinal drapery folds deepening gently toward the wide open cuff!
-        const foldAmp = (0.0048 * sH) * (0.20 + 0.80 * emerge);
+        // Organic woven-wool longitudinal drapery folds deepening gently toward the wide open cuff (zero folds on cap!)
+        const foldAmp = (0.0048 * sH) * (0.15 + 0.85 * emerge) * capSin;
         const fold =
           (Math.sin(phi * 5 + f * 1.4) * 0.62 + Math.cos(phi * 3 - f * 0.9) * 0.38) * foldAmp;
         // Subtle boxy hem wave at the cuff
-        const hemWave = (Math.cos(phi * 2) * 0.007 - cp * 0.010) * sH * cuffTaper;
+        const hemWave = (Math.cos(phi * 2) * 0.007 - cp * 0.010) * sH * cuffTaper * (1 - capCos);
 
-        let rad = rBase + baseLoft + fold;
+        let rad = (rBase + baseLoft + fold) * capSin;
         if (!rg.outer) {
           if (rg.cuffRoll !== undefined) rad = Math.max(rBase + 0.003 * sH, rad + rg.cuffRoll);
           else rad = Math.max(rBase + 0.003 * sH, rad - (rg.innerInset ?? 0.010 * sH));
@@ -3193,7 +3216,11 @@ function appendDrapedLooseSleeves(
         const dirR = v3Add(v3Scale(uTop, cp), v3Scale(uFwd, sp));
         const center = v3Add(uaP, v3Scale(uAxis, tLocal * uLen));
         const pos = v3Add(center, v3Scale(dirR, rad));
-        const nDir = rg.outer ? dirR : rg.cuffRoll !== undefined ? uAxis : v3Scale(dirR, -1);
+        const nDir = rg.outer
+          ? v3Add(v3Scale(dirR, capSin), v3Scale(uAxis, -capCos))
+          : rg.cuffRoll !== undefined
+            ? uAxis
+            : v3Scale(dirR, -1);
         pushVertex(pb, pos, v3Norm(nDir), u * uvScale, tLocal * uvScale * 0.85, j, w);
       }
     }
@@ -3211,9 +3238,14 @@ function appendDrapedLooseSleeves(
 }
 
 /**
- * Append a thick, folded draped cloth neck scarf (Roman military linen `focale` / universal winter/armor neck cloth)
- * measured directly from MakeHuman's actual morphed neck contour so it cushions armor collars cleanly without
- * clipping the chin, jaw, or beard!
+ * Append a historically faithful Roman military linen neck scarf (`focale`) resting softly low at the base of the neck
+ * and tucking deep down inside the armor/tunic neckline (ZERO hovering cervical-brace tube and ZERO bare-skin gap
+ * between the scarf and the armor collar!):
+ * - Part A: Soft base-of-neck wrap rising cleanly behind the nape, sloping smoothly downward along the sides of the
+ *   neck well below helmet cheek-guards, and dipping low into an open front throat V-hollow whose skirt tucks deep
+ *   inside the chest/back armor collar!
+ * - Part B: Twin asymmetric diagonally crossed linen cloth lappets sweeping down from the left and right sides of the
+ *   neck base, overlapping cleanly left-over-right at the sternal notch, and tucking straight behind the front cuirass!
  */
 function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody): void {
   const { boneWorldPos: wp, vertsMeters, sH } = body;
@@ -3223,41 +3255,49 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
 
   const neckY = wp.neck_01[1];
   const headY = wp.head[1];
-  // Measure actual morphed neck center Z & max radius so scarf hugs ANY neck girth cleanly!
+  // Measure actual morphed neck center Z, neck radii, and upper-chest front Z around the sternal notch!
   let nMinZ = Infinity;
   let nMaxZ = -Infinity;
   let nMaxX = 0;
+  let chestFrontZ = wp.neck_01[2] + 0.08 * sH;
   for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
     const vx = vertsMeters[v * 3];
     const vy = vertsMeters[v * 3 + 1];
     const vz = vertsMeters[v * 3 + 2];
-    if (vy < neckY - 0.015 * sH || vy > neckY + 0.045 * sH) continue;
-    if (Math.abs(vx) > 0.088 * sH) continue;
-    if (vz < nMinZ) nMinZ = vz;
-    if (vz > nMaxZ) nMaxZ = vz;
-    if (Math.abs(vx) > nMaxX) nMaxX = Math.abs(vx);
+    if (vy >= neckY - 0.015 * sH && vy <= neckY + 0.042 * sH && Math.abs(vx) <= 0.088 * sH) {
+      if (vz < nMinZ) nMinZ = vz;
+      if (vz > nMaxZ) nMaxZ = vz;
+      if (Math.abs(vx) > nMaxX) nMaxX = Math.abs(vx);
+    }
+    if (vy >= neckY - 0.075 * sH && vy <= neckY - 0.020 * sH && Math.abs(vx) <= 0.055 * sH && vz > chestFrontZ) {
+      chestFrontZ = vz;
+    }
   }
   const nCz = Number.isFinite(nMinZ) && Number.isFinite(nMaxZ) ? (nMinZ + nMaxZ) * 0.5 : wp.neck_01[2] + 0.012 * sH;
-  const rxBase = clamp(nMaxX > 0.03 * sH ? nMaxX : 0.062 * sH, 0.048 * sH, 0.078 * sH);
+  const rxBase = clamp(nMaxX > 0.03 * sH ? nMaxX : 0.062 * sH, 0.048 * sH, 0.076 * sH);
   const rzBase = clamp(
     Number.isFinite(nMinZ) && Number.isFinite(nMaxZ) ? (nMaxZ - nMinZ) * 0.5 : 0.064 * sH,
     0.050 * sH,
-    0.082 * sH
+    0.080 * sH
   );
 
-  // Soft natural linen collar (`focale`): rises cleanly behind the nape and tucks into a soft folded V-drape inside
-  // the front armor neckline (NEVER sticking forward like a stiff flat horizontal bar under the chin!)
-  const yBot = neckY - 0.044 * sH;
-  const yTop = Math.min(headY - 0.052 * sH, neckY + 0.024 * sH);
+  // Part A: Base-of-neck draped linen wrap — rises cleanly ~3.2 cm behind the nape (matching authentic Corbridge
+  // rear cushioning!), slopes smoothly down the sides well clear of helmet cheek-guards, and dips low into an open
+  // front throat V-hollow tucking deep inside the cuirass/tunic collar (ZERO bare-skin gap!)
+  const yBotBack = neckY - 0.048 * sH;
+  const yBotFront = neckY - 0.084 * sH;
+  const yTopBack = Math.min(headY - 0.044 * sH, neckY + 0.032 * sH);
+  const yTopSide = neckY - 0.004 * sH;
+  const yTopFront = neckY - 0.038 * sH;
+
   const segs = 28;
-  const profile: Array<{ f: number; addR: number; ny: number; neckW: number }> = [
-    { f: 0.0, addR: 0.0045 * sH, ny: -0.35, neckW: 0.15 },
-    { f: 0.30, addR: 0.0085 * sH, ny: -0.05, neckW: 0.28 },
-    { f: 0.56, addR: 0.0070 * sH, ny: 0.08, neckW: 0.45 }, // Subtle cloth fold crease
-    { f: 0.80, addR: 0.0082 * sH, ny: 0.12, neckW: 0.62 }, // Soft upper folded linen roll
-    { f: 0.96, addR: 0.0055 * sH, ny: 0.42, neckW: 0.74 },
-    { f: 1.0, addR: 0.0025 * sH, ny: 0.78, neckW: 0.78 }, // Softly rolled upper lip
-    { f: 0.93, addR: 0.0005 * sH, ny: 0.25, neckW: 0.78 }, // Inward tucked top lining against neck skin
+  const profile: Array<{ f: number; addR: number; flareBot: number; ny: number; neckW: number }> = [
+    { f: 0.0, addR: 0.0040 * sH, flareBot: 0.016 * sH, ny: -0.30, neckW: 0.05 }, // Tucked deep inside cuirass/tunic collar
+    { f: 0.34, addR: 0.0095 * sH, flareBot: 0.009 * sH, ny: -0.05, neckW: 0.18 }, // Base-of-neck drape over collarbones/nape
+    { f: 0.66, addR: 0.0115 * sH, flareBot: 0.003 * sH, ny: 0.08, neckW: 0.40 }, // Soft draped linen fold (plush at nape!)
+    { f: 0.88, addR: 0.0102 * sH, flareBot: 0.0, ny: 0.28, neckW: 0.58 }, // Rolled top linen edge
+    { f: 1.0, addR: 0.0052 * sH, flareBot: 0.0, ny: 0.76, neckW: 0.66 },
+    { f: 0.93, addR: 0.0005 * sH, flareBot: 0.0, ny: 0.22, neckW: 0.66 }, // Inner tucked rim hugging neck skin
   ];
 
   const starts: number[] = [];
@@ -3269,17 +3309,23 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
       const th = u * Math.PI * 2;
       const st = Math.sin(th);
       const ct = Math.cos(th); // +1 = front throat, -1 = rear nape
-      const frontFactor = Math.max(0, ct);
-      // Higher & plush at the nape (matching real Roman focale!), smoothly dipping & slimming into the front V-scoop!
-      const napeLift = -ct * 0.012 * sH * smoothstep(0.15, 1.0, pr.f);
-      const frontTuckY = Math.pow(frontFactor, 1.25) * 0.026 * sH * smoothstep(0.10, 1.0, pr.f);
-      const radSlim = 1.0 - frontFactor * 0.38;
-      const foldWave = (Math.sin(th * 2 + 0.7) * 0.0018 + Math.cos(th * 4 - pr.f * 2.0) * 0.0012) * sH;
-      const rx = rxBase + pr.addR * radSlim + foldWave;
-      const rz = rzBase + pr.addR * radSlim + foldWave;
+      const frontW = Math.max(0, ct);
+      const backW = Math.max(0, -ct);
+      // Smoothly vary top height: proud nape (`+3.2 cm`) -> low sides (`-0.4 cm`, well below cheek-guards!) -> open front V (`-3.8 cm`)!
+      const yTopAtTh =
+        yTopSide + Math.pow(backW, 0.85) * (yTopBack - yTopSide) + Math.pow(frontW, 1.15) * (yTopFront - yTopSide);
+      const yBotAtTh = yBotBack + frontW * (yBotFront - yBotBack);
+      // Plush +13 mm clearance behind the nape so it clears the occipital/trapezius slope cleanly, while staying sleek in front!
+      const rearPlush = backW * 0.0045 * sH * smoothstep(0.10, 0.85, pr.f);
+      const sideFlare = pr.flareBot * (st * st * 0.95 + backW * 0.45 + frontW * 0.22);
+      const foldWave = (Math.sin(th * 3 + 0.5) * 0.0018 + Math.cos(th * 5 - pr.f * 2.4) * 0.0012) * sH;
+      const rx = rxBase + pr.addR + sideFlare + foldWave;
+      const rz = rzBase + pr.addR * (1 - frontW * 0.42) + rearPlush + sideFlare * 0.45 + foldWave;
       const px = st * rx;
-      const py = yBot + (yTop - yBot) * pr.f + napeLift - frontTuckY;
-      const pz = nCz + ct * rz;
+      const py = yBotAtTh + (yTopAtTh - yBotAtTh) * pr.f;
+      // Clamp front-most buried skirt strictly inside the front armor clearance plane so it NEVER pokes through cuirass!
+      const pzRaw = nCz + ct * rz;
+      const pz = frontW > 0.25 && pr.f < 0.45 ? Math.min(pzRaw, chestFrontZ + 0.0055 * sH) : pzRaw;
       const nl = Math.hypot(st, pr.ny, ct) || 1;
       pushVertex(pb, [px, py, pz], [st / nl, pr.ny / nl, ct / nl], u * 3.0, pr.f * 1.4, j, w);
     }
@@ -3289,6 +3335,50 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
     const b0 = starts[r + 1];
     for (let k = 0; k < segs; k++) {
       pb.indices.push(a0 + k, b0 + k + 1, b0 + k, a0 + k, a0 + k + 1, b0 + k + 1);
+    }
+  }
+
+  // Part B: Seamless asymmetric crossed diagonal front linen lappets emerging organically out of the side neck wrap
+  // (`s = 0` tapered smoothly into the neck contour — ZERO protruding bow-tie wings!) and crossing cleanly at the throat!
+  const [jRib, wRib] = normalizeWeights(sp3Idx, 0.84, neckIdx, 0.16);
+  const ribRows = 9;
+  const ribCols = 5;
+  for (const side of [-1, 1] as const) {
+    const isTopOverlap = side > 0;
+    const zLayerBoost = isTopOverlap ? 0.0032 * sH : 0.0;
+    const rStart = pb.pos.length / 3;
+    for (let ri = 0; ri <= ribRows; ri++) {
+      const s = ri / ribRows; // 0 = merged smoothly into side of neck wrap -> 0.55 = throat V-cross -> 1.0 = tucked inside cuirass!
+      const xCenter = side * (0.056 - s * 0.080) * sH;
+      const yCenter = neckY - (0.022 + Math.pow(s, 0.92) * 0.060) * sH;
+      const xFrac = clamp(Math.abs(xCenter) / Math.max(0.05, rxBase + 0.010 * sH), 0, 0.98);
+      const neckArcZ = nCz + Math.sqrt(Math.max(0.04, 1 - xFrac * xFrac)) * (rzBase + 0.005 * sH);
+      const chestBlend = smoothstep(0.20, 0.82, s);
+      const baseZ = neckArcZ * (1 - chestBlend) + (chestFrontZ + 0.0042 * sH) * chestBlend;
+      const zFront = baseZ + zLayerBoost * Math.sin(s * Math.PI) * 0.95;
+      // Taper cleanly at s=0 so the diagonal fold emerges seamlessly from the neck wrap without flared corner tabs!
+      const endTaper = Math.sin(clamp(s * 0.85 + 0.12, 0.12, 0.96) * Math.PI);
+      const halfBandH = (0.0085 + endTaper * 0.0075) * sH;
+      const bulgeZ = (0.0020 + endTaper * 0.0028) * sH;
+
+      for (let ci = 0; ci <= ribCols; ci++) {
+        const cv = ci / ribCols;
+        const ang = (cv - 0.5) * Math.PI;
+        const dy = Math.sin(ang) * halfBandH;
+        const dz = Math.cos(ang) * bulgeZ + Math.sin(s * Math.PI * 2 + cv * 2.5) * 0.0006 * sH;
+        const pos: Vec3 = [xCenter, yCenter + dy, zFront + dz];
+        const nrm = v3Norm([xCenter * 1.4, Math.sin(ang) * 0.42, 0.92]);
+        pushVertex(pb, pos, nrm, s * 1.8, cv * 0.9, jRib, wRib);
+      }
+    }
+    const stride = ribCols + 1;
+    for (let ri = 0; ri < ribRows; ri++) {
+      for (let ci = 0; ci < ribCols; ci++) {
+        const a = rStart + ri * stride + ci;
+        // Enforce outward `+Z` winding regardless of whether `side` sweeps left-to-right or right-to-left!
+        if (side > 0) pb.indices.push(a, a + 1, a + stride + 1, a, a + stride + 1, a + stride);
+        else pb.indices.push(a, a + stride + 1, a + 1, a, a + stride, a + stride + 1);
+      }
     }
   }
 }
@@ -6388,9 +6478,11 @@ function buildMakeHumanConformalCharacter(
         };
       }
 
-      // Trim the conformal torso undertunic cleanly right at the shoulder joint (`armholeHalfX + 2.4 cm`), and attach
-      // genuinely loose, boxy, gravity-draped woven wool sleeves (`appendDrapedLooseSleeves`) instead of tight skin-offset sleeves!
-      const undertunicSleeveCutX = Math.max(armholeHalfX + 0.024 * sH, Math.abs(worldPos.upperarm_l[0]) + 0.010 * sH);
+      // Trim the conformal torso undertunic cleanly strictly INSIDE the armhole (`armholeHalfX + 4 mm` on open
+      // sleeveless cuirasses so 100% of the visible shoulder fabric comes from ONE seamless spherical-capped wool sleeve!)
+      const undertunicSleeveCutX = cuirassBounds
+        ? armholeHalfX + 0.004 * sH
+        : Math.max(armholeHalfX + 0.018 * sH, Math.abs(worldPos.upperarm_l[0]) + 0.004 * sH);
       const undertunicUpper = extractConformalBodyShell(body, {
         name: "undertunic_upper",
         baseColor: [1, 1, 1, 1],
@@ -8609,7 +8701,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 48,
+      v: 50,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
