@@ -137,6 +137,8 @@ export interface CompiledHumanoidRig {
   /** Relaxed natural standing rest-pose local rotations (lowers MakeHuman's 40° A-pose arms naturally to the sides for procedural idle/talk/sit). */
   naturalRestLocalRotations: Map<string, THREE.Quaternion>;
   bindLocalPositions: Map<string, THREE.Vector3>;
+  /** True when the compiled rig wears rigid torso/shoulder plate armor (enforces physical arm-abduction clearance limits). */
+  hasRigidArmor?: boolean;
   dispose(): void;
 }
 

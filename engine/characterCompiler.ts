@@ -3691,7 +3691,11 @@ function appendAnatomicalRigidCuirass(
   crevicePrim?: PrimitiveBuilder,
   strapPrim?: PrimitiveBuilder,
   lacePrim?: PrimitiveBuilder
-): (isFront: boolean, absX: number, y: number, extraOff: number) => number {
+): {
+  evalExactBarrelZ: (isFront: boolean, absX: number, y: number, extraOff: number) => number;
+  evalBarrelPt: (y: number, th: number, off: number) => { pos: Vec3; uRight: Vec3; uUp: Vec3; uOut: Vec3; r: number };
+  bandBotY: number;
+} {
   const { boneWorldPos: wp, vertsMeters, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
   const sp1Idx = bIdx("spine_01");
@@ -3739,7 +3743,9 @@ function appendAnatomicalRigidCuirass(
   //    Replaces raw per-slice skin polar sampling (which traced MakeHuman's pectoral peaks into an unnatural pointy
   //    bust shelf & 6 cm collarbone cliff) with a clean, flat-chested convex hammered-iron barrel whose exact closed-form
   //    ellipse makes plate-through-Shingle-0 clipping MATHEMATICALLY IMPOSSIBLE!
-  const bandBotY = pelY + 0.044 * sH;
+  // On segmented Corbridge *lorica segmentata*, Band 0 extends cleanly to the natural waist (`pelY + 1.4 cm`) so its
+  // rolled golden-brass lower hem emerges ~1.9 cm BELOW the cinched *cingulum militare* belt over the crimson wool tunic!
+  const bandBotY = banded ? pelY + 0.014 * sH : pelY + 0.044 * sH;
   const bandTopY = banded
     ? Math.min(wp.upperarm_l[1] - 0.050 * sH, sp3Y + 0.076 * sH)
     : sp3Y - 0.044 * sH;
@@ -3967,11 +3973,14 @@ function appendAnatomicalRigidCuirass(
         }
       }
 
-      // Riveted rectangular brass tie-loop plates + protruding lace eyes flanking BOTH center-back & center-front splits!
+      // Riveted rectangular brass tie-loop plates + protruding lace eyes flanking BOTH center-back & center-front splits
+      // (skip bulky protruding lace-eye hardware directly under the cinched *cingulum* waist belt on Band 0–1 so the
+      // sleek leather belt hugs the lower hoops cleanly without eye blocks poking through the leather!)
       let fLeft: Vec3 = [0, cy, contour.cz];
       let fRight: Vec3 = [0, cy, contour.cz];
       let bLeft: Vec3 = [0, cy, contour.cz];
       let bRight: Vec3 = [0, cy, contour.cz];
+      const underBelt = bi <= 1;
       for (const side of ["front", "back"] as const) {
         const isF = side === "front";
         for (const lr of [-1, 1] as const) {
@@ -3979,12 +3988,13 @@ function appendAnatomicalRigidCuirass(
           const plateTh = isF ? lr * 0.148 : Math.PI - lr * 0.148;
           const eyeTh = isF ? lr * 0.068 : Math.PI - lr * 0.068;
           const pf = evalTorsoFrame(cy, plateTh, 0.0195 * sH);
-          // Rectangular brass tie-plate (`24 × 10 mm`) with twin tiny brass rivet heads
-          appendOrientedBox(trimPrim, pf.pos, pf.uRight, pf.uUp, pf.uOut, 0.025 * sH, 0.0105 * sH, 0.0042 * sH, rigidBone);
           const ef = evalTorsoFrame(cy, eyeTh, 0.0218 * sH);
-          // Protruding cast-brass lace eye loop right at the center split edge
-          appendOrientedBox(trimPrim, ef.pos, ef.uRight, ef.uUp, ef.uOut, 0.0075 * sH, 0.0085 * sH, 0.0068 * sH, rigidBone);
-          const laceAnchor = v3Add(ef.pos, v3Scale(ef.uOut, 0.0044 * sH));
+          if (!underBelt) {
+            // Rectangular brass tie-plate (`24 × 10 mm`) + protruding cast-brass lace eye loop right at the center split
+            appendOrientedBox(trimPrim, pf.pos, pf.uRight, pf.uUp, pf.uOut, 0.025 * sH, 0.0105 * sH, 0.0042 * sH, rigidBone);
+            appendOrientedBox(trimPrim, ef.pos, ef.uRight, ef.uUp, ef.uOut, 0.0075 * sH, 0.0085 * sH, 0.0068 * sH, rigidBone);
+          }
+          const laceAnchor = v3Add(ef.pos, v3Scale(ef.uOut, underBelt ? 0.0012 * sH : 0.0044 * sH));
           if (isF) {
             if (lr > 0) fLeft = laceAnchor;
             else fRight = laceAnchor;
@@ -4057,8 +4067,9 @@ function appendAnatomicalRigidCuirass(
         // Horizontal top tie across the top girdle hoop
         const topE = eyes[eyes.length - 1];
         appendCordSegment(cordDest, topE.left, topE.right, cordR, topE.bone);
-        // Crisscross corset X-lacing down all 7 bands!
-        for (let i = eyes.length - 1; i >= 1; i--) {
+        // Crisscross corset X-lacing down the exposed upper girdle hoops (Band 6 down to Band 2, tucking neatly under
+        // the cinched *cingulum* waist belt at Band 1 so zero knot/bow pokes awkwardly through the belt leather!)
+        for (let i = eyes.length - 1; i >= 2; i--) {
           const hi = eyes[i];
           const lo = eyes[i - 1];
           const midBone = i > 3 ? sp2Idx : sp1Idx;
@@ -4069,27 +4080,24 @@ function appendAnatomicalRigidCuirass(
           appendCordSegment(cordDest, p0a, p1a, cordR, midBone);
           appendCordSegment(cordDest, p0b, p1b, cordR, midBone);
         }
-        // Bottom knot + sculpted double-loop leather bow + twin short dangling cord tails at Band 0!
-        const bot = eyes[0];
+        // Neat bottom knot resting right above the top edge of the cinched *cingulum* waist belt!
+        const bot = eyes[2] ?? eyes[0];
         const knot: Vec3 = [
           (bot.left[0] + bot.right[0]) * 0.5,
           bot.left[1] - 0.005 * sH,
-          (bot.left[2] + bot.right[2]) * 0.5 + zSign * 0.004 * sH,
+          (bot.left[2] + bot.right[2]) * 0.5 + zSign * 0.003 * sH,
         ];
         appendCordSegment(cordDest, bot.left, knot, cordR, bot.bone);
         appendCordSegment(cordDest, bot.right, knot, cordR, bot.bone);
-        appendEllipsoid(cordDest, knot, 0.0055 * sH, 0.0048 * sH, 0.0048 * sH, bot.bone, bot.bone, 1, 6, 5);
+        appendEllipsoid(cordDest, knot, 0.0052 * sH, 0.0046 * sH, 0.0046 * sH, bot.bone, bot.bone, 1, 6, 5);
         for (const lr of [-1, 1] as const) {
-          const loopTop: Vec3 = [knot[0] + lr * 0.017 * sH, knot[1] + 0.007 * sH, knot[2] + zSign * 0.002 * sH];
-          const loopOut: Vec3 = [knot[0] + lr * 0.024 * sH, knot[1] - 0.002 * sH, knot[2] + zSign * 0.003 * sH];
-          const loopBot: Vec3 = [knot[0] + lr * 0.015 * sH, knot[1] - 0.010 * sH, knot[2] + zSign * 0.002 * sH];
-          appendCordSegment(cordDest, knot, loopTop, cordR * 0.95, bot.bone);
-          appendCordSegment(cordDest, loopTop, loopOut, cordR * 0.95, bot.bone);
-          appendCordSegment(cordDest, loopOut, loopBot, cordR * 0.95, bot.bone);
-          appendCordSegment(cordDest, loopBot, knot, cordR * 0.95, bot.bone);
-          // Dangling cord tail
-          const tailEnd: Vec3 = [knot[0] + lr * 0.007 * sH, knot[1] - 0.030 * sH, knot[2] + zSign * 0.003 * sH];
-          appendCordSegment(cordDest, knot, tailEnd, cordR * 0.9, bot.bone);
+          const loopTop: Vec3 = [knot[0] + lr * 0.015 * sH, knot[1] + 0.006 * sH, knot[2] + zSign * 0.0018 * sH];
+          const loopOut: Vec3 = [knot[0] + lr * 0.020 * sH, knot[1] - 0.001 * sH, knot[2] + zSign * 0.0024 * sH];
+          const loopBot: Vec3 = [knot[0] + lr * 0.013 * sH, knot[1] - 0.008 * sH, knot[2] + zSign * 0.0018 * sH];
+          appendCordSegment(cordDest, knot, loopTop, cordR * 0.92, bot.bone);
+          appendCordSegment(cordDest, loopTop, loopOut, cordR * 0.92, bot.bone);
+          appendCordSegment(cordDest, loopOut, loopBot, cordR * 0.92, bot.bone);
+          appendCordSegment(cordDest, loopBot, knot, cordR * 0.92, bot.bone);
         }
       }
     }
@@ -4531,10 +4539,14 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // Expose exact closed-form barrel Z surface (`evalExactBarrelZ`) so `Shingle 0` in `appendCorbridgeCascadingHumeralia`
-  // sits strictly concentrically outside the breastplates & upper backplates with MATHEMATICALLY ZERO clipping!
-  return (isFront: boolean, absX: number, y: number, extraOff: number): number =>
-    evalExactBarrelZ(isFront, absX, y, extraOff);
+  // Expose exact closed-form barrel Z surface (`evalExactBarrelZ`) for clip-free concentric `Shingle 0` AND
+  // `evalBarrelPt` + `bandBotY` so the cinched *cingulum militare* belt conforms flush over the lower girdle hoops!
+  return {
+    evalExactBarrelZ: (isFront: boolean, absX: number, y: number, extraOff: number): number =>
+      evalExactBarrelZ(isFront, absX, y, extraOff),
+    evalBarrelPt,
+    bandBotY,
+  };
 }
 
 /**
@@ -6326,10 +6338,10 @@ function computeMakeHumanFingerCurlDeltas(
     }
   }
 
-  // Place weapon socket DEAD-CENTER IN THE HOLLOW OF THE PALM (`uOut = -2.4 cm` behind MCP knuckles, `uPalm = +2.2 cm`
-  // flush against the meat of the palm!) so the ribbed bone hilt sits back inside the palm crease while all 4 curled
-  // parallel fingers wrap completely around the front of the handle and tuck back into the palm!
-  const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY)) + 0.0155 * sH;
+  // Place weapon socket DEAD-CENTER IN THE HOLLOW OF THE PALM (`midFingerK` squarely centered between index & pinky,
+  // `uOut = -2.4 cm` behind MCP knuckles, `uPalm = +2.2 cm` flush against the meat of the palm!) so ALL FOUR curled
+  // parallel fingers sit comfortably on the ribbed bone hilt cleanly between the walnut crossguard and spherical pommel!
+  const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY));
   const gripOut = -0.024 * sH;
   const gripPalm = 0.022 * sH;
   const gripWorld: Vec3 = [
@@ -6927,14 +6939,18 @@ function buildMakeHumanConformalCharacter(
         garmentPrims.push(focalePrim);
       }
 
-      const beltCenterY = pelY + 0.022 * sH;
-      const beltHalfH = 0.030 * sH;
+      const isSegmentedTorso = outfit.torso === "layered_banded_armor" && !(mountedCuirass && mountedCuirass.ok && mountedCuirass.primitives.length > 0);
+      // On segmented Corbridge *lorica*, the sleek brass-plated *cingulum* belt cinches snugly OVER the lower steel
+      // hoops (`pelY + 3.4..8.2 cm`) while Band 0 + its rolled golden-brass lower hem (`pelY + 1.4 cm`) emerges cleanly
+      // ~2 cm BELOW the belt over the pleated wool tunic skirt — eliminating the "armor disappearing inside a fat belt" look!
+      const beltCenterY = isSegmentedTorso ? pelY + 0.058 * sH : pelY + 0.022 * sH;
+      const beltHalfH = isSegmentedTorso ? 0.024 * sH : 0.028 * sH;
       const beltBotY = beltCenterY - beltHalfH;
       let skirtMaxOuterX = body.torsoProfile.hipRx + 0.028 * sH;
 
       if (outfit.lower === "draped_skirt" || outfit.lower === "long_robe") {
         const skirtPrim = makePrim("draped_tunic_skirt", [1, 1, 1, 1], 0.02, 0.88, true, secondaryTex);
-        const skirtTopY = beltCenterY + 0.010 * sH;
+        const skirtTopY = isSegmentedTorso ? pelY + 0.036 * sH : beltCenterY + 0.010 * sH;
         appendDrapedSkirt(skirtPrim, body, {
           topY: skirtTopY,
           bottomY: outfit.lower === "long_robe" ? 0.16 * sH : kneeY + 0.045 * sH,
@@ -6943,13 +6959,14 @@ function buildMakeHumanConformalCharacter(
           pleats: 12,
           pleatDepth: 0.010 * sH,
           waistContour: torsoContour,
-          waistOffsetMeters: 0.009 * sH, // Strictly INSIDE the +0.025*sH leather waist belt!
+          waistOffsetMeters: (isSegmentedTorso ? 0.006 : 0.009) * sH, // Strictly INSIDE Band 0 & the leather waist belt!
         });
-        // Pin top 2 rings cleanly inside & below the leather belt so XPBD drape NEVER pushes cloth through the belt!
+        // Pin top rings cleanly inside & below the armor/belt hem so XPBD drape NEVER pushes cloth through the belt or rear Band 0!
         const pinnedSkirt = new Set<number>();
         const svCount = skirtPrim.pos.length / 3;
+        const skirtPinY = isSegmentedTorso ? pelY + 0.006 * sH : beltBotY - 0.018 * sH;
         for (let v = 0; v < svCount; v++) {
-          if (skirtPrim.pos[v * 3 + 1] >= beltBotY - 0.018 * sH) pinnedSkirt.add(v);
+          if (skirtPrim.pos[v * 3 + 1] >= skirtPinY) pinnedSkirt.add(v);
         }
         const skirtDrape = bakeXpbdClothOntoMesh(skirtPrim, {
           pinnedVertices: pinnedSkirt,
@@ -6985,6 +7002,11 @@ function buildMakeHumanConformalCharacter(
       //    overlapping girth bands, dark AO plate-overlap crevices, curved shoulder lames, and deltoid pauldrons!
       const trimPrim = makePrim("armor_brass_fittings", [1, 1, 1, 1], 0.86, 0.25, true, brassTex);
 
+      let cuirassBarrel: {
+        evalExactBarrelZ: (isFront: boolean, absX: number, y: number, extraOff: number) => number;
+        evalBarrelPt: (y: number, th: number, off: number) => { pos: Vec3; uRight: Vec3; uUp: Vec3; uOut: Vec3; r: number };
+        bandBotY: number;
+      } | null = null;
       if (mountedCuirass && mountedCuirass.ok && mountedCuirass.primitives.length > 0) {
         for (const mp of mountedCuirass.primitives) garmentPrims.push(mp);
         garmentPrims.push(trimPrim);
@@ -7007,7 +7029,7 @@ function buildMakeHumanConformalCharacter(
         const cordTex = generateSurfaceTexturePng("leather", "#9e744c");
         const armorLacePrim = makePrim("armor_lacing_cord", [1, 1, 1, 1], 0.04, 0.78, true, cordTex);
         const isSegmented = outfit.torso === "layered_banded_armor";
-        const evalUpperArmorZ = appendAnatomicalRigidCuirass(
+        const barrelSurf = appendAnatomicalRigidCuirass(
           armorSteelPrim,
           trimPrim,
           body,
@@ -7017,8 +7039,9 @@ function buildMakeHumanConformalCharacter(
           armorLacePrim
         );
         if (isSegmented) {
+          cuirassBarrel = barrelSurf;
           // Museum-grade Corbridge Type A cascading front-to-back arched shoulder lames (`humeralia`) with single-source-of-truth layer separation!
-          appendCorbridgeCascadingHumeralia(armorSteelPrim, trimPrim, body, armorCrevicePrim, evalUpperArmorZ);
+          appendCorbridgeCascadingHumeralia(armorSteelPrim, trimPrim, body, armorCrevicePrim, barrelSurf.evalExactBarrelZ);
         } else {
           appendRigidDeltoidPauldrons(armorSteelPrim, trimPrim, body, armorCrevicePrim);
         }
@@ -7032,17 +7055,32 @@ function buildMakeHumanConformalCharacter(
 
       let beltMaxOuterX = body.torsoProfile.hipRx + 0.022 * sH;
       if (outfit.belt !== "none") {
-        // Snug body-contour leather waist belt (`cingulum`) built directly on `torsoContour` with solid closed
-        // top/bottom inner rims — ZERO floating hula-hoop gap and ZERO skirt poke-through!
+        // Historically accurate sleek brass-plated Roman *cingulum militare*:
+        // On segmented *lorica*, built directly on `cuirassBarrel.evalBarrelPt` (`6.5 mm` tight conformal leather cinch
+        // OVER Band 0–1 with Band 0 + its rolled golden-brass lower hem emerging cleanly ~2 cm below over the wool tunic!).
+        // On muscle cuirasses / tunics, conforms tightly to `torsoContour` right below the cuirass hem!
         const beltPrim = makePrim("military_leather_belt", [1, 1, 1, 1], 0.08, 0.56, true, leatherTex);
         const bSegs = 36;
-        const [jb, wb] = normalizeWeights(pelIdx, 1, 0, 0);
+        const beltBone = cuirassBarrel ? sp1Idx : pelIdx;
+        const [jb, wb] = normalizeWeights(beltBone, 1, 0, 0);
         const beltTopY = beltCenterY + beltHalfH;
+        const beltEvalFrame = (y: number, th: number, off: number) => {
+          if (cuirassBarrel) return cuirassBarrel.evalBarrelPt(y, th, off);
+          const r = torsoContour.sampleR(y, th) + off;
+          const st = Math.sin(th);
+          const ct = Math.cos(th);
+          const uOut = v3Norm([st, 0, ct]);
+          const uUp: Vec3 = [0, 1, 0];
+          const uRight = v3Norm(v3Cross(uUp, uOut));
+          return { pos: [st * r, y, torsoContour.cz + ct * r] as Vec3, uRight, uUp, uOut, r };
+        };
+        const beltInnerOff = cuirassBarrel ? 0.0195 * sH : 0.011 * sH;
+        const beltOuterOff = cuirassBarrel ? 0.0268 * sH : 0.025 * sH;
         const beltRings = [
-          { y: beltTopY, off: 0.011 * sH, ny: 0.85 },
-          { y: beltTopY, off: 0.025 * sH, ny: 0.25 },
-          { y: beltBotY, off: 0.026 * sH, ny: -0.15 },
-          { y: beltBotY, off: 0.011 * sH, ny: -0.85 },
+          { y: beltTopY, off: beltInnerOff, ny: 0.85 },
+          { y: beltTopY, off: beltOuterOff, ny: 0.22 },
+          { y: beltBotY, off: beltOuterOff + 0.0008 * sH, ny: -0.15 },
+          { y: beltBotY, off: beltInnerOff, ny: -0.85 },
         ];
         beltMaxOuterX = 0;
         const bStarts: number[] = [];
@@ -7051,12 +7089,10 @@ function buildMakeHumanConformalCharacter(
           for (let k = 0; k <= bSegs; k++) {
             const u = k / bSegs;
             const th = u * Math.PI * 2;
-            const r = torsoContour.sampleR(rg.y, th) + rg.off;
-            const px = Math.sin(th) * r;
-            const pz = torsoContour.cz + Math.cos(th) * r;
-            if (Math.abs(px) > beltMaxOuterX) beltMaxOuterX = Math.abs(px);
-            const nl = Math.hypot(Math.sin(th), rg.ny, Math.cos(th)) || 1;
-            pushVertex(beltPrim, [px, rg.y, pz], [Math.sin(th) / nl, rg.ny / nl, Math.cos(th) / nl], u * 2.6, rg.y * 8, jb, wb);
+            const bf = beltEvalFrame(rg.y, th, rg.off);
+            if (Math.abs(bf.pos[0]) > beltMaxOuterX) beltMaxOuterX = Math.abs(bf.pos[0]);
+            const nl = Math.hypot(bf.uOut[0], rg.ny, bf.uOut[2]) || 1;
+            pushVertex(beltPrim, bf.pos, [bf.uOut[0] / nl, rg.ny / nl, bf.uOut[2] / nl], u * 2.6, rg.y * 8, jb, wb);
           }
         }
         for (let r = 0; r < beltRings.length - 1; r++) {
@@ -7067,35 +7103,116 @@ function buildMakeHumanConformalCharacter(
           }
         }
 
-        for (let pk = -2; pk <= 2; pk++) {
-          const ang = pk * 0.26;
-          const rPlate = torsoContour.sampleR(beltCenterY, ang) + 0.029 * sH;
-          appendBox(
-            trimPrim,
-            [Math.sin(ang) * rPlate, beltCenterY, torsoContour.cz + Math.cos(ang) * rPlate],
-            pk === 0 ? 0.044 * sH : 0.028 * sH,
-            0.044 * sH,
-            0.010 * sH,
-            pelIdx
-          );
+        // Continuous contour-oriented embossed cast-brass *cingulum* belt plaques wrapping cleanly across front & flanks
+        // + central open-frame cast-brass military buckle!
+        const plaqueCountHalf = outfit.belt === "studded_apron" ? 4 : 2;
+        const plaqueAngStep = outfit.belt === "studded_apron" ? 0.23 : 0.26;
+        for (let pk = -plaqueCountHalf; pk <= plaqueCountHalf; pk++) {
+          const ang = pk * plaqueAngStep;
+          const pf = beltEvalFrame(beltCenterY, ang, beltOuterOff + 0.0022 * sH);
+          const isBuckle = pk === 0;
+          const pW = isBuckle ? 0.044 * sH : 0.032 * sH;
+          const pH = beltHalfH * 1.72;
+          appendOrientedBox(trimPrim, pf.pos, pf.uRight, pf.uUp, pf.uOut, pW, pH, 0.0052 * sH, beltBone);
+          if (isBuckle) {
+            // Recessed leather tongue & cast-brass central prong inside the rectangular military buckle!
+            appendOrientedBox(
+              beltPrim,
+              v3Add(pf.pos, v3Scale(pf.uOut, 0.0016 * sH)),
+              pf.uRight,
+              pf.uUp,
+              pf.uOut,
+              pW * 0.62,
+              pH * 0.60,
+              0.0036 * sH,
+              beltBone
+            );
+            appendOrientedBox(
+              trimPrim,
+              v3Add(pf.pos, v3Scale(pf.uOut, 0.0034 * sH)),
+              pf.uRight,
+              pf.uUp,
+              pf.uOut,
+              pW * 0.44,
+              0.0042 * sH,
+              0.0032 * sH,
+              beltBone
+            );
+          } else {
+            // Central embossed decorative boss stud on each brass belt plaque!
+            appendEllipsoid(
+              trimPrim,
+              v3Add(pf.pos, v3Scale(pf.uOut, 0.0032 * sH)),
+              0.0068 * sH,
+              0.0068 * sH,
+              0.0034 * sH,
+              beltBone,
+              beltBone,
+              1,
+              8,
+              5
+            );
+          }
         }
         if (outfit.belt === "studded_apron") {
-          // Tapered hanging leather baltea strips angled slightly outward to clear the XPBD-draped red skirt cleanly!
-          for (let k = -2; k <= 2; k++) {
-            const ang = k * 0.20;
-            const rTop = torsoContour.sampleR(beltBotY, ang) + 0.027 * sH;
-            const sx = Math.sin(ang) * rTop;
-            const szTop = torsoContour.cz + Math.cos(ang) * rTop;
-            const szBot = szTop + 0.026 * sH;
-            const sLen = 0.24 * sH;
-            const wHalf = 0.0095 * sH;
+          // Historically accurate 1st-century Roman *cingulum militare* groin apron (*baltea*):
+          // 6 bold leather straps (~2.4 cm wide × 35 cm long, Mainz / Corbridge Hoard / Pompeii scale), curving cleanly
+          // over the bottom armor edge & convex wool tunic skirt, studded down their full length with 7 circular domed
+          // cast-brass *bullae* studs and terminating in sculpted hinged brass teardrop *pensilia* pendants!
+          const [ja, wa] = normalizeWeights(pelIdx, 1, 0, 0);
+          const strapIndices = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
+          const sLen = (cuirassBarrel ? 0.36 : 0.34) * sH;
+          const wHalf = 0.0122 * sH; // ~2.44 cm wide leather strap!
+          const segsY = 6;
+          for (const k of strapIndices) {
+            const ang = k * 0.165;
+            const topFrame = beltEvalFrame(beltBotY + 0.004 * sH, ang, beltOuterOff + 0.0020 * sH);
+            const sx = topFrame.pos[0];
+            const szTop = topFrame.pos[2];
+            const uR = topFrame.uRight;
+            const uOutH = v3Norm([topFrame.uOut[0], 0, topFrame.uOut[2]]);
+            const evalStrapPt = (tf: number): Vec3 => {
+              const py = beltBotY + 0.004 * sH - tf * sLen;
+              // Gently drape outward over the lower iron rim + pleated wool tunic skirt (`+3.0 cm` total outward sweep)
+              const outSweep = Math.pow(tf, 0.82) * (cuirassBarrel ? 0.022 : 0.032) * sH;
+              return [sx + uOutH[0] * outSweep, py, szTop + uOutH[2] * outSweep];
+            };
+            // Thickened 3D leather strap (front face + angled beveled thickness lips so it reads as solid thick leather!)
             const apStart = beltPrim.pos.length / 3;
-            for (const [py, pz] of [[beltBotY, szTop], [beltBotY - sLen, szBot]]) {
-              pushVertex(beltPrim, [sx - wHalf, py, pz], [0, 0, 1], 0, py * 6, jb, wb);
-              pushVertex(beltPrim, [sx + wHalf, py, pz], [0, 0, 1], 1, py * 6, jb, wb);
+            const thickHalf = 0.0024 * sH;
+            for (let ri = 0; ri <= segsY; ri++) {
+              const tf = ri / segsY;
+              const c = evalStrapPt(tf);
+              const pLBack = v3Add(v3Add(c, v3Scale(uR, -wHalf)), v3Scale(uOutH, -thickHalf));
+              const pLFront = v3Add(v3Add(c, v3Scale(uR, -wHalf)), v3Scale(uOutH, thickHalf));
+              const pRFront = v3Add(v3Add(c, v3Scale(uR, wHalf)), v3Scale(uOutH, thickHalf));
+              const pRBack = v3Add(v3Add(c, v3Scale(uR, wHalf)), v3Scale(uOutH, -thickHalf));
+              const nL = v3Norm(v3Add(v3Scale(uR, -0.75), v3Scale(uOutH, 0.66)));
+              const nR = v3Norm(v3Add(v3Scale(uR, 0.75), v3Scale(uOutH, 0.66)));
+              pushVertex(beltPrim, pLBack, nL, 0, tf * 3, ja, wa);
+              pushVertex(beltPrim, pLFront, uOutH, 0.2, tf * 3, ja, wa);
+              pushVertex(beltPrim, pRFront, uOutH, 0.8, tf * 3, ja, wa);
+              pushVertex(beltPrim, pRBack, nR, 1, tf * 3, ja, wa);
             }
-            beltPrim.indices.push(apStart, apStart + 2, apStart + 3, apStart, apStart + 3, apStart + 1);
-            appendBox(trimPrim, [sx, beltBotY - sLen + 0.010 * sH, szBot + 0.004 * sH], 0.020 * sH, 0.020 * sH, 0.009 * sH, pelIdx);
+            for (let ri = 0; ri < segsY; ri++) {
+              const a = apStart + ri * 4;
+              const b = a + 4;
+              for (let c = 0; c < 3; c++) {
+                beltPrim.indices.push(a + c, b + c, b + c + 1, a + c, b + c + 1, a + c + 1);
+              }
+            }
+            // 7 continuous circular domed cast-brass *bullae* studs down the entire leather strap!
+            const studCount = 7;
+            for (let si = 0; si < studCount; si++) {
+              const tf = 0.10 + (si / (studCount - 1)) * 0.76;
+              const sp = v3Add(evalStrapPt(tf), v3Scale(uOutH, thickHalf + 0.0014 * sH));
+              appendEllipsoid(trimPrim, sp, 0.0082 * sH, 0.0082 * sH, 0.0042 * sH, pelIdx, pelIdx, 1, 8, 5);
+            }
+            // Hinged cast-brass teardrop/leaf *pensilium* pendant at the bottom tip of each strap!
+            const tipPos = v3Add(evalStrapPt(0.96), v3Scale(uOutH, thickHalf + 0.0018 * sH));
+            appendOrientedBox(trimPrim, v3Add(tipPos, [0, 0.011 * sH, 0]), uR, [0, 1, 0], uOutH, 0.021 * sH, 0.007 * sH, 0.0055 * sH, pelIdx);
+            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.008 * sH, 0]), 0.0115 * sH, 0.0185 * sH, 0.0052 * sH, pelIdx, pelIdx, 1, 10, 6);
+            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.025 * sH, 0]), 0.0048 * sH, 0.0058 * sH, 0.0044 * sH, pelIdx, pelIdx, 1, 7, 5);
           }
         }
         garmentPrims.push(beltPrim);
@@ -7961,11 +8078,14 @@ interface BuiltAnimationClip {
 function buildStandardAnimations(
   slots: UniversalAnimationSlot[],
   pelvisLocalPos: Vec3,
-  isMakeHumanAPose: boolean
+  isMakeHumanAPose: boolean,
+  hasRigidArmor = false
 ): BuiltAnimationClip[] {
   const unique = Array.from(new Set(slots));
   const out: BuiltAnimationClip[] = [];
-  const restDrop = isMakeHumanAPose ? 0.66 : 0;
+  // Physical rigid-armor clearance rule: armored torsos keep ~8° natural lateral abduction (`0.56 rad`) in embedded
+  // clips so elbows never crush sleeves into steel rib hoops or pauldrons in Mode 2/3 external engines either!
+  const restDrop = isMakeHumanAPose ? (hasRigidArmor ? 0.56 : 0.65) : 0;
   // Subtle stance alignment WITH exact counter-rotation on foot_l / foot_r so soles ALWAYS sit 100% flat on y = 0!
   const legAlign = isMakeHumanAPose ? 0.026 : 0;
 
@@ -9073,7 +9193,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 64,
+      v: 66,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
@@ -9217,7 +9337,7 @@ export class TornusCharacterCompiler {
     }
 
     const pelvisLocalPos = v3Sub(boneWorldPos.pelvis, boneWorldPos.Root);
-    const clips = buildStandardAnimations(animations, pelvisLocalPos, Boolean(mhBody));
+    const clips = buildStandardAnimations(animations, pelvisLocalPos, Boolean(mhBody), hasRigidArmorGeometry);
 
     const { glb, vertexCount, triangleCount, embeddedTextures, maxEmbeddedTexturePx } = encodeGlb20({
       name: normalizedKey.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "Character",

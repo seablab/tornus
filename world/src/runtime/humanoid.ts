@@ -412,8 +412,8 @@ function resolveEquipmentObjaverseSpec(
   if (kind === "sword") {
     const hint = `${ctx?.role ?? ""} ${ctx?.name ?? ""}`.toLowerCase();
     if (/\b(roman|centurion|legion|legionary|legionnaire|gladiator|greek|spartan|hoplite|ancient|segontium)\b/.test(hint)) {
-      // Historical Pompeii Roman gladius: ~0.62 m total length (~50 cm blade + ~12 cm hilt), never a giant broadsword!
-      return { cacheKey: "sword:roman", query: "roman gladius", targetLength: 0.62, axis: "up" };
+      // Historical Pompeii Roman gladius: ~0.72 m total length (~52 cm blade + ~20 cm hilt -> full ~8.3 cm 4-finger bone grip!).
+      return { cacheKey: "sword:roman", query: "roman gladius", targetLength: 0.72, axis: "up" };
     }
     if (/\b(samurai|shogun|ronin|katana|ninja|edo)\b/.test(hint)) {
       return { cacheKey: "sword:katana", query: "katana sword", targetLength: 1.00, axis: "up" };
@@ -546,6 +546,7 @@ async function compileUnifiedServerCharacterRig(params: {
   const morphMeshes: THREE.SkinnedMesh[] = [];
   const morphIndices = new Map<string, number>();
 
+  let hasRigidArmor = false;
   clonedScene.traverse((obj) => {
     if ((obj as THREE.Bone).isBone) {
       const b = obj as THREE.Bone;
@@ -560,6 +561,12 @@ async function compileUnifiedServerCharacterRig(params: {
       sm.receiveShadow = true;
       sm.frustumCulled = false;
       skinnedMeshes.push(sm);
+      const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+      for (const mat of mats) {
+        if (mat && /layered_steel|armor_brass|cuirass|plate_armor|pauldron/i.test(mat.name || "")) {
+          hasRigidArmor = true;
+        }
+      }
       if (sm.morphTargetDictionary && Object.keys(sm.morphTargetDictionary).length > 0) {
         morphMeshes.push(sm);
         for (const [mName, mIdx] of Object.entries(sm.morphTargetDictionary)) {
@@ -573,7 +580,9 @@ async function compileUnifiedServerCharacterRig(params: {
     throw new Error("Compiled GLB missing expected skinned skeleton");
   }
 
-  // Lower MakeHuman's 40° bind A-pose arms naturally to the sides for procedural idle/talk/walk
+  // Lower MakeHuman's 40° bind A-pose arms naturally to the sides for procedural idle/talk/walk.
+  // Physical rigid-armor clearance rule: armored torsos keep ~8° natural lateral abduction (`0.56 rad`)
+  // instead of pressing elbows straight into steel rib hoops & shoulder lames (`0.66 rad`)!
   const isMakeHuman = compiled.source === "makehuman-cc0";
   if (isMakeHuman) {
     const applyNaturalDelta = (boneName: string, rx: number, ry: number, rz: number) => {
@@ -582,13 +591,15 @@ async function compileUnifiedServerCharacterRig(params: {
       const dq = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
       naturalRestLocalRotations.set(boneName, baseQ.clone().multiply(dq));
     };
-    applyNaturalDelta("upperarm_l", 0, 0, -0.66);
-    applyNaturalDelta("upperarm_r", 0, 0, 0.66);
+    const armRestDrop = hasRigidArmor ? 0.56 : 0.65;
+    applyNaturalDelta("upperarm_l", 0, 0, -armRestDrop);
+    applyNaturalDelta("upperarm_r", 0, 0, armRestDrop);
     applyNaturalDelta("thigh_l", 0, 0, -0.026);
     applyNaturalDelta("foot_l", 0, 0, 0.026);
     applyNaturalDelta("thigh_r", 0, 0, 0.026);
     applyNaturalDelta("foot_r", 0, 0, -0.026);
   }
+  rigRoot.userData.hasRigidArmor = hasRigidArmor;
 
   const bodyMesh = morphMeshes[0] ?? skinnedMeshes[0];
   const garmentMeshes = skinnedMeshes.filter((m) => m !== bodyMesh);
@@ -616,6 +627,7 @@ async function compileUnifiedServerCharacterRig(params: {
     bindLocalRotations,
     naturalRestLocalRotations,
     bindLocalPositions,
+    hasRigidArmor,
     dispose,
   };
 }
@@ -857,9 +869,67 @@ async function upgradeEquipmentWithObjaverseGlb(
 
           const finalBox = new THREE.Box3().setFromObject(canonicalRoot);
           const fSize = new THREE.Vector3();
+          const fCenter = new THREE.Vector3();
           finalBox.getSize(fSize);
-          // Anchor wooden/bone hilt grip (~14.6% above pommel) strictly at (0, 0, 0) inside `weapon_socket_r`!
-          const gripY = finalBox.min.y + fSize.y * 0.146;
+          finalBox.getCenter(fCenter);
+
+          // Generalizable geometric grip-shaft valley detector for ANY sword mesh:
+          // Profile the lower 35% of the upright sword across 40 radial bins to locate the EXACT narrow grip shaft
+          // strictly between the spherical pommel flare (below) and crossguard flare (above), ensure >= 7.8 cm
+          // physical 4-finger clearance (never crushing the pinky into the pommel!), and choke the hand comfortably
+          // up toward the crossguard so all 4 curled fingers sit cleanly on the grip shaft!
+          const gBins = 40;
+          const gMaxFrac = 0.35;
+          const binMaxR = new Float32Array(gBins);
+          canonicalRoot.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (!m.isMesh || !m.geometry?.attributes?.position) return;
+            const posAttr = m.geometry.attributes.position;
+            const step = Math.max(1, Math.floor(posAttr.count / 3000));
+            for (let i = 0; i < posAttr.count; i += step) {
+              vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
+              const yf = (vTmp.y - finalBox.min.y) / Math.max(1e-5, fSize.y);
+              if (yf < 0 || yf >= gMaxFrac) continue;
+              const bi = Math.min(gBins - 1, Math.floor((yf / gMaxFrac) * gBins));
+              const r = Math.hypot(vTmp.x - fCenter.x, vTmp.z - fCenter.z);
+              if (r > binMaxR[bi]) binMaxR[bi] = r;
+            }
+          });
+          let minShaftR = Infinity;
+          let minShaftBin = Math.floor((0.15 / gMaxFrac) * gBins);
+          for (let bi = Math.floor((0.08 / gMaxFrac) * gBins); bi <= Math.floor((0.23 / gMaxFrac) * gBins); bi++) {
+            if (binMaxR[bi] > 0.004 && binMaxR[bi] < minShaftR) {
+              minShaftR = binMaxR[bi];
+              minShaftBin = bi;
+            }
+          }
+          let gripFracLo = 0.095;
+          let gripFracHi = 0.205;
+          if (Number.isFinite(minShaftR) && minShaftR < 0.032) {
+            const flareThresh = Math.max(minShaftR * 1.48, minShaftR + 0.0055);
+            let loBin = minShaftBin;
+            while (loBin > 1 && (binMaxR[loBin - 1] === 0 || binMaxR[loBin - 1] <= flareThresh)) loBin--;
+            let hiBin = minShaftBin;
+            while (hiBin < gBins - 2 && (binMaxR[hiBin + 1] === 0 || binMaxR[hiBin + 1] <= flareThresh)) hiBin++;
+            if (hiBin - loBin >= 4) {
+              gripFracLo = (loBin / gBins) * gMaxFrac;
+              gripFracHi = ((hiBin + 1) / gBins) * gMaxFrac;
+            }
+          }
+          const rawGripSpan = (gripFracHi - gripFracLo) * fSize.y;
+          // If an artist sword's physical grip shaft is narrower than an adult 4-finger fist (< 7.8 cm), scale slightly
+          // within realistic bounds (<= 1.16x) so the pinky never clips the pommel!
+          if (rawGripSpan > 0.035 && rawGripSpan < 0.078) {
+            const gripBoost = Math.min(1.16, 0.080 / rawGripSpan);
+            canonicalRoot.scale.multiplyScalar(gripBoost);
+            canonicalRoot.updateMatrixWorld(true);
+            finalBox.setFromObject(canonicalRoot);
+            finalBox.getSize(fSize);
+          }
+          // Choke up gently toward the crossguard (54% along the detected shaft) so index sits snugly beneath the
+          // crossguard and the pinky sits cleanly ABOVE the spherical pommel with zero intersection!
+          const gripFracAnchor = gripFracLo + (gripFracHi - gripFracLo) * 0.54;
+          const gripY = finalBox.min.y + fSize.y * gripFracAnchor;
           canonicalRoot.position.set(
             canonicalRoot.position.x - (finalBox.min.x + finalBox.max.x) * 0.5,
             canonicalRoot.position.y - gripY,
@@ -1223,12 +1293,27 @@ export function createHumanoid(
     rx: number,
     ry: number,
     rz: number,
-    lerpAlpha: number
+    lerpAlpha: number,
+    bypassArmorLimits = false
   ) => {
     const bone = activeRig.bones.get(name);
     if (!bone) return;
+    let clampedRy = ry;
+    let clampedRz = rz;
+    // Generalizable rigid-armor physical range-of-motion (ROM) constraint:
+    // Prevent any procedural stance/gesture from adducting an armored humerus INWARD through rigid chest/rib plate
+    // armor (`+rz` on right arm, `-rz` on left arm) or twisting the elbow across the breastplate!
+    if (activeRig.hasRigidArmor && !bypassArmorLimits) {
+      if (name === "upperarm_r") {
+        clampedRz = Math.min(clampedRz, -0.02);
+        clampedRy = Math.min(clampedRy, 0.12);
+      } else if (name === "upperarm_l") {
+        clampedRz = Math.max(clampedRz, 0.02);
+        clampedRy = Math.max(clampedRy, -0.12);
+      }
+    }
     const baseQ = activeRig.naturalRestLocalRotations.get(name) ?? activeRig.bindLocalRotations.get(name);
-    tmpEuler.set(rx, ry, rz, "XYZ");
+    tmpEuler.set(rx, clampedRy, clampedRz, "XYZ");
     tmpAdditiveQ.setFromEuler(tmpEuler);
     if (baseQ) tmpAdditiveQ.premultiply(baseQ);
     bone.quaternion.slerp(tmpAdditiveQ, Math.min(1, lerpAlpha));
@@ -1330,8 +1415,8 @@ export function createHumanoid(
       applyBonePose("calf_l", 0.4 * ease, 0, 0, 1);
       applyBonePose("thigh_r", -0.1 * ease, 0, 0.22 * ease, 1);
       applyBonePose("calf_r", 0.25 * ease, 0, 0, 1);
-      applyBonePose("upperarm_l", -0.35 * ease, 0, -0.85 * ease, 1);
-      applyBonePose("upperarm_r", -0.25 * ease, 0, 0.72 * ease, 1);
+      applyBonePose("upperarm_l", -0.35 * ease, 0, -0.85 * ease, 1, true);
+      applyBonePose("upperarm_r", -0.25 * ease, 0, 0.72 * ease, 1, true);
       return;
     }
     deadProgress = 0;
@@ -1534,17 +1619,21 @@ export function createHumanoid(
       } else if (weaponKind !== "none") {
         const swing = isMoving ? Math.sin(walkPhase) * 0.32 * (1 - aimBlend) : 0;
         const holdClose = isUprightProp ? 1 : 0;
+        // Anatomical upright-weapon ready stance: keep the right humerus cleanly OUTSIDE the ribcage & plate armor
+        // (`-rz` abducts outward on `upperarm_r` — NEVER positive `+rz` driving the elbow inward into the chest!)
+        // and flex the forearm straight forward from the outer elbow so the sleeve & pauldrons stay 100% clip-free!
+        const rGuardAbduct = activeRig.hasRigidArmor ? -0.13 : -0.08;
         applyBonePose(
           "upperarm_r",
-          THREE.MathUtils.lerp(-0.24 + swing, -1.32, aimBlend) - recoil * 0.18,
-          THREE.MathUtils.lerp(0.14 * holdClose, 0, aimBlend),
-          THREE.MathUtils.lerp(0.12 * holdClose - 0.05 * (1 - holdClose), -0.05, aimBlend),
+          THREE.MathUtils.lerp(-0.24 + swing, -1.26, aimBlend) - recoil * 0.18,
+          THREE.MathUtils.lerp(-0.04 * holdClose, 0, aimBlend),
+          THREE.MathUtils.lerp(rGuardAbduct * holdClose - 0.06 * (1 - holdClose), -0.08, aimBlend),
           lerpFast
         );
         applyBonePose(
           "lowerarm_r",
-          THREE.MathUtils.lerp(-0.82 * holdClose - 0.62 * (1 - holdClose), -0.22, aimBlend),
-          THREE.MathUtils.lerp(0.16 * holdClose, 0, aimBlend),
+          THREE.MathUtils.lerp(-1.16 * holdClose - 0.62 * (1 - holdClose), -0.22, aimBlend),
+          THREE.MathUtils.lerp(0.18 * holdClose, 0, aimBlend),
           0,
           lerpFast
         );
