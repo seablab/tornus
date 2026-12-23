@@ -1608,6 +1608,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               rawProv === "paintedworlds" ||
               rawProv === "wikimedia" ||
               rawProv === "smithsonian" ||
+              rawProv === "objaverse" ||
               rawProv === "cmu-mocap" ||
               rawProv === "makehuman"
                 ? rawProv
@@ -1635,6 +1636,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               rawProv === "paintedworlds" ||
               rawProv === "wikimedia" ||
               rawProv === "smithsonian" ||
+              rawProv === "objaverse" ||
               rawProv === "cmu-mocap" ||
               rawProv === "makehuman"
                 ? rawProv

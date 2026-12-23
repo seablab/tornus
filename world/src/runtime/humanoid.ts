@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
   buildSmoothProceduralHumanRig,
   compileParametricMakeHuman,
@@ -86,6 +88,16 @@ export interface HumanoidOptions {
   scale?: number;
   /** Optional debug/semantic name attached to the root group (also used for automatic voice casting). */
   name?: string;
+  /** Optional semantic/historical role (e.g. `"Roman Centurion"`, `"1860s statesman"`, `"stand-up comedian"`) forwarded to `/api/tornus/character/compile`. */
+  role?: string;
+  /** Optional composable outfit grammar forwarded to the host-agnostic character compiler. */
+  outfitSpec?: Record<string, unknown>;
+  /** Optional generalizable 3D asset queries (`headgear`, `torso`, `sidearm`) for Objaverse mounting. */
+  assetQueries?: { headgear?: string[]; torso?: string[]; sidearm?: string[] };
+  /** Optional spoken language tag (e.g. `"en-us"`, `"la"`, `"it"`). */
+  language?: string;
+  /** Hardware-adaptive fidelity profile (`"performance" | "balanced" | "cinematic"`). */
+  fidelityProfile?: "performance" | "balanced" | "cinematic";
   /** Parametric anatomical appearance (height, age, weight, face structure, hair, beard, fabric/garment). */
   appearance?: HumanoidAppearanceOptions;
   /** Default neural voice profile attached to this character. */
@@ -349,18 +361,370 @@ function buildEquipmentMesh(kind: HumanoidEquipmentKind): {
  * orthogonal walk + talk + gaze + terrain foot-plant IK.
  */
 // Serialize MakeHuman async compilation & GPU swap so spawning crowds (e.g. Dam guards)
-// yields past the host scene's heavy first-frame GPU compile and never stalls a single frame!
+// yields past the host scene's boot sky PMREM bake (`bakeSkyProbe`) and never stalls a single frame!
+let makeHumanBootYieldDone = false;
 let makeHumanUpgradeTail: Promise<void> = Promise.resolve();
 function enqueueMakeHumanUpgrade(task: () => Promise<void>): void {
   makeHumanUpgradeTail = makeHumanUpgradeTail
     .then(async () => {
-      await new Promise<void>((r) => setTimeout(r, 180));
+      const waitMs = makeHumanBootYieldDone ? 120 : 750;
+      makeHumanBootYieldDone = true;
+      await new Promise<void>((r) => setTimeout(r, waitMs));
       await task();
       await new Promise<void>((r) => setTimeout(r, 110));
     })
     .catch(() => {
       // Keep queue alive if one upgrade fails
     });
+}
+
+const sharedCharacterGltfLoader = new GLTFLoader();
+const sharedCompiledGlbCache = new Map<string, Promise<THREE.Group>>();
+const sharedEquipmentGlbCache = new Map<
+  string,
+  Promise<{ template: THREE.Group; assetId?: string } | null>
+>();
+
+const EQUIPMENT_OBJAVERSE_SPEC: Record<
+  Exclude<HumanoidEquipmentKind, "none">,
+  { query: string; targetLength: number; axis: "forward" | "up" }
+> = {
+  rifle: { query: "ak47 assault rifle", targetLength: 0.90, axis: "forward" },
+  sniper_rifle: { query: "sniper rifle", targetLength: 1.12, axis: "forward" },
+  silenced_pistol: { query: "silenced pistol handgun", targetLength: 0.36, axis: "forward" },
+  pistol: { query: "9mm pistol handgun", targetLength: 0.24, axis: "forward" },
+  sword: { query: "medieval longsword", targetLength: 0.84, axis: "up" },
+  flashlight: { query: "tactical flashlight", targetLength: 0.24, axis: "forward" },
+  staff: { query: "wooden staff", targetLength: 1.72, axis: "up" },
+  clipboard: { query: "clipboard", targetLength: 0.32, axis: "up" },
+};
+
+/**
+ * Wrap a compiled `.glb` from Tornus's host-agnostic `/api/tornus/character/compile` endpoint into
+ * Mode 1's `CompiledHumanoidRig` contract — unifying Mode 1, Mode 2, and Mode 3 onto ONE pipeline
+ * while sharing GPU textures/geometries via `SkeletonUtils.clone` across crowd instances (zero TDR spikes!).
+ */
+async function compileUnifiedServerCharacterRig(params: {
+  name: string;
+  role?: string;
+  heightMeters: number;
+  uniformColor: THREE.Color;
+  pantsColor: THREE.Color;
+  bootColor: THREE.Color;
+  skinColor: THREE.Color;
+  headgear: HumanoidHeadgear;
+  headgearColor: THREE.Color;
+  appearance?: HumanoidAppearanceOptions;
+  outfitSpec?: Record<string, unknown>;
+  assetQueries?: { headgear?: string[]; torso?: string[]; sidearm?: string[] };
+  language?: string;
+  voiceStyle?: string;
+  lod?: "hero" | "mid" | "crowd";
+  includeFacialMorphs?: boolean;
+  fidelityProfile?: "performance" | "balanced" | "cinematic";
+}): Promise<CompiledHumanoidRig> {
+  const mapHeadgear = (h: HumanoidHeadgear): string => {
+    if (h === "garrison_cap") return "cap";
+    if (h === "visor") return "helmet";
+    return h;
+  };
+  const bodyPayload: Record<string, unknown> = {
+    name: params.name,
+    ...(params.role ? { role: params.role } : {}),
+    heightMeters: params.heightMeters,
+    ...(params.appearance?.gender ? { gender: params.appearance.gender } : {}),
+    ...(params.appearance?.age !== undefined ? { age: params.appearance.age } : {}),
+    ...(params.appearance?.weight !== undefined ? { weight: params.appearance.weight } : {}),
+    ...(params.appearance?.muscle !== undefined ? { muscle: params.appearance.muscle } : {}),
+    skinColor: `#${params.skinColor.getHexString()}`,
+    primaryColor: `#${params.uniformColor.getHexString()}`,
+    secondaryColor: `#${params.pantsColor.getHexString()}`,
+    bootColor: `#${params.bootColor.getHexString()}`,
+    ...(params.appearance?.hairColor
+      ? { hairColor: `#${new THREE.Color(params.appearance.hairColor).getHexString()}` }
+      : {}),
+    ...(params.appearance?.eyeColor
+      ? { eyeColor: `#${new THREE.Color(params.appearance.eyeColor).getHexString()}` }
+      : {}),
+    ...(params.appearance?.hair ? { hair: params.appearance.hair } : {}),
+    ...(params.appearance?.facialHair ? { facialHair: params.appearance.facialHair } : {}),
+    ...(params.appearance?.garment ? { garment: params.appearance.garment } : {}),
+    headgear: mapHeadgear(params.headgear),
+    headgearColor: `#${params.headgearColor.getHexString()}`,
+    ...(params.outfitSpec ? { outfitSpec: params.outfitSpec } : {}),
+    ...(params.assetQueries ? { assetQueries: params.assetQueries } : {}),
+    ...(params.language ? { language: params.language } : {}),
+    ...(params.voiceStyle ? { voiceStyle: params.voiceStyle } : {}),
+    ...(params.lod ? { lod: params.lod } : {}),
+    ...(params.includeFacialMorphs !== undefined ? { includeFacialMorphs: params.includeFacialMorphs } : {}),
+    fidelityProfile: params.fidelityProfile ?? "balanced",
+  };
+
+  const resp = await fetch("/api/tornus/character/compile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bodyPayload),
+  });
+  if (!resp.ok) {
+    throw new Error(`Character compile endpoint failed (${resp.status})`);
+  }
+  const compiled = (await resp.json()) as {
+    ok?: boolean;
+    glbUrl?: string;
+    source?: "makehuman-cc0" | "procedural-skinned";
+    heightMeters?: number;
+  };
+  if (!compiled?.ok || !compiled.glbUrl) {
+    throw new Error("Character compile response missing glbUrl");
+  }
+
+  let templatePromise = sharedCompiledGlbCache.get(compiled.glbUrl);
+  if (!templatePromise) {
+    templatePromise = sharedCharacterGltfLoader
+      .loadAsync(compiled.glbUrl)
+      .then((gltf) => {
+        gltf.scene.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.isMesh) {
+            if (m.geometry) m.geometry.userData.__tornusSharedGlb = true;
+            const mats = Array.isArray(m.material) ? m.material : [m.material];
+            for (const mat of mats) {
+              if (mat) mat.userData.__tornusSharedGlb = true;
+            }
+          }
+        });
+        return gltf.scene;
+      })
+      .catch((err) => {
+        sharedCompiledGlbCache.delete(compiled.glbUrl!);
+        throw err;
+      });
+    sharedCompiledGlbCache.set(compiled.glbUrl, templatePromise);
+  }
+  const templateScene = await templatePromise;
+  const clonedScene = SkeletonUtils.clone(templateScene);
+
+  const rigRoot = new THREE.Group();
+  rigRoot.name = `${params.name}_unified_glb`;
+  rigRoot.userData.tornusUnifiedCharacter = true;
+  rigRoot.userData.source = "gltf";
+  rigRoot.userData.objectClass = "tier2_scanned_model";
+  rigRoot.add(clonedScene);
+
+  const bones = new Map<string, THREE.Bone>();
+  const bindLocalRotations = new Map<string, THREE.Quaternion>();
+  const naturalRestLocalRotations = new Map<string, THREE.Quaternion>();
+  const bindLocalPositions = new Map<string, THREE.Vector3>();
+  const skinnedMeshes: THREE.SkinnedMesh[] = [];
+  const morphMeshes: THREE.SkinnedMesh[] = [];
+  const morphIndices = new Map<string, number>();
+
+  clonedScene.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone) {
+      const b = obj as THREE.Bone;
+      bones.set(b.name, b);
+      bindLocalRotations.set(b.name, b.quaternion.clone());
+      naturalRestLocalRotations.set(b.name, b.quaternion.clone());
+      bindLocalPositions.set(b.name, b.position.clone());
+    }
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      const sm = obj as THREE.SkinnedMesh;
+      sm.castShadow = true;
+      sm.receiveShadow = true;
+      sm.frustumCulled = false;
+      skinnedMeshes.push(sm);
+      if (sm.morphTargetDictionary && Object.keys(sm.morphTargetDictionary).length > 0) {
+        morphMeshes.push(sm);
+        for (const [mName, mIdx] of Object.entries(sm.morphTargetDictionary)) {
+          if (!morphIndices.has(mName)) morphIndices.set(mName, mIdx);
+        }
+      }
+    }
+  });
+
+  if (skinnedMeshes.length === 0 || bones.size < 10) {
+    throw new Error("Compiled GLB missing expected skinned skeleton");
+  }
+
+  // Lower MakeHuman's 40° bind A-pose arms naturally to the sides for procedural idle/talk/walk
+  const isMakeHuman = compiled.source === "makehuman-cc0";
+  if (isMakeHuman) {
+    const applyNaturalDelta = (boneName: string, rx: number, ry: number, rz: number) => {
+      const baseQ = bindLocalRotations.get(boneName);
+      if (!baseQ) return;
+      const dq = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
+      naturalRestLocalRotations.set(boneName, baseQ.clone().multiply(dq));
+    };
+    applyNaturalDelta("upperarm_l", 0, 0, -0.66);
+    applyNaturalDelta("upperarm_r", 0, 0, 0.66);
+    applyNaturalDelta("thigh_l", 0, 0, -0.026);
+    applyNaturalDelta("foot_l", 0, 0, 0.026);
+    applyNaturalDelta("thigh_r", 0, 0, 0.026);
+    applyNaturalDelta("foot_r", 0, 0, -0.026);
+  }
+
+  const bodyMesh = morphMeshes[0] ?? skinnedMeshes[0];
+  const garmentMeshes = skinnedMeshes.filter((m) => m !== bodyMesh);
+  const skeleton = bodyMesh.skeleton;
+
+  const dispose = () => {
+    // Shared GLB geometries/materials/textures remain warm in sharedCompiledGlbCache for sibling clones
+    rigRoot.clear();
+  };
+
+  return {
+    source: compiled.source ?? "makehuman-cc0",
+    root: rigRoot,
+    skeleton,
+    bones,
+    bodyMesh,
+    garmentMeshes,
+    leftEye: null,
+    rightEye: null,
+    jawBone: null,
+    morphIndices,
+    morphMeshes,
+    beardPivot: null,
+    heightMeters: compiled.heightMeters ?? params.heightMeters,
+    bindLocalRotations,
+    naturalRestLocalRotations,
+    bindLocalPositions,
+    dispose,
+  };
+}
+
+/**
+ * Upgrade a character's held weapon/prop from procedural fallback boxes to a real low-poly
+ * Objaverse CC artist `.glb` normalized cleanly into the hand socket (cached per kind so crowds share 1 GPU upload!).
+ */
+async function upgradeEquipmentWithObjaverseGlb(
+  kind: Exclude<HumanoidEquipmentKind, "none">,
+  equip: { group: THREE.Group; muzzle: THREE.Object3D; flash: THREE.Mesh },
+  isDisposed: () => boolean
+): Promise<void> {
+  const spec = EQUIPMENT_OBJAVERSE_SPEC[kind];
+  if (!spec) return;
+  try {
+    let cachedP = sharedEquipmentGlbCache.get(kind);
+    if (!cachedP) {
+      cachedP = (async () => {
+        const resp = await fetch("/api/tornus/assets/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: spec.query,
+            kind: "model",
+            provider: "objaverse",
+            maxPolycount: 15_000,
+          }),
+        });
+        if (!resp.ok) return null;
+        const bundle = (await resp.json()) as { urls?: { gltf?: string }; id?: string };
+        if (!bundle?.urls?.gltf) return null;
+        const gltf = await sharedCharacterGltfLoader.loadAsync(bundle.urls.gltf);
+        let raw: THREE.Object3D = gltf.scene;
+        raw.updateMatrixWorld(true);
+        let box = new THREE.Box3().setFromObject(raw);
+        let size = new THREE.Vector3();
+        let center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        let longest = Math.max(size.x, size.y, size.z);
+        if (!Number.isFinite(longest) || longest < 1e-4) return null;
+
+        // Guard against multi-weapon showcase packs (e.g., sword+scabbard side-by-side or 4-sword kits):
+        // if a loaded GLB is unusually wide relative to its length and has multiple mesh subtrees, isolate the single longest mesh!
+        const sortedDims = [size.x, size.y, size.z].sort((a, b) => b - a);
+        if (sortedDims[1] > sortedDims[0] * 0.35) {
+          const candidates: Array<{ obj: THREE.Object3D; len: number }> = [];
+          raw.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) {
+              const mb = new THREE.Box3().setFromObject(c);
+              const ms = new THREE.Vector3();
+              mb.getSize(ms);
+              const ml = Math.max(ms.x, ms.y, ms.z);
+              if (ml > longest * 0.45) candidates.push({ obj: c, len: ml });
+            }
+          });
+          if (candidates.length >= 2) {
+            candidates.sort((a, b) => b.len - a.len);
+            const single = candidates[0].obj.clone(true);
+            single.position.set(0, 0, 0);
+            single.rotation.set(0, 0, 0);
+            single.scale.set(1, 1, 1);
+            raw = single;
+            raw.updateMatrixWorld(true);
+            box = new THREE.Box3().setFromObject(raw);
+            box.getSize(size);
+            box.getCenter(center);
+            longest = Math.max(size.x, size.y, size.z);
+          }
+        }
+
+        const holder = new THREE.Group();
+        holder.name = `objaverse_equipment_${kind}`;
+        holder.userData.source = "gltf";
+        holder.userData.objectClass = "tier2_scanned_model";
+        raw.position.sub(center);
+        holder.add(raw);
+
+        if (spec.axis === "forward") {
+          if (size.x >= size.y && size.x >= size.z) holder.rotation.y = Math.PI * 0.5;
+          else if (size.y >= size.x && size.y >= size.z) holder.rotation.x = Math.PI * 0.5;
+        } else {
+          if (size.x >= size.y && size.x >= size.z) holder.rotation.z = Math.PI * 0.5;
+          else if (size.z >= size.x && size.z >= size.y) holder.rotation.x = -Math.PI * 0.5;
+        }
+        holder.scale.setScalar(spec.targetLength / longest);
+        holder.traverse((c) => {
+          const m = c as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = true;
+            m.receiveShadow = true;
+            if (m.geometry) m.geometry.userData.__tornusSharedGlb = true;
+            const mats = Array.isArray(m.material) ? m.material : [m.material];
+            for (const mat of mats) if (mat) mat.userData.__tornusSharedGlb = true;
+          }
+        });
+        if (spec.axis === "forward") holder.position.set(0, 0.02, spec.targetLength * 0.28);
+        else holder.position.set(0, spec.targetLength * 0.34, 0);
+        return { template: holder, assetId: bundle.id };
+      })().catch(() => null);
+      sharedEquipmentGlbCache.set(kind, cachedP);
+    }
+
+    const cached = await cachedP;
+    if (!cached || isDisposed()) return;
+
+    const holder = cached.template.clone(true);
+    if (spec.axis === "forward") {
+      equip.muzzle.position.set(0, 0.025, spec.targetLength * 0.78);
+    } else {
+      equip.muzzle.position.set(0, spec.targetLength * 0.84, 0);
+    }
+
+    const oldChildren = equip.group.children.filter((c) => c !== equip.muzzle);
+    for (const old of oldChildren) {
+      equip.group.remove(old);
+      old.traverse((node) => {
+        const m = node as THREE.Mesh;
+        if (m.isMesh && !m.geometry?.userData?.__tornusSharedGlb) {
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mm) => { if (!mm?.userData?.__tornusSharedGlb) mm.dispose(); });
+          } else if (m.material && !m.material.userData?.__tornusSharedGlb) {
+            m.material.dispose();
+          }
+        }
+      });
+    }
+    equip.group.add(holder);
+    equip.group.userData.source = "gltf";
+    equip.group.userData.objectClass = "tier2_scanned_model";
+    equip.group.userData.objaverseAssetId = cached.assetId;
+  } catch {
+    // Keep procedural fallback cleanly if offline or Objaverse search has no low-poly match
+  }
 }
 
 export function createHumanoid(
@@ -485,18 +849,27 @@ export function createHumanoid(
   };
 
   // 2. In live Tornus server mode (not standalone/offline/procedural-only), asynchronously upgrade
-  //    in-place to the full 13.4k-vertex CC0 MakeHuman parametric human + stream CMU BVH mo-cap clips!
+  //    in-place via Tornus's UNIFIED host-agnostic `/api/tornus/character/compile` pipeline (shared
+  //    identically with Mode 2 & Mode 3!) — falling back cleanly to local `compileParametricMakeHuman`
+  //    if the server endpoint is unavailable — plus stream real Objaverse `.glb` hand equipment & CMU BVH clips!
   const canFetchUpstream =
     typeof window !== "undefined" &&
     typeof fetch === "function" &&
     !window.__TORNUS_STANDALONE__;
 
+  const isSilentPatrolGuard =
+    (weaponKind !== "none" || motionSet === "patrol") &&
+    !opts.voice &&
+    !opts.appearance?.face;
+
   if (canFetchUpstream && !opts.useProceduralOnly) {
     enqueueMakeHumanUpgrade(async () => {
       if (disposed) return;
+      let upgradedRig: CompiledHumanoidRig | null = null;
       try {
-        const mhRig = await compileParametricMakeHuman({
-          name: `${root.name}_mh`,
+        upgradedRig = await compileUnifiedServerCharacterRig({
+          name: isSilentPatrolGuard ? `patrol_${headgearKind}` : root.name,
+          role: opts.role,
           heightMeters: baseHeight,
           uniformColor: uniformCol,
           pantsColor: pantsCol,
@@ -505,22 +878,48 @@ export function createHumanoid(
           headgear: headgearKind,
           headgearColor: headgearCol,
           appearance: opts.appearance,
-          materials: runtimeCtx?.materials,
-          includeFacialMorphs: weaponKind === "none" || Boolean(opts.voice) || Boolean(opts.appearance?.face),
+          outfitSpec: opts.outfitSpec,
+          assetQueries: opts.assetQueries,
+          language: opts.language,
+          voiceStyle: opts.voice?.style,
+          lod: isSilentPatrolGuard ? "mid" : "hero",
+          includeFacialMorphs: !isSilentPatrolGuard,
+          fidelityProfile: opts.fidelityProfile ?? (isSilentPatrolGuard ? "performance" : "balanced"),
         });
-        if (disposed) {
-          mhRig.dispose();
-          return;
-        }
-        const prevRig = activeRig;
-        root.remove(prevRig.root);
-        activeRig = mhRig;
-        root.add(activeRig.root);
-        attachEquipmentToRig(activeRig);
-        bindCachedMotionsToRig(activeRig);
-        prevRig.dispose();
       } catch {
-        // Keep the smooth procedural skinned rig silently if offline or upstream is unreachable
+        // Fallback to local MakeHuman compiler when server compile endpoint is offline
+        try {
+          upgradedRig = await compileParametricMakeHuman({
+            name: `${root.name}_mh`,
+            heightMeters: baseHeight,
+            uniformColor: uniformCol,
+            pantsColor: pantsCol,
+            bootColor: bootCol,
+            skinColor: skinCol,
+            headgear: headgearKind,
+            headgearColor: headgearCol,
+            appearance: opts.appearance,
+            materials: runtimeCtx?.materials,
+            includeFacialMorphs: !isSilentPatrolGuard,
+          });
+        } catch {
+          upgradedRig = null;
+        }
+      }
+      if (!upgradedRig) return;
+      if (disposed) {
+        upgradedRig.dispose();
+        return;
+      }
+      const prevRig = activeRig;
+      root.remove(prevRig.root);
+      activeRig = upgradedRig;
+      root.add(activeRig.root);
+      attachEquipmentToRig(activeRig);
+      bindCachedMotionsToRig(activeRig);
+      prevRig.dispose();
+      if (equip && weaponKind !== "none") {
+        void upgradeEquipmentWithObjaverseGlb(weaponKind, equip, () => disposed);
       }
     });
   }
@@ -1097,10 +1496,13 @@ export function createHumanoid(
     if (equip) {
       equip.group.traverse((obj) => {
         const m = obj as THREE.Mesh;
-        if (m.isMesh) {
+        if (m.isMesh && !m.geometry?.userData?.__tornusSharedGlb) {
           m.geometry?.dispose();
-          if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
-          else m.material?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mm) => { if (!mm?.userData?.__tornusSharedGlb) mm.dispose(); });
+          } else if (m.material && !m.material.userData?.__tornusSharedGlb) {
+            m.material.dispose();
+          }
         }
       });
     }

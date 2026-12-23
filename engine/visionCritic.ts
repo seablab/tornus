@@ -937,6 +937,8 @@ export interface VisionCriticPromptInput {
   priorRegressionNote?: string;
   /** Optional local paths to real external reference photos (e.g. Wikimedia museum/costume photos) for side-by-side fidelity critique. */
   referencePhotoPaths?: string[];
+  /** Optional local paths to tight hero/character close-up render crops (head/armor/feet) for multi-scale inspection. */
+  closeupImagePaths?: string[];
   probe: RenderProbeResult;
 }
 
@@ -1004,6 +1006,16 @@ export class VisionCriticClient {
             mimeType: "image/png",
             label: "3-panel Real-Time | Path-Traced Reference | Perceptual Delta Heatmap",
           });
+        }
+        for (const cropPath of (input.closeupImagePaths ?? []).slice(0, 2)) {
+          const cropB64 = this.loadProbeImageBase64(cropPath, undefined);
+          if (cropB64) {
+            images.push({
+              base64: cropB64,
+              mimeType: cropPath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg",
+              label: `Tight hero close-up inspection (${path.basename(cropPath)})`,
+            });
+          }
         }
         for (const refPath of (input.referencePhotoPaths ?? []).slice(0, 2)) {
           const refB64 = this.loadProbeImageBase64(refPath, undefined);

@@ -8,6 +8,11 @@
 
 export type CharacterLodLevel = "hero" | "mid" | "crowd";
 
+export interface DecimatableMorphTarget {
+  name: string;
+  deltas: number[];
+}
+
 export interface DecimatablePrimitive {
   name: string;
   pos: number[];
@@ -16,6 +21,7 @@ export interface DecimatablePrimitive {
   joints: number[];
   weights: number[];
   indices: number[];
+  morphTargets?: DecimatableMorphTarget[];
 }
 
 /**
@@ -63,8 +69,10 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
     u: number;
     v: number;
     boneWeights: Map<number, number>;
+    morphAccum?: Float64Array[];
   }
 
+  const morphCount = Array.isArray(prim.morphTargets) ? prim.morphTargets.length : 0;
   const clusters = new Map<string, ClusterAccum>();
   const oldToNew = new Int32Array(vCount);
   const clusterList: ClusterAccum[] = [];
@@ -95,6 +103,9 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
         u: 0,
         v: 0,
         boneWeights: new Map<number, number>(),
+        ...(morphCount > 0
+          ? { morphAccum: Array.from({ length: morphCount }, () => new Float64Array(3)) }
+          : {}),
       };
       clusters.set(key, acc);
       clusterList.push(acc);
@@ -109,6 +120,14 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
     acc.nz += prim.norm[v * 3 + 2] || 0;
     acc.u += prim.uv[v * 2] || 0;
     acc.v += prim.uv[v * 2 + 1] || 0;
+    if (morphCount > 0 && acc.morphAccum && prim.morphTargets) {
+      for (let m = 0; m < morphCount; m++) {
+        const md = prim.morphTargets[m].deltas;
+        acc.morphAccum[m][0] += md[v * 3] || 0;
+        acc.morphAccum[m][1] += md[v * 3 + 1] || 0;
+        acc.morphAccum[m][2] += md[v * 3 + 2] || 0;
+      }
+    }
     for (let k = 0; k < 4; k++) {
       const bw = prim.weights[v * 4 + k] || 0;
       if (bw > 1e-5) {
@@ -148,6 +167,10 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
   const newJoints: number[] = [];
   const newWeights: number[] = [];
   const compactedIndices: number[] = [];
+  const newMorphTargets: DecimatableMorphTarget[] | undefined =
+    morphCount > 0 && prim.morphTargets
+      ? prim.morphTargets.map((mt) => ({ name: mt.name, deltas: [] }))
+      : undefined;
 
   for (let i = 0; i < newIndices.length; i++) {
     const cid = newIndices[i];
@@ -161,6 +184,15 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
       const nl = Math.hypot(acc.nx, acc.ny, acc.nz) || 1;
       newNorm.push(acc.nx / nl, acc.ny / nl, acc.nz / nl);
       newUv.push(acc.u * inv, acc.v * inv);
+      if (newMorphTargets && acc.morphAccum) {
+        for (let m = 0; m < newMorphTargets.length; m++) {
+          newMorphTargets[m].deltas.push(
+            acc.morphAccum[m][0] * inv,
+            acc.morphAccum[m][1] * inv,
+            acc.morphAccum[m][2] * inv
+          );
+        }
+      }
 
       const top4 = Array.from(acc.boneWeights.entries())
         .sort((a, b) => b[1] - a[1])
@@ -187,5 +219,6 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
     joints: newJoints,
     weights: newWeights,
     indices: compactedIndices,
+    ...(newMorphTargets ? { morphTargets: newMorphTargets } : {}),
   };
 }

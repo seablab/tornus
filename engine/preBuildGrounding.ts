@@ -14,6 +14,11 @@ import type {
   VisualPaletteSample,
 } from "./knowledgePipeline";
 import type { TornusCapabilities } from "./manifest";
+import {
+  classifySceneObjectRealism,
+  getClothAndLodBudgetForProfile,
+  type ObjectRealismDecision,
+} from "./objectRealism";
 import { SavantClient } from "./savantClient";
 import { SNAP_CASCADE_CONFIDENCE_THRESHOLD, type SnapRouteDecision } from "./snapRouter";
 
@@ -27,6 +32,8 @@ export interface FidelityProfileSpec {
   shortLabel: string;
   maxPolycount: number;
   textureResolution: AssetResolution;
+  /** Hardware-adaptive PNG dimension ceiling for embedded character/prop GLB textures (`512` / `1024` / `2048`). */
+  maxEmbeddedTexturePx: 512 | 1024 | 2048;
   foliageLod: 1 | 2 | 3;
   characterLod: "hero" | "mid" | "crowd";
   bakeCompileTimeClothDrape: boolean;
@@ -45,6 +52,7 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     shortLabel: "Fast",
     maxPolycount: 60_000,
     textureResolution: "1k",
+    maxEmbeddedTexturePx: 512,
     foliageLod: 3,
     characterLod: "mid",
     bakeCompileTimeClothDrape: true,
@@ -62,6 +70,7 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     shortLabel: "Balanced",
     maxPolycount: 150_000,
     textureResolution: "1k",
+    maxEmbeddedTexturePx: 1024,
     foliageLod: 2,
     characterLod: "hero",
     bakeCompileTimeClothDrape: true,
@@ -79,6 +88,7 @@ export const FIDELITY_PROFILES: Readonly<Record<FidelityProfile, FidelityProfile
     shortLabel: "Ultra",
     maxPolycount: 600_000,
     textureResolution: "2k",
+    maxEmbeddedTexturePx: 2048,
     foliageLod: 1,
     characterLod: "hero",
     bakeCompileTimeClothDrape: true,
@@ -173,6 +183,7 @@ export interface PreBuildGroundingBundle {
   sceneIntent: SceneIntent;
   sceneIntentReason: string;
   geometryIntent?: GeometryIntentPlan;
+  objectRealism?: ObjectRealismDecision[];
   fidelity?: FidelityIntentAssessment;
   fidelityChecklist?: string[];
   visualPalette?: VisualPaletteSample;
@@ -508,7 +519,12 @@ export function parseGroundingProbeJson(
                 provider = rawProv as AssetProviderId;
               }
             } else if (kind === "model") {
-              if (rawProv === "polyhaven" || rawProv === "smithsonian" || rawProv === "auto") {
+              if (
+                rawProv === "polyhaven" ||
+                rawProv === "smithsonian" ||
+                rawProv === "objaverse" ||
+                rawProv === "auto"
+              ) {
                 provider = rawProv as AssetProviderId | "auto";
               }
             }
@@ -580,26 +596,36 @@ export function formatGroundingForExpander(
 
   if (mode === "world") {
     parts.push(
-      `LIVING CHARACTER & VOICE RULE (Mode 1 Layer-1): Whenever spawning human characters, historical figures, guards, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka' | 'none', appearance, voice, motionSet })\` (MakeHuman + CMU BVH mo-cap) and wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never substitute unrelated external hat/prop models for native humanoid headgear. For large crowds (10+ agents) or non-English/Latin dialogue, also use \`POST /api/npc/decide-batch\` and \`POST /api/npc/tts\` (\`language: "la" | "cy" | "it" | "es" | "fr" | "en-us"\`).`
+      `LIVING CHARACTER & VOICE RULE (Mode 1 Unified Layer-1): Whenever spawning human characters, historical figures, guards, soldiers, or NPCs (additive OR replace_world), build them via Layer-1 \`runtime.createHumanoid({ name, role, headgear, appearance, outfitSpec, assetQueries, language, fidelityProfile, voice, motionSet })\` — which now compiles through Tornus's unified \`/api/tornus/character/compile\` pipeline (MakeHuman CC0 + Objaverse PBR armor/helmets/sidearms + glTF facial morphs + hardware-adaptive texture budgeting + CMU BVH mo-cap) and auto-upgrades held weapons via Objaverse \`.glb\`. Wire spoken dialogue via \`runtime.audio.speak(line, { humanoid, character, voice })\` (Kokoro neural TTS + lip-sync). Never build people out of primitives or substitute unrelated external hat models. For large crowds (10+ agents) or non-English/Latin dialogue, also use \`POST /api/npc/decide-batch\` and \`POST /api/npc/tts\` (\`language: "la" | "cy" | "it" | "es" | "fr" | "en-us"\`).`
     );
   } else if (capabilities?.characterGlb || capabilities?.gltfModels || capabilities?.npcCrowd) {
     parts.push(
       `HOST-AGNOSTIC LIVING CHARACTERS, MULTILINGUAL VOICE & CROWD CONTRACT (Wrap/Connect Mode — Renderer-Independent):\n` +
-        `- NEVER hand-code crude box/cylinder stick-figure people, guess anachronistic costumes, or shrink-wrap painted-on armor! Derive every character's exact attire, headgear, footwear, and colors from the PRE-BUILD VERIFIED REFERENCE BLUEPRINTS & PHOTOS above, then compile standard binary glTF 2.0 rigged characters via \`POST /api/tornus/character/compile\` passing BOTH base fields (\`name, role, gender, heightMeters, primaryColor, secondaryColor, accentColor, bootColor, language, animations\`) AND the composable \`outfitSpec\` (\`{ torso: "layered_banded_armor" | "plate_cuirass" | "tailored_jacket" | "frock_coat" | "tunic" | "robe" | "shirt", lower: "draped_skirt" | "tailored_trousers" | "long_robe", belt: "none" | "simple" | "studded_apron" | "sash", sidearm: "none" | "scabbard_left" | "scabbard_right", cloak: "none" | "shoulder_cloak" | "full_cape", shinGuards: "none" | "contoured_greaves", footwear: "strapped_sandals" | "flat_shoes" | "tall_boots", headgear: { style: "none" | "flared_helmet" | "domed_helmet" | "stovepipe" | "wide_brim_hat" | "cap" | "hood", neckGuard, cheekGuards, browVisor, crest: "none" | "transverse_arch" | "longitudinal_arch" | "plume", color, trimColor, crestColor } }\`) — or call Tier-3 \`POST /api/tornus/assets/generate-3d\` seeded with the pre-fetched Wikimedia \`referenceImageUrl\` for bespoke sculpted armor/helmets when configured!\n` +
+        `- NEVER hand-code crude box/cylinder stick-figure people, guess anachronistic costumes, or shrink-wrap painted-on armor! Derive every character's exact attire, headgear, footwear, and colors from the PRE-BUILD VERIFIED REFERENCE BLUEPRINTS & PHOTOS above, then compile standard binary glTF 2.0 rigged characters via \`POST /api/tornus/character/compile\` passing BOTH base fields (\`name, role, gender, heightMeters, primaryColor, secondaryColor, accentColor, bootColor, language, fidelityProfile, assetQueries: { headgear, torso, sidearm }, animations\`) AND the composable \`outfitSpec\` (\`{ torso: "layered_banded_armor" | "plate_cuirass" | "tailored_jacket" | "frock_coat" | "tunic" | "robe" | "shirt", lower: "draped_skirt" | "tailored_trousers" | "long_robe", belt: "none" | "simple" | "studded_apron" | "sash", sidearm: "none" | "scabbard_left" | "scabbard_right", cloak: "none" | "shoulder_cloak" | "full_cape", shinGuards: "none" | "contoured_greaves", footwear: "strapped_sandals" | "flat_shoes" | "tall_boots", headgear: { style: "none" | "flared_helmet" | "domed_helmet" | "stovepipe" | "wide_brim_hat" | "cap" | "hood", neckGuard, cheekGuards, browVisor, crest: "none" | "transverse_arch" | "longitudinal_arch" | "plume", color, trimColor, crestColor } }\`) — or call Tier-3 \`POST /api/tornus/assets/generate-3d\` seeded with the pre-fetched Wikimedia \`referenceImageUrl\` for bespoke sculpted armor/helmets when configured!\n` +
         `- For autonomous crowds (up to 64 agents per tick), use \`POST /api/npc/decide-batch\` (batched SubQ Snap calibrated sampling, hierarchy awareness, social turn-taking) and \`POST /api/npc/tts\` (\`format: "json"\`) for multilingual neural speech + 30 fps \`visemes.frames\`.`
     );
   }
 
   if (bundle.fidelity && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
     const f = bundle.fidelity;
+    const budget = getClothAndLodBudgetForProfile(f.activeProfile);
     parts.push(
-      `USER FIDELITY PROFILE: "${f.activeProfile}" (${f.spec.label}) — textureResolution="${f.spec.textureResolution}", maxPolycount=${f.spec.maxPolycount}, foliageLod=${f.spec.foliageLod}, characterLod="${f.spec.characterLod}", liveClothMaxInstances=${f.spec.liveClothMaxInstances} (${f.spec.liveClothRadiusMeters}m), allowHeavyScans=${f.spec.allowHeavyScans}. ${f.representationSummary}. Build-time realism (real sculpted CC0/generated meshes + baked XPBD cloth drape) is ALWAYS preserved; scale runtime cost via LOD decimation and distance-budgeted live cloth sway — NEVER drop back to math-tube proxies.`
+      `USER FIDELITY PROFILE: "${f.activeProfile}" (${f.spec.label}) — textureResolution="${f.spec.textureResolution}", maxEmbeddedTexturePx=${f.spec.maxEmbeddedTexturePx}px, maxPolycount=${f.spec.maxPolycount}, foliageLod=${f.spec.foliageLod}, characterLod="${budget.characterLod}", maxCharacterTriangles=${budget.maxCharacterTriangles}, liveClothMaxInstances=${budget.liveClothMaxInstances} (${budget.liveClothRadiusMeters}m), allowHeavyScans=${f.spec.allowHeavyScans}. ${budget.summary} Build-time realism (real sculpted CC0/Objaverse meshes + baked XPBD cloth drape) is ALWAYS preserved; scale runtime cost via LOD decimation, embedded texture caps, and distance-budgeted live cloth sway — NEVER drop back to math-tube proxies.`
     );
   }
 
-  if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+  if ((bundle.geometryIntent?.routingGuidance || (bundle.objectRealism && bundle.objectRealism.length > 0)) && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    const realismLines = (bundle.objectRealism ?? [])
+      .slice(0, 5)
+      .map(
+        (d) =>
+          `- [${d.materialClass}] "${d.subject}" (primitives=${d.allowPolygonalPrimitives ? "allowed" : "FORBIDDEN"}, clothSim=${d.requiresClothSimulation}, rigidMount=${d.requiresRigidBoneMount}): ${d.guidance}`
+      );
     parts.push(
-      `GEOMETRY-CLASS ASSET ROUTING & UNIVERSAL OBJECT REALISM CONTRACT (applies to ALL non-polygonal objects — clothing, armor, banners, humans, trees, animals, furniture, statues, props):\n- ${bundle.geometryIntent.routingGuidance}\n- Cloth objects (jackets, tunics, cloaks, skirts, banners, flags, curtains) MUST use artist-sculpted CC0 .mhclo meshes or XPBD gravity-draped cloth (runtime.cloth.createDrapedBanner / baked compile-time drape) — NEVER skin-extruded wetsuits or glued cylinders.\n- Rigid crafted gear (armor plates, pauldrons, helmets, greaves, weapons, props) MUST use real CC0 meshes, Tier-3 Reference-to-3D .glb, or rigid single-bone anatomical mounts — NEVER soft-skinned tubes across moving limbs.`
+      `GEOMETRY-CLASS ASSET ROUTING & UNIVERSAL OBJECT REALISM CONTRACT (applies to ALL non-polygonal objects — clothing, armor, banners, humans, trees, animals, furniture, statues, props):\n` +
+        (bundle.geometryIntent?.routingGuidance ? `- ${bundle.geometryIntent.routingGuidance}\n` : "") +
+        (realismLines.length > 0 ? `${realismLines.join("\n")}\n` : "") +
+        `- Zero-key Objaverse CC 3D Catalog (798,759 artist .glb models) is live on \`/api/tornus/assets/search?kind=model&provider=objaverse\` and \`runtime.assets.loadModel(query, { provider: "objaverse", maxPolycount })\` — ALWAYS prefer real scanned/sculpted .glb assets over primitive box/cylinder stand-ins!`
     );
   }
 
@@ -697,7 +723,7 @@ export function formatGroundingForExecutor(
   if (mode === "world") {
     parts.push(
       `ARTICULATED CHARACTER & FIRST-PERSON FIDELITY RULE:\n` +
-        `- Whenever the scene has soldiers, guards, historical figures, comedians, knights, civilians, or human NPCs, ALWAYS build them via Layer-1 \`runtime.createHumanoid({ name, uniformColor, pantsColor, bootColor, headgear, appearance, voice, motionSet })\` (and call \`humanoid.update(dt, { mode, speed, talking, seated, aimTarget, triggerFire })\` every frame!). NEVER use floating capsules, pills, cylinders, or cones for people, and NEVER glue unrelated Poly Haven hat models over native \`headgear: 'stovepipe' | 'fedora' | 'beret' | 'cap' | 'helmet' | 'ushanka'\`!\n` +
+        `- Whenever the scene has soldiers, guards, historical figures, comedians, knights, civilians, or human NPCs, ALWAYS build them via Layer-1 \`runtime.createHumanoid({ name, role, uniformColor, pantsColor, bootColor, headgear, appearance, outfitSpec, assetQueries, language, fidelityProfile, voice, motionSet })\` (unified \`/api/tornus/character/compile\` + Objaverse PBR gear + facial lip-sync morphs + CMU BVH mo-cap; call \`humanoid.update(dt, { mode, speed, talking, seated, aimTarget, triggerFire })\` every frame!). NEVER use floating capsules, pills, cylinders, or cones for people!\n` +
         `- Whenever the scene has a first-person held weapon/tool (silenced pistol, rifle, sniper rifle, flashlight, sword), use Layer-1 \`runtime.createFirstPersonWeapon({ kind })\` attached cleanly to the camera with real walk-bob, recoil, muzzle flash, and reload animations!`
     );
   }
@@ -725,16 +751,26 @@ export function formatGroundingForExecutor(
 
   if (bundle.fidelity && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
     const f = bundle.fidelity;
+    const budget = getClothAndLodBudgetForProfile(f.activeProfile);
     parts.push(
       `ACTIVE USER FIDELITY PROFILE ("${f.activeProfile}" · ${f.spec.label}):\n` +
-        `- Representation budget: ${f.representationSummary}\n` +
-        `- Pass \`lod: ${f.spec.foliageLod}\` to \`runtime.foliage.createTree\`, \`lod: "${f.spec.characterLod}"\` to \`POST /api/tornus/character/compile\`, \`resolution: "${f.spec.textureResolution}"\` to PBR loads, and \`maxPolycount: ${f.spec.maxPolycount}\` on scanned model searches. Use \`runtime.cloth.createDrapedBanner(...)\` / \`runtime.cloth.registerClothMesh(...)\` for flags, curtains, and loose cloth (automatically distance-budgeted to ${f.spec.liveClothMaxInstances} live sims within ${f.spec.liveClothRadiusMeters} m; baked XPBD rest drape costs 0 ms/frame).`
+        `- Representation budget: ${budget.summary} (embedded GLB textures capped at ${f.spec.maxEmbeddedTexturePx}px diffuse)\n` +
+        `- Pass \`lod: ${f.spec.foliageLod}\` to \`runtime.foliage.createTree\`, \`lod: "${budget.characterLod}"\` and \`fidelityProfile: "${f.activeProfile}"\` to \`POST /api/tornus/character/compile\` (or \`runtime.createHumanoid\`), \`resolution: "${f.spec.textureResolution}"\` to PBR loads, and \`maxPolycount: ${f.spec.maxPolycount}\` on scanned/Objaverse model searches. Use \`runtime.cloth.createDrapedBanner(...)\` / \`runtime.cloth.registerClothMesh(...)\` for flags, curtains, and loose cloth (automatically distance-budgeted to ${budget.liveClothMaxInstances} live sims within ${budget.liveClothRadiusMeters} m; baked XPBD rest drape costs 0 ms/frame).`
     );
   }
 
-  if (bundle.geometryIntent && bundle.geometryIntent.routingGuidance && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+  if ((bundle.geometryIntent?.routingGuidance || (bundle.objectRealism && bundle.objectRealism.length > 0)) && (mode === "world" || capabilities?.gltfModels || capabilities?.characterGlb || capabilities?.pbrTextures)) {
+    const realismLines = (bundle.objectRealism ?? [])
+      .slice(0, 5)
+      .map(
+        (d) =>
+          `- [${d.materialClass}] "${d.subject}": ${d.guidance}`
+      );
     parts.push(
-      `GEOMETRY-CLASS ASSET ROUTING DIRECTIVE — UNIVERSAL OBJECT REALISM (NEVER fabricate primitive cylinder/capsule/tube proxies for non-polygonal objects — humans, clothing, armor, trees, animals, furniture, banners, props!):\n- ${bundle.geometryIntent.routingGuidance}\n- Cloth drapes under XPBD gravity/capsule physics (or uses real artist CC0 .mhclo garments); rigid armor & props mount rigidly to bones without rubbery stretching; architectural structures use engine polygons + photographed CC0 PBR.`
+      `GEOMETRY-CLASS ASSET ROUTING DIRECTIVE — UNIVERSAL OBJECT REALISM (NEVER fabricate primitive cylinder/capsule/tube proxies for non-polygonal objects — humans, clothing, armor, trees, animals, furniture, banners, props!):\n` +
+        (bundle.geometryIntent?.routingGuidance ? `- ${bundle.geometryIntent.routingGuidance}\n` : "") +
+        (realismLines.length > 0 ? `${realismLines.join("\n")}\n` : "") +
+        `- For sculpted 3D props/vehicles/gear/animals, call \`runtime.assets.loadModel(query, { provider: "objaverse", maxPolycount })\` or \`POST /api/tornus/assets/resolve\` with \`provider: "objaverse"\` (798,759 zero-key CC .glb assets)!`
     );
   }
 
@@ -845,7 +881,7 @@ export class PreBuildGrounder {
     const stylizedArt = isStylizedArtDirection(clean);
 
     const assetHint = supports3dAssets
-      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets ONLY when genuinely needed: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" ONLY for static environment props or museum artifacts that exist in Tier-2 open CC0 libraries (Poly Haven: "barrel", "crate", "bench", "fern", "shrub", "street lamp", "rock", "fire pit"; or set "provider":"smithsonian" for historical museum 3D scans like "roman bust", "amphora", "marble statue", "fossil", "helmet", "relic"). Avoid massive multi-million-poly photogrammetry full trees in Poly Haven (trees use Layer-1 runtime.foliage.createTree + lightweight Poly Haven shrubs/ferns!). NEVER request "model" assets for human characters, clothing, hats (like stovepipe/top hats), hairstyles, microphones, or small handheld props—Layer-1 runtime.createHumanoid and /api/tornus/character/compile already build MakeHuman CC0 humans + .mhclo clothes/hair/boots natively! Return [] if the prompt only adds characters/NPCs/dialogue/UI onto the existing courtyard.` +
+      ? `For 3D worlds and scenes (including wrapped WebGPU/Three.js engines with pbrTextures/gltfModels), request up to 4 concrete open PBR/3D assets ONLY when genuinely needed: 1 "hdri" ONLY when sceneIntent is "replace_world" or user asks to change sky/lighting (e.g. "overcast mountain"), 1-2 "texture" (stone wall, grass turf, roof slate, terracotta, wood planks, cobblestone, mud, asphalt, metal), and 1-2 "model" for static environment props, vehicles, furniture, animals, weapons, or museum artifacts across our zero-key Tier-2 open CC libraries: Poly Haven ("barrel", "crate", "bench", "fern", "shrub", "street lamp", "rock", "fire pit"), Smithsonian ("provider":"smithsonian" for museum 3D scans like "roman bust", "amphora", "marble statue", "fossil", "relic"), or Objaverse ("provider":"objaverse" — 798,759 Creative Commons artist .glb models for virtually ANY crafted prop, vehicle, cart, tent, brazier, banner stand, animal, furniture, or historical gear!). Avoid massive multi-million-poly photogrammetry full trees in Poly Haven (trees use Layer-1 runtime.foliage.createTree + lightweight Poly Haven shrubs/ferns!). NEVER request "model" assets for human characters, clothing, or hats—Layer-1 runtime.createHumanoid and /api/tornus/character/compile already build MakeHuman CC0 humans + Objaverse PBR headgear/armor/sidearms + .mhclo clothes/hair/boots natively! Return [] if the prompt only adds characters/NPCs/dialogue/UI onto the existing courtyard.` +
         (stylizedArt
           ? ` Stylized/fantasy art direction detected: "texture" queries will search Painted Worlds (500 hand-painted 1K PBR surfaces across magic/crystal caverns, lantern market, castle walls, timber, shingles, foliage, sci-fi starship, and alien spores — e.g. "gold veined azurite crystal", "painted cedar shingles", "mossy temple floor", "alien hull spores"); keep "hdri" and "model" as simple Poly Haven CC0 terms.`
           : "")
@@ -1045,10 +1081,31 @@ export class PreBuildGrounder {
       );
     }
 
+    const realismSubjects = Array.from(
+      new Set([
+        ...geometryIntent.humanSubjects,
+        ...geometryIntent.organicSubjects,
+        ...geometryIntent.bespokeSubjects,
+        ...geometryIntent.structuralSubjects,
+        ...probe.assetQueries.map((q) => q.query),
+      ])
+    ).slice(0, 8);
+    const seenRealismClasses = new Set<string>();
+    const objectRealism: ObjectRealismDecision[] = [];
+    for (const subj of realismSubjects.length > 0 ? realismSubjects : [clean.slice(0, 80)]) {
+      const dec = classifySceneObjectRealism(subj);
+      const key = `${dec.materialClass}:${dec.subject.toLowerCase()}`;
+      if (!seenRealismClasses.has(key)) {
+        seenRealismClasses.add(key);
+        objectRealism.push(dec);
+      }
+    }
+
     return {
       sceneIntent: probe.sceneIntent,
       sceneIntentReason: probe.sceneIntentReason,
       ...(geometryIntent.classes.length > 0 ? { geometryIntent } : {}),
+      ...(objectRealism.length > 0 ? { objectRealism } : {}),
       fidelity,
       fidelityChecklist: probe.fidelityChecklist,
       ...(visualPalette ? { visualPalette } : {}),

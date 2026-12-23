@@ -1252,6 +1252,62 @@ export class TornusCore implements TornusRuntime {
     const flags: RuntimeDiagnostics["organicAudit"]["flags"] = [];
     const warnings: string[] = [];
 
+    const SUBTREE_PROP_RE =
+      /^(?:equipment_|weapon_|prop_|shield_|helmet_|armor_)/i;
+    const seenFlagged = new Set<string>();
+
+    const pushFlag = (
+      name: string,
+      subjectKind: "human" | "tree_foliage" | "animal_creature" | "sculpted_organic",
+      primitiveTypes: string[],
+      meshCount: number,
+      reason: string
+    ) => {
+      const key = `${subjectKind}:${name}`;
+      if (seenFlagged.has(key)) return;
+      seenFlagged.add(key);
+      flags.push({ name, subjectKind, primitiveTypes, meshCount, reason });
+      warnings.push(`Organic proxy: ${reason}`);
+    };
+
+    const checkSubtreeProps = (parent: THREE.Object3D): void => {
+      parent.traverse((sub) => {
+        if (sub === parent || !sub.visible || !sub.name) return;
+        if (!SUBTREE_PROP_RE.test(sub.name) && !sub.userData?.proceduralWeaponPlaceholder) return;
+        if (sub.userData?.source === "gltf" || sub.userData?.objectClass === "tier2_scanned_model") return;
+        let hasSculptedSub = false;
+        let subMeshCount = 0;
+        const subPrims = new Set<string>();
+        sub.traverse((leaf) => {
+          if (!leaf.visible) return;
+          if (leaf.userData?.source === "gltf" || leaf.userData?.objectClass === "tier2_scanned_model") {
+            hasSculptedSub = true;
+          }
+          const lm = leaf as THREE.Mesh;
+          if (lm.isMesh && lm.geometry) {
+            // Skip tiny muzzle-flash FX octahedron
+            if (lm.geometry.type === "OctahedronGeometry" && !lm.visible) return;
+            subMeshCount++;
+            const gt = lm.geometry.type || "";
+            const posAttr = lm.geometry.getAttribute?.("position");
+            const vCount = posAttr ? posAttr.count : 0;
+            if (PRIMITIVES.has(gt)) subPrims.add(gt);
+            else if (vCount >= 300) hasSculptedSub = true;
+          }
+        });
+        if (!hasSculptedSub && subPrims.size > 0 && subMeshCount >= 2) {
+          const primitiveTypes = Array.from(subPrims);
+          pushFlag(
+            sub.name,
+            "sculpted_organic",
+            primitiveTypes,
+            subMeshCount,
+            `Attached prop/equipment "${sub.name}" uses raw primitives (${primitiveTypes.join(", ")}) instead of a real Objaverse/CC0 .glb.`
+          );
+        }
+      });
+    };
+
     const checkNode = (root: THREE.Object3D): void => {
       if (!root.visible || !root.name) return;
       const name = root.name.trim();
@@ -1274,7 +1330,8 @@ export class TornusCore implements TornusRuntime {
         if (
           child.userData?.tornusHumanoid ||
           child.userData?.foliageSpecies ||
-          child.userData?.source === "gltf"
+          child.userData?.source === "gltf" ||
+          child.userData?.objectClass === "tier2_scanned_model"
         ) {
           hasSculpted = true;
         }
@@ -1299,8 +1356,10 @@ export class TornusCore implements TornusRuntime {
             : subjectKind === "tree_foliage"
               ? `Botanical subject "${name}" uses raw primitives (${primitiveTypes.join(", ")}) instead of runtime.foliage or scanned CC0.`
               : `Organic/sculpted subject "${name}" uses raw primitives (${primitiveTypes.join(", ")}).`;
-        flags.push({ name, subjectKind, primitiveTypes, meshCount, reason });
-        warnings.push(`Organic proxy: ${reason}`);
+        pushFlag(name, subjectKind, primitiveTypes, meshCount, reason);
+      } else if (subjectKind === "human") {
+        // Independently audit attached weapons/gear subtrees so primitive Lego weapons can't hide behind a parent SkinnedMesh!
+        checkSubtreeProps(root);
       }
     };
 

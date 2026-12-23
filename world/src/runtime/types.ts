@@ -149,6 +149,8 @@ export type AssetProviderId =
   | "ambientcg"
   | "paintedworlds"
   | "wikimedia"
+  | "smithsonian"
+  | "objaverse"
   | "cmu-mocap"
   | "makehuman";
 
@@ -241,6 +243,10 @@ export interface LoadedHdriResult {
 
 export interface LoadModelOptions {
   resolution?: AssetResolution;
+  /** Optional model provider (`"auto" | "polyhaven" | "smithsonian" | "objaverse"`). */
+  provider?: AssetProviderId | "auto";
+  /** Optional triangle/face budget ceiling (default 150,000; lower for hand props or crowds). */
+  maxPolycount?: number;
   /** Normalize the loaded 3D model so its bounding-box height equals targetHeight meters. */
   targetHeight?: number;
   /** Normalize the loaded 3D model so its largest dimension equals maxDimension meters. */
@@ -261,12 +267,12 @@ export interface LoadedModelResult {
 }
 
 export interface TornusAssetBridge {
-  /** Search Poly Haven / AmbientCG CC0 textures/HDRIs/GLTFs, Painted Worlds stylized PBR textures, or Wikimedia Commons open images. */
+  /** Search Poly Haven / AmbientCG / Smithsonian / Objaverse (798k CC GLBs) / Painted Worlds / Wikimedia Commons open assets. */
   search(
     query: string,
     kind?: AssetKind,
     limit?: number,
-    opts?: { provider?: AssetProviderId | "auto" }
+    opts?: { provider?: AssetProviderId | "auto"; maxPolycount?: number }
   ): Promise<AssetSearchHit[]>;
   /** Resolve and locally cache an asset bundle (returns zero-CORS /api/tornus/assets/files/... URLs). */
   resolve(opts: {
@@ -275,6 +281,7 @@ export interface TornusAssetBridge {
     kind: AssetKind;
     resolution?: AssetResolution;
     provider?: AssetProviderId | "auto";
+    maxPolycount?: number;
   }): Promise<AssetBundle>;
   /** One-line PBR material loader (diffuse + normal_gl + roughness + ao + metalness with graceful fallback). */
   loadPBRMaterial(queryOrId: string, opts?: LoadPbrMaterialOptions): Promise<THREE.MeshStandardMaterial>;

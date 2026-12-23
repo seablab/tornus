@@ -8,11 +8,15 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   assertAllowedUpstreamUrl,
   AssetBridge,
+  decodePng8Bit,
   isMakeHumanCommunityAssetSfw,
+  isRelevantPreFetchModelHit,
 } from "../engine/assetBridge";
 import {
+  auditCompiledCharacterFidelity,
   encodeRgbaToPng,
   fitMhcloCommunityAssetToBody,
+  resolveCharacterStyleDefaults,
   TornusCharacterCompiler,
   validateGlb20,
 } from "../engine/characterCompiler";
@@ -30,8 +34,11 @@ import {
 import {
   mountGlbHelmetToHead,
   mountGlbSidearmToHip,
+  mountGlbToHandSocket,
+  mountGlbTorsoCuirass,
   parseGlb20Meshes,
 } from "../engine/glbRigMount";
+import { LookDevRunner } from "../engine/lookDevLoop";
 import { TornusMesh3dGenerator } from "../engine/meshGenerator";
 import { decimatePrimitiveForLod } from "../engine/meshLod";
 import {
@@ -49,6 +56,12 @@ import {
 } from "../engine/preBuildGrounding";
 import { buildHudScript } from "../engine/hudInject";
 import { startConnectApiBridge } from "../engine/proxyWrap";
+import { heuristicRoute } from "../engine/snapRouter";
+import {
+  downscalePngIfOversized,
+  getTextureBudgetForProfile,
+  inspectPngDimensions,
+} from "../engine/textureBudget";
 import {
   auditOrganicProxyNodes,
   evaluateDeterministicProbe,
@@ -1097,4 +1110,419 @@ test("Zero-key Objaverse 798k GLB provider + universal GLB parser/bone-mounter +
   assert.ok(leg.materialNames.includes("footwear_strapped_sandals"));
   assert.ok(leg.materialNames.includes("military_leather_belt"));
   assert.equal(validateGlb20(fs.readFileSync(leg.diskPath)).valid, true);
+});
+
+test("Snug helmet sizing, full-set torso cuirass extraction, hand-socket mount, and failing geometric audit controls", () => {
+  const makeSyntheticGlb = (boxes: Array<{ min: [number, number, number]; max: [number, number, number] }>): Buffer => {
+    const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0xff, 0xd9]);
+    const binParts: Buffer[] = [];
+    let binOff = 0;
+    const bufferViews: any[] = [];
+    const accessors: any[] = [];
+    const addBv = (buf: Buffer, target?: number) => {
+      const pad = (4 - (binOff % 4)) % 4;
+      if (pad) { binParts.push(Buffer.alloc(pad)); binOff += pad; }
+      const idx = bufferViews.length;
+      bufferViews.push({ buffer: 0, byteOffset: binOff, byteLength: buf.length, ...(target ? { target } : {}) });
+      binParts.push(buf);
+      binOff += buf.length;
+      return idx;
+    };
+    const imgBv = addBv(tinyJpeg);
+    const meshes: any[] = [];
+    const nodes: any[] = [];
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const [x0, y0, z0] = boxes[bi].min;
+      const [x1, y1, z1] = boxes[bi].max;
+      const pos = new Float32Array([
+        x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
+        x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+      ]);
+      const uv = new Float32Array(16);
+      const idx = new Uint16Array([
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6,
+        0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+      ]);
+      const pAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(pos.buffer), 34962), componentType: 5126, count: 8, type: "VEC3", min: [x0, y0, z0], max: [x1, y1, z1] });
+      const uAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(uv.buffer), 34962), componentType: 5126, count: 8, type: "VEC2" });
+      const iAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(idx.buffer), 34963), componentType: 5123, count: idx.length, type: "SCALAR" });
+      meshes.push({ name: `part_${bi}`, primitives: [{ attributes: { POSITION: pAcc, TEXCOORD_0: uAcc }, indices: iAcc, material: 0 }] });
+      nodes.push({ name: `node_${bi}`, mesh: bi });
+    }
+    const binPad = (4 - (binOff % 4)) % 4;
+    if (binPad) { binParts.push(Buffer.alloc(binPad)); binOff += binPad; }
+    const bin = Buffer.concat(binParts, binOff);
+    const gltf: any = {
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: nodes.map((_, i) => i) }],
+      nodes,
+      meshes,
+      materials: [{ name: "mat0", pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], baseColorTexture: { index: 0 } } }],
+      images: [{ bufferView: imgBv, mimeType: "image/jpeg" }],
+      textures: [{ source: 0 }],
+      accessors,
+      bufferViews,
+      buffers: [{ byteLength: bin.length }],
+    };
+    let json = Buffer.from(JSON.stringify(gltf), "utf-8");
+    const jPad = (4 - (json.length % 4)) % 4;
+    if (jPad) json = Buffer.concat([json, Buffer.alloc(jPad, 0x20)]);
+    const total = 12 + 8 + json.length + 8 + bin.length;
+    const out = Buffer.alloc(total);
+    out.writeUInt32LE(0x46546c67, 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(total, 8);
+    out.writeUInt32LE(json.length, 12); out.writeUInt32LE(0x4e4f534a, 16); json.copy(out, 20);
+    out.writeUInt32LE(bin.length, 20 + json.length); out.writeUInt32LE(0x004e4942, 24 + json.length); bin.copy(out, 28 + json.length);
+    return out;
+  };
+
+  // 1. Snug helmet sizing invariant (<= 1.24x skull width, no bobblehead bloat!)
+  const helmetGlb = makeSyntheticGlb([
+    { min: [-0.11, 0.01, -0.13], max: [0.11, 0.15, 0.11] },
+    { min: [-0.11, -0.09, -0.15], max: [0.11, 0.01, -0.05] },
+  ]);
+  const mountedHelm = mountGlbHelmetToHead(helmetGlb, {
+    headBoneIndex: 6,
+    skullMinX: -0.08,
+    skullMaxX: 0.08,
+    skullMinZ: -0.095,
+    skullForeheadZ: 0.105,
+    skullEyeY: 1.655,
+    skullCrownY: 1.775,
+    skullChinY: 1.545,
+    heightScale: 1.0,
+  });
+  assert.equal(mountedHelm.ok, true);
+  assert.ok(
+    mountedHelm.helmetToSkullWidthRatio > 1.05 && mountedHelm.helmetToSkullWidthRatio <= 1.24,
+    `Expected snug helmetToSkullWidthRatio in (1.05, 1.24], got ${mountedHelm.helmetToSkullWidthRatio}`
+  );
+
+  // 2. Full-body armor showcase extraction isolates ONLY torso cuirass (drops helmet, vambraces, greaves, cape!)
+  const fullArmorGlb = makeSyntheticGlb([
+    { min: [-0.12, 1.52, -0.12], max: [0.12, 1.80, 0.12] }, // Helmet (top, excluded)
+    { min: [-0.19, 0.96, -0.14], max: [0.19, 1.42, 0.15] }, // Central Muscle Cuirass (KEPT!)
+    { min: [-0.45, 0.95, -0.08], max: [0.45, 1.18, 0.08] }, // Wide floating vambraces (excluded)
+    { min: [-0.16, 0.05, -0.09], max: [0.16, 0.50, 0.09] }, // Leg greaves (bottom, excluded)
+    { min: [-0.28, 0.25, -0.25], max: [0.28, 1.45, -0.16] }, // Full-length cape (tall, excluded)
+  ]);
+  const mountedCuirass = mountGlbTorsoCuirass(fullArmorGlb, {
+    spine1BoneIndex: 2,
+    spine2BoneIndex: 3,
+    spine3BoneIndex: 4,
+    pelvisY: 0.94,
+    spine2Y: 1.24,
+    spine3Y: 1.40,
+    neckY: 1.48,
+    torsoCenterZ: 0.01,
+    chestHalfWidthX: 0.165,
+    chestHalfDepthZ: 0.115,
+    armholeHalfX: 0.16,
+    heightScale: 1.0,
+  });
+  assert.equal(mountedCuirass.ok, true);
+  assert.equal(mountedCuirass.extractedFromFullSet, true);
+  assert.equal(mountedCuirass.keptPrimitives, 1, "Expected exactly 1 central cuirass primitive extracted from full set");
+  assert.ok(
+    [2, 3, 4].includes(mountedCuirass.primitives[0].joints[0]),
+    `Expected cuirass bound to spine bone (2/3/4), got ${mountedCuirass.primitives[0].joints[0]}`
+  );
+
+  // 3. Hand-socket prop mounter aligns horizontal rifle along +Z and rigid-binds to hand_r (14)
+  const rifleGlb = makeSyntheticGlb([{ min: [-0.45, -0.06, -0.03], max: [0.45, 0.06, 0.03] }]);
+  const mountedRifle = mountGlbToHandSocket(rifleGlb, {
+    handBoneIndex: 14,
+    handWorldPos: [-0.24, 0.88, 0.05],
+    axis: "forward",
+    targetLengthMeters: 0.90,
+  });
+  assert.equal(mountedRifle.ok, true);
+  assert.equal(mountedRifle.primitives[0].joints[0], 14);
+  let minZ = Infinity, maxZ = -Infinity;
+  for (let i = 2; i < mountedRifle.primitives[0].pos.length; i += 3) {
+    minZ = Math.min(minZ, mountedRifle.primitives[0].pos[i]);
+    maxZ = Math.max(maxZ, mountedRifle.primitives[0].pos[i]);
+  }
+  assert.ok(Math.abs(maxZ - minZ - 0.90) < 0.05, `Expected rifle aligned along Z with length ~0.90m, got ${(maxZ - minZ).toFixed(3)}m`);
+
+  // 4. Mandatory FAILING controls in auditCompiledCharacterFidelity!
+  const style = resolveCharacterStyleDefaults({ name: "Test Legionary", role: "Roman Legionary", gender: "male" });
+  const failingAudit = auditCompiledCharacterFidelity({
+    style,
+    mhBody: null,
+    primitives: [{ name: "test", baseColor: [1, 1, 1, 1], metallic: 0, roughness: 0.5, pos: [0, 0, 0], norm: [0, 1, 0], uv: [0, 0], joints: [0, 0, 0, 0], weights: [1, 0, 0, 0], indices: [0] }],
+    hasRigidArmorGeometry: true,
+    hasDrapedSkirt: true,
+    helmetToSkullWidthRatio: 1.48,
+    sidearmAttachmentGapMeters: 0.09,
+    glbByteLength: 42 * 1024 * 1024,
+    targetGlbMaxBytes: 16 * 1024 * 1024,
+    anachronismBlocked: [],
+  });
+  assert.equal(failingAudit.passed, false, "Failing control MUST fail when helmet is oversized, sidearm floats, and GLB exceeds budget");
+  assert.equal(failingAudit.glbByteBudgetOk, false);
+  assert.ok(failingAudit.issues.some((i) => /helmet/i.test(i)), "Expected helmet ratio failure");
+  assert.ok(failingAudit.issues.some((i) => /sidearm/i.test(i)), "Expected floating sidearm failure");
+  assert.ok(failingAudit.issues.some((i) => /byte budget/i.test(i)), "Expected GLB byte budget failure");
+});
+
+test("Pure-Node hardware-adaptive PNG texture budgeting preserves alpha & renormalizes tangent-space normals", () => {
+  assert.equal(getTextureBudgetForProfile("performance", "hero").maxDiffuseDim, 512);
+  assert.equal(getTextureBudgetForProfile("balanced", "hero").maxDiffuseDim, 1024);
+  assert.equal(getTextureBudgetForProfile("cinematic", "hero").maxDiffuseDim, 2048);
+
+  // Build a synthetic 256x256 RGBA tangent-space normal map with semi-transparent border
+  const w = 256;
+  const h = 256;
+  const rgba = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      rgba[o] = 180; // tilted +X normal
+      rgba[o + 1] = 128;
+      rgba[o + 2] = 220; // +Z normal
+      rgba[o + 3] = x < 128 ? 255 : 0; // crisp alpha half-plane
+    }
+  }
+  const bigPng = encodeRgbaToPng(w, h, rgba);
+  assert.deepEqual(inspectPngDimensions(bigPng), { width: 256, height: 256 });
+
+  const down = downscalePngIfOversized(bigPng, 64, { renormalizeNormals: true });
+  assert.equal(down.resized, true);
+  assert.deepEqual(down.newDims, [64, 64]);
+  assert.ok(down.buffer.byteLength < bigPng.byteLength, "Expected downscaled PNG to be smaller");
+
+  const dec = decodePng8Bit(down.buffer);
+  assert.ok(dec, "Expected downscaled PNG to decode cleanly");
+  assert.equal(dec.width, 64);
+  assert.equal(dec.height, 64);
+  // Check interior opaque pixel normal is unit-length (nx^2 + ny^2 + nz^2 ~= 1)
+  const oOpaque = (32 * 64 + 16) * dec.bpp;
+  const nx = (dec.pixels[oOpaque] / 255) * 2 - 1;
+  const ny = (dec.pixels[oOpaque + 1] / 255) * 2 - 1;
+  const nz = (dec.pixels[oOpaque + 2] / 255) * 2 - 1;
+  const len = Math.hypot(nx, ny, nz);
+  assert.ok(Math.abs(len - 1) < 0.04, `Expected renormalized unit normal length ~1.0, got ${len.toFixed(3)}`);
+  assert.equal(dec.pixels[oOpaque + 3], 255, "Expected opaque alpha preserved");
+  const oTrans = (32 * 64 + 48) * dec.bpp;
+  assert.equal(dec.pixels[oTrans + 3], 0, "Expected transparent alpha preserved");
+});
+
+test("Compiled GLB embeds 5 glTF 2.0 facial morph targets cleanly on hero and mid LODs", async () => {
+  const compiler = new TornusCharacterCompiler(REPO_ROOT);
+  for (const lod of ["hero", "mid"] as const) {
+    const res = await compiler.compile({
+      name: `MorphCheck_${lod}`,
+      role: "Stand-up comedian",
+      gender: "female",
+      lod,
+      fidelityProfile: lod === "mid" ? "performance" : "balanced",
+      offlineOnly: true,
+      animations: ["idle", "talk"],
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.fidelityAudit?.glbByteBudgetOk, true);
+    const glb = fs.readFileSync(res.diskPath);
+    const val = validateGlb20(glb);
+    assert.equal(val.valid, true, `GLB validation failed for lod=${lod}: ${val.errors.join("; ")}`);
+
+    // If MakeHuman expression targets are present on disk, verify meshes[0] carries all 5 morph targets & meshes[1] carries gear!
+    const hasExprTargets = fs.existsSync(
+      path.join(REPO_ROOT, ".tornus-cache/assets/makehuman/targets/expression/units/caucasian/mouth-open.target")
+    );
+    if (res.source === "makehuman-cc0" && hasExprTargets) {
+      const skinMesh = val.json?.meshes?.[0];
+      const targetNames: string[] = skinMesh?.extras?.targetNames ?? [];
+      assert.deepEqual(targetNames, ["mouth_open", "mouth_purse", "mouth_smile", "blink_l", "blink_r"]);
+      assert.equal(skinMesh.primitives[0].targets?.length, 5);
+      // Gear primitives live on meshes[1] with zero morph target overhead
+      const gearMesh = val.json?.meshes?.[1];
+      assert.ok(gearMesh && !gearMesh.weights, "Expected non-skin gear mesh to have zero morph bloat");
+
+      // Parse with Three.js GLTFLoader to guarantee real WebGPU/Three.js compatibility!
+      const loader = new GLTFLoader();
+      const ab = glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength);
+      const gltf = await new Promise<any>((resolve, reject) => loader.parse(ab, "", resolve, reject));
+      let foundMorphDict: Record<string, number> | null = null;
+      gltf.scene.traverse((o: any) => {
+        if (o.isSkinnedMesh && o.morphTargetDictionary && Object.keys(o.morphTargetDictionary).length > 0) {
+          foundMorphDict = o.morphTargetDictionary;
+        }
+      });
+      assert.ok(foundMorphDict, `Expected Three.js GLTFLoader to expose morphTargetDictionary on lod=${lod}`);
+      assert.equal(typeof (foundMorphDict as any).mouth_open, "number");
+      assert.equal(typeof (foundMorphDict as any).blink_l, "number");
+    }
+  }
+});
+
+test("Objaverse grounding provider plumbing, 3-word relevance gate, and objectRealism formatting", () => {
+  // 1. parseGroundingProbeJson preserves provider: "objaverse" on model queries
+  const probe = parseGroundingProbeJson(
+    JSON.stringify({
+      sceneIntent: "additive",
+      sceneIntentReason: "Add Roman supply props",
+      fidelityChecklist: ["Wooden supply cart near barracks"],
+      referenceQueries: [],
+      assetQueries: [
+        { query: "roman wooden cart", kind: "model", purpose: "Fort supply wagon", provider: "objaverse" },
+      ],
+    }),
+    "Add a Roman supply cart to the fort",
+    "world"
+  );
+  assert.equal(probe.assetQueries.length, 1);
+  assert.equal(probe.assetQueries[0].provider, "objaverse");
+
+  // 2. isRelevantPreFetchModelHit passes high-scoring 3-word Objaverse artist titles while rejecting Poly Haven mismatches
+  assert.equal(
+    isRelevantPreFetchModelHit("roman wooden supply cart", {
+      id: "abcdef0123456789abcdef0123456789",
+      provider: "objaverse",
+      kind: "model",
+      name: "Ancient Supply Cart",
+      description: "Roman cart",
+      tags: ["roman", "cart", "supply"],
+      categories: ["vehicles"],
+      license: "CC-BY 4.0",
+      attribution: "Objaverse",
+      score: 58,
+    }),
+    true
+  );
+  assert.equal(
+    isRelevantPreFetchModelHit("vintage microphone", {
+      id: "vintage_radio",
+      provider: "polyhaven",
+      kind: "model",
+      name: "Vintage Radio Transceiver",
+      description: "",
+      tags: ["vintage", "radio"],
+      categories: ["props"],
+      license: "CC0",
+      attribution: "Poly Haven",
+      score: 65,
+    }),
+    false,
+    "Poly Haven adjective-only mismatch must remain strictly rejected"
+  );
+
+  // 3. FIDELITY_PROFILES exposes maxEmbeddedTexturePx & formatGroundingForExecutor surfaces objectRealism + Objaverse
+  assert.equal(FIDELITY_PROFILES.performance.maxEmbeddedTexturePx, 512);
+  assert.equal(FIDELITY_PROFILES.balanced.maxEmbeddedTexturePx, 1024);
+  assert.equal(FIDELITY_PROFILES.cinematic.maxEmbeddedTexturePx, 2048);
+
+  const mockBundle: PreBuildGroundingBundle = {
+    sceneIntent: "additive",
+    sceneIntentReason: "Add fort garrison",
+    objectRealism: [classifySceneObjectRealism("roman centurion cloak"), classifySceneObjectRealism("wooden supply cart")],
+    fidelity: resolveFidelityIntent("populate with roman soldiers", "balanced"),
+    references: [],
+    assets: [],
+    elapsedMs: 12,
+    estimatedUsd: 0,
+  };
+  const expText = formatGroundingForExpander(mockBundle, "world");
+  const execText = formatGroundingForExecutor(mockBundle, "world");
+  assert.match(expText, /maxEmbeddedTexturePx=1024px/);
+  assert.match(expText, /cloth_draped/);
+  assert.match(execText, /provider: "objaverse"/);
+  assert.match(execText, /1024px/);
+});
+
+test("Snap visual/historical clarity routing and Auto-Clarify default + GPU guidance in HUD", () => {
+  // Broad visual/historical prompts without era/unit specifics -> ambiguous
+  const vagueFort = heuristicRoute({ instruction: "populate this fort with Roman soldiers", hasSpecialist: false });
+  assert.equal(vagueFort.clarity, "ambiguous");
+  const vagueKnights = heuristicRoute({ instruction: "add medieval knights", hasSpecialist: false });
+  assert.equal(vagueKnights.clarity, "ambiguous");
+
+  // Specific historical prompts with explicit era/unit/attire -> clear
+  const clearRoman = heuristicRoute({
+    instruction: "Spawn a 1st-century Imperial Roman Centurion wearing lorica segmentata and crimson crest",
+    hasSpecialist: false,
+  });
+  assert.equal(clearRoman.clarity, "clear");
+
+  // HUD defaults Auto-Clarify ON, retains 1-click Skip, and shows GPU texture-cap guidance
+  const hud = buildHudScript("world");
+  assert.match(hud, /let smartClarifyEnabled = true;/);
+  assert.match(hud, /Smart Clarify: Auto/);
+  assert.match(hud, /clarifySkipBtn/);
+  assert.match(hud, /512px textures/);
+  assert.match(hud, /2048px textures/);
+});
+
+test("LookDevRunner passes cached reference photos and auto-framed hero close-ups into VisionCritic", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-lookdev-"));
+  try {
+    // Write a valid 16x16 PNG reference photo & dummy render frame
+    const px = new Uint8Array(16 * 16 * 4);
+    for (let i = 0; i < px.length; i += 4) { px[i] = 120; px[i + 1] = 140; px[i + 2] = 160; px[i + 3] = 255; }
+    const pngBuf = encodeRgbaToPng(16, 16, px);
+    const refPhotoPath = path.join(tmpDir, "roman_ref.png");
+    fs.writeFileSync(refPhotoPath, pngBuf);
+
+    const probeCameras: any[] = [];
+    const mockAdapter: any = {
+      id: "mock-three",
+      kind: "threejs",
+      renderProbe: async (req: any) => {
+        probeCameras.push(req.camera ?? null);
+        return {
+          ok: true,
+          mode: req.mode,
+          renderMs: 12,
+          mimeType: "image/png",
+          imageBase64: pngBuf.toString("base64"),
+          width: 16,
+          height: 16,
+          pixelStats: { width: 16, height: 16, meanR: 120, meanG: 140, meanB: 160, meanLuminance: 136, stdLuminance: 24, nonBlackRatio: 1, clippedHighlightRatio: 0, crushedShadowRatio: 0, meanSaturation: 0.2 },
+          liveState: {
+            world: {
+              spatial: {
+                entities: [
+                  { name: "Roman Centurion", bounds: { min: [-0.3, 0, -0.2], max: [0.3, 1.82, 0.2] } },
+                ],
+              },
+            },
+          },
+        };
+      },
+    };
+    const mockSession: any = {
+      getStatus: () => ({ primed: true }),
+      getHostAdapter: () => mockAdapter,
+      getRootDir: () => tmpDir,
+      getCapabilities: () => ({ renderer: "threejs" }),
+      getLastReferencePhotoPaths: () => [refPhotoPath],
+      mutate: async () => { throw new Error("should not mutate in dryRun"); },
+      undo: () => ({ undoneId: 0, revertedFiles: [], status: {} }),
+    };
+
+    const capturedInputs: any[] = [];
+    const baseCritic = new VisionCriticClient(undefined);
+    const spyCritic: any = {
+      getStatus: () => baseCritic.getStatus(),
+      critique: async (input: any, sig?: AbortSignal) => {
+        capturedInputs.push(input);
+        return baseCritic.critique(input, sig);
+      },
+    };
+
+    const runner = new LookDevRunner(mockSession, spyCritic);
+    const report = await runner.run({ dryRun: true, goal: "Inspect Roman centurion armor" });
+    assert.equal(report.dryRun, true);
+    assert.equal(capturedInputs.length, 1);
+    assert.deepEqual(capturedInputs[0].referencePhotoPaths, [refPhotoPath]);
+    assert.equal(capturedInputs[0].closeupImagePaths?.length, 2, "Expected upper & lower hero close-up probes captured");
+    assert.equal(probeCameras.length, 3, "Expected 1 wide shot + 2 auto-framed hero close-up probes");
+    assert.ok(probeCameras[1]?.lookAt && probeCameras[2]?.lookAt, "Expected lookAt coordinates on hero close-up cameras");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

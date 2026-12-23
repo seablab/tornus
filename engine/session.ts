@@ -427,6 +427,7 @@ export class TornusSession {
   private readonly preBuildGrounder: PreBuildGrounder;
   private readonly capabilities: TornusCapabilities;
   private lastPlannedGrounding: { instruction: string; bundle: PreBuildGroundingBundle; at: number } | null = null;
+  private lastReferencePhotoPaths: string[] = [];
   private readonly messages: ChatMessage[];
   private readonly baseMessageCount = 3; // [system, frozen user(Turn-1), assistant(ack)]
   private readonly history: MutationTurnRecord[] = [];
@@ -1107,6 +1108,7 @@ export class TornusSession {
         if (activeGrounding.estimatedUsd > 0) {
           this.totalUsd += activeGrounding.estimatedUsd;
         }
+        this.recordReferencePhotoPathsFromGrounding(activeGrounding);
       }
       if (opts?.approvedPlan?.sceneIntent && activeGrounding) {
         activeGrounding = {
@@ -2150,6 +2152,7 @@ export class TornusSession {
       this.totalUsd += grounding.estimatedUsd;
     }
     this.lastPlannedGrounding = { instruction: cleanInstruction, bundle: grounding, at: Date.now() };
+    this.recordReferencePhotoPathsFromGrounding(grounding);
 
     const exp = await this.intentExpander.expand({
       instruction: augmented,
@@ -2175,6 +2178,56 @@ export class TornusSession {
       elapsedMs: Date.now() - t0,
       usd: Number(((snapRoute?.estimatedUsd ?? 0) + grounding.estimatedUsd + exp.estimatedUsd).toFixed(5)),
     };
+  }
+
+  private recordReferencePhotoPathsFromGrounding(bundle: PreBuildGroundingBundle | null | undefined): void {
+    if (!bundle) return;
+    const urls: string[] = [];
+    for (const img of bundle.referenceImages ?? []) {
+      if (img.localUrl) urls.push(img.localUrl);
+    }
+    for (const ref of bundle.references ?? []) {
+      for (const img of ref.referenceImages ?? []) {
+        if (img.localUrl) urls.push(img.localUrl);
+      }
+    }
+    if (urls.length === 0) return;
+    const rootDir = this.getRootDir();
+    const cacheRoots = [
+      this.assetBridge?.cacheRoot,
+      path.join(rootDir, ".tornus-cache", "assets"),
+      path.join(rootDir, ".tornus-cache"),
+    ].filter((r): r is string => Boolean(r));
+
+    const found: string[] = [];
+    const seen = new Set<string>();
+    for (const u of urls) {
+      const prefix = "/api/tornus/assets/files/";
+      const idx = u.indexOf(prefix);
+      const rel = idx >= 0 ? decodeURIComponent(u.slice(idx + prefix.length)) : u.replace(/^\/+/, "");
+      if (!rel || rel.includes("..")) continue;
+      for (const root of cacheRoots) {
+        const candidate = path.resolve(root, rel);
+        if (
+          candidate.startsWith(path.resolve(root) + path.sep) &&
+          fs.existsSync(candidate) &&
+          !seen.has(candidate)
+        ) {
+          seen.add(candidate);
+          found.push(candidate);
+          break;
+        }
+      }
+      if (found.length >= 4) break;
+    }
+    if (found.length > 0) {
+      this.lastReferencePhotoPaths = found;
+    }
+  }
+
+  /** Return locally cached real-world reference photo paths from recent pre-build grounding for Look-Dev VLM verification. */
+  getLastReferencePhotoPaths(): string[] {
+    return this.lastReferencePhotoPaths.filter((p) => fs.existsSync(p));
   }
 
   getCoCreationState(): CoCreationState {

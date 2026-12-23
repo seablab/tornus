@@ -104,12 +104,12 @@ export class SnapRouter {
       },
       clarity: {
         instructions:
-          "Is the user request specific enough to implement directly, or broadly underspecified where 2-3 major design choices are missing?",
+          "Is the user request specific enough to implement directly, or underspecified in gameplay, visual style, or historical era/unit details where 2-3 major choices are missing?",
         criteria: {
           clear:
-            "Specific enough to implement directly with high fidelity (names concrete features, tweaks, mechanics, visuals, or behaviors).",
+            "Specific enough to implement directly with high fidelity (names concrete era/unit/attire, tweaks, mechanics, visuals, or behaviors).",
           ambiguous:
-            "Very short or broad genre/feature label with major unspecified choices (e.g. 'make this an RPG', 'add a game', 'make a dashboard', 'make it cooler').",
+            "Short or broad genre/feature/historical/visual label missing key choices (e.g. 'make this an RPG', 'populate with Roman soldiers' without specifying era/unit/density, 'add knights', 'add a spaceship', 'make it cooler').",
         },
       },
     };
@@ -220,11 +220,22 @@ export function heuristicRoute(params: {
     /\b(solar system|entire|all \d+|destructible.*and.*|redesign.*and.*|from scratch|real-time strategy|action-rpg|racing circuit)\b/i.test(low);
   const is2B = /\b(gravity|lighting|skybox|terrain|schema|store\.ts|data model|environment\.ts)\b/i.test(low);
   const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  const hasSpecificVisualDetails =
+    /\b(1st|2nd|3rd|4th|century|imperial|republican|late|early|victorian|tudor|feudal|ww2|modern|futuristic|lorica|galea|segmentata|hamata|musculata|centurion|legionary|gladius|tunic|stovepipe|blazer|lincoln|golden[- ]hour|sunset|overcast|exact|wearing|armed\s+with)\b/i.test(
+      low
+    );
+  const isBroadVisualOrHistoricalPrompt =
+    wordCount <= 12 &&
+    !hasSpecificVisualDetails &&
+    /\b(roman\s+soldiers?|soldiers?|knights?|samurai|vikings?|guards?|warriors?|crowd|garrison|spaceship|starship|castle|fort|village|creatures?|monsters?)\b/i.test(
+      low
+    );
   const isAmbiguous =
     !isHud &&
     !isQuick &&
-    wordCount <= 7 &&
-    /\b(game|rpg|rts|racing|dashboard|app|better|cooler|improve|upgrade|fun|world)\b/i.test(low);
+    ((wordCount <= 7 &&
+      /\b(game|rpg|rts|racing|dashboard|app|better|cooler|improve|upgrade|fun|world)\b/i.test(low)) ||
+      isBroadVisualOrHistoricalPrompt);
 
   const scope: RouteScope = isQuick ? "quick_tweak" : isMulti ? "multi_system" : "single_feature";
   const surface: RouteSurface = isHud ? "hud_ui" : is2B ? "systems_2b" : "content_2a";

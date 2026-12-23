@@ -67,14 +67,18 @@ export function createAssetBridge(
     query: string,
     kind: AssetKind = "texture",
     limit = 6,
-    opts?: { provider?: AssetProviderId | "auto" }
+    opts?: { provider?: AssetProviderId | "auto"; maxPolycount?: number }
   ): Promise<AssetSearchHit[]> {
     if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
       return [];
     }
     const provParam = opts?.provider ? `&provider=${encodeURIComponent(opts.provider)}` : "";
+    const polyParam =
+      typeof opts?.maxPolycount === "number" && opts.maxPolycount > 0
+        ? `&maxPolycount=${encodeURIComponent(String(Math.round(opts.maxPolycount)))}`
+        : "";
     const resp = await fetch(
-      `/api/tornus/assets/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=${encodeURIComponent(String(limit))}${provParam}`
+      `/api/tornus/assets/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=${encodeURIComponent(String(limit))}${provParam}${polyParam}`
     );
     if (!resp.ok) {
       throw new Error(`Asset search failed (${resp.status}): ${await resp.text()}`);
@@ -89,6 +93,7 @@ export function createAssetBridge(
     kind: AssetKind;
     resolution?: AssetResolution;
     provider?: AssetProviderId | "auto";
+    maxPolycount?: number;
   }): Promise<AssetBundle> {
     if (typeof window !== "undefined" && window.__TORNUS_STANDALONE__) {
       const hit = window.__TORNUS_STANDALONE_RESOLVE__?.(opts) ?? null;
@@ -98,7 +103,7 @@ export function createAssetBridge(
       );
     }
 
-    const key = `${opts.provider ?? "auto"}:${opts.kind}:${opts.resolution ?? "1k"}:${(opts.id ?? "").trim().toLowerCase()}:${(opts.query ?? "").trim().toLowerCase()}`;
+    const key = `${opts.provider ?? "auto"}:${opts.kind}:${opts.resolution ?? "1k"}:${opts.maxPolycount ?? ""}:${(opts.id ?? "").trim().toLowerCase()}:${(opts.query ?? "").trim().toLowerCase()}`;
     const existing = bundleCache.get(key);
     if (existing) return existing;
 
@@ -123,17 +128,19 @@ export function createAssetBridge(
     queryOrId: string,
     kind: AssetKind,
     resolution?: AssetResolution,
-    provider?: AssetProviderId | "auto"
+    provider?: AssetProviderId | "auto",
+    maxPolycount?: number
   ): Promise<AssetBundle> {
     const clean = queryOrId.trim();
     const looksLikeExactId =
       clean.startsWith("https://") ||
+      /^[a-f0-9]{32}$/i.test(clean) ||
       /^#?(?:effects\/)?PW_\d{3}(?:[_:-]effect)?$/i.test(clean) ||
       (/^[a-z0-9][a-z0-9_-]{1,80}$/i.test(clean) && !clean.includes(" "));
     return resolve(
       looksLikeExactId
-        ? { id: clean, kind, resolution, provider }
-        : { query: clean, kind, resolution, provider }
+        ? { id: clean, kind, resolution, provider, maxPolycount }
+        : { query: clean, kind, resolution, provider, maxPolycount }
     );
   }
 
@@ -287,7 +294,13 @@ export function createAssetBridge(
     queryOrId: string,
     opts?: LoadModelOptions
   ): Promise<LoadedModelResult> {
-    const bundle = await resolveQueryOrId(queryOrId, "model", opts?.resolution ?? "1k");
+    const bundle = await resolveQueryOrId(
+      queryOrId,
+      "model",
+      opts?.resolution ?? "1k",
+      opts?.provider ?? "auto",
+      opts?.maxPolycount
+    );
     if (!bundle.urls.gltf) {
       throw new Error(`Model bundle "${bundle.id}" missing .gltf URL.`);
     }
@@ -350,9 +363,12 @@ export function createAssetBridge(
     }
 
     wrapper.add(rawScene);
+    wrapper.userData.source = "gltf";
+    wrapper.userData.objectClass = "tier2_scanned_model";
     wrapper.userData.tornusAsset = {
       id: bundle.id,
       name: bundle.name,
+      provider: bundle.provider,
       attribution: bundle.attribution,
       license: bundle.license,
     };

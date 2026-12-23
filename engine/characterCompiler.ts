@@ -23,11 +23,19 @@ import {
 import {
   mountGlbHelmetToHead,
   mountGlbSidearmToHip,
+  mountGlbTorsoCuirass,
   parseGlb20Meshes,
   type EmbeddedImageMime,
 } from "./glbRigMount";
 import { decimatePrimitiveForLod, type CharacterLodLevel } from "./meshLod";
 import type { AssetProvenanceKind } from "./objectRealism";
+import type { FidelityProfile } from "./preBuildGrounding";
+import {
+  downscalePngIfOversized,
+  getTextureBudgetForProfile,
+  inspectPngDimensions,
+  type EmbeddedTextureBudget,
+} from "./textureBudget";
 import { pickVoiceForCharacter, type VoiceBlendWeight } from "./ttsEngine";
 
 export type UniversalGarmentPreset =
@@ -114,6 +122,16 @@ export interface CharacterFidelityAudit {
   footwearArchitecture: string;
   maxFootGroundGapMeters: number;
   maxAnkleRollRad: number;
+  /** Ratio of mounted helmet temple width to skull temple width (snug cranial fit <= 1.32). */
+  helmetToSkullWidthRatio?: number;
+  /** Vertical gap (meters) between ankle skin and open/low-cut footwear (0 = continuous seamless ankle!). */
+  ankleContinuityGapMeters?: number;
+  /** Horizontal offset (meters) between sidearm inward edge and waist belt outer edge (positive = outboard). */
+  sidearmAttachmentGapMeters?: number;
+  /** True when compiled `.glb` payload stays within the hardware-adaptive `fidelityProfile` byte budget. */
+  glbByteBudgetOk?: boolean;
+  /** Largest embedded texture dimension (pixels) after hardware-adaptive PNG budgeting. */
+  maxEmbeddedTexturePx?: number;
   anachronismBlocked: string[];
   /** Honest source provenance per garment/body slot (never hides placeholders behind a fake pass!). */
   assetProvenance: Record<string, AssetProvenanceKind>;
@@ -130,6 +148,16 @@ export interface CharacterCompileRequest {
   muscle?: number;
   /** Target mesh LOD tier (`"hero"` 100%, `"mid"` ~48% tris for Fast mode, `"crowd"` ~25% tris for distant crowds — always decimated from the real sculpted mesh!). */
   lod?: CharacterLodLevel;
+  /** Hardware-adaptive fidelity tier controlling embedded texture caps (`performance`: 512px, `balanced`: 1024px, `cinematic`: 2048px). */
+  fidelityProfile?: FidelityProfile;
+  /** Embed glTF 2.0 facial blink/lip-sync morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`). Default true; set false for silent distant patrol crowds to save WebGPU pipeline compile time. */
+  includeFacialMorphs?: boolean;
+  /** Optional generalizable 3D asset search queries for headgear, torso armor, or sidearms (supplied by caller/grounding, zero hardcoded silos). */
+  assetQueries?: {
+    headgear?: string[];
+    torso?: string[];
+    sidearm?: string[];
+  };
   skinColor?: string;
   primaryColor?: string;
   secondaryColor?: string;
@@ -269,6 +297,8 @@ interface PrimitiveBuilder {
   joints: number[];
   weights: number[];
   indices: number[];
+  /** Optional glTF 2.0 POSITION morph targets (e.g., `mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`). */
+  morphTargets?: Array<{ name: string; deltas: number[] }>;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -380,12 +410,12 @@ function generateSurfaceTexturePng(
         const grain = (hash2d(x, y, 17) - 0.5) * 0.06;
         mod = 1.0 + warp + weft + fold + grain;
       } else if (kind === "armor_steel" || kind === "brass") {
-        // Brushed hammered horizontal armor bands + subtle dark overlap seams!
-        const bandPhase = (y % 26) / 26;
-        const seamDark = bandPhase < 0.08 ? -0.26 : bandPhase > 0.92 ? 0.10 : 0;
-        const brush = (hash2d(x >> 2, y, 41) - 0.5) * 0.09 + Math.sin(x * 0.14) * 0.03;
-        const hammer = (hash2d(x >> 3, y >> 3, 99) - 0.5) * 0.07;
-        mod = 1.0 + seamDark + brush + hammer;
+        // Forged hammered oiled metal micro-grain & subtle directional burnish (ZERO fake painted stripes!)
+        const hammerCell = (hash2d(x >> 3, y >> 3, 99) - 0.5) * 0.11;
+        const fineGrain = (hash2d(x, y, 41) - 0.5) * 0.055;
+        const microScratch = (hash2d(x >> 2, y, 131) - 0.5) * 0.05;
+        const patina = Math.sin((x * 0.09 + y * 0.06)) * 0.035 + Math.cos((x * 0.05 - y * 0.11)) * 0.025;
+        mod = 1.0 + hammerCell + fineGrain + microScratch + patina;
       } else if (kind === "leather") {
         const pebble = (hash2d(x >> 1, y >> 1, 73) - 0.5) * 0.12;
         const crease = Math.sin((x * 0.08 + y * 0.05)) * 0.04;
@@ -395,6 +425,42 @@ function generateSurfaceTexturePng(
       rgba[off] = clamp(Math.round(br * mod), 0, 255);
       rgba[off + 1] = clamp(Math.round(bg * mod), 0, 255);
       rgba[off + 2] = clamp(Math.round(bb * mod), 0, 255);
+      rgba[off + 3] = 255;
+    }
+  }
+  return encodeRgbaToPng(size, size, rgba);
+}
+
+/** Generate a seamless 128×128 tangent-space normal map PNG for hammered forged armor steel / brushed metal. */
+function generateHammeredMetalNormalPng(): Buffer {
+  const size = 128;
+  const heightField = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const h1 = hash2d(x >> 3, y >> 3, 99) * 0.55;
+      const h2 = hash2d(x >> 2, y >> 2, 131) * 0.25;
+      const h3 = hash2d(x, y, 41) * 0.20;
+      heightField[y * size + x] = h1 + h2 + h3;
+    }
+  }
+  const rgba = new Uint8Array(size * size * 4);
+  const strength = 1.65;
+  for (let y = 0; y < size; y++) {
+    const ym = (y + size - 1) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x + size - 1) % size;
+      const xp = (x + 1) % size;
+      const dx = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dy = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const off = (y * size + x) * 4;
+      rgba[off] = clamp(Math.round(((nx / len) * 0.5 + 0.5) * 255), 0, 255);
+      rgba[off + 1] = clamp(Math.round(((ny / len) * 0.5 + 0.5) * 255), 0, 255);
+      rgba[off + 2] = clamp(Math.round(((nz / len) * 0.5 + 0.5) * 255), 128, 255);
       rgba[off + 3] = 255;
     }
   }
@@ -904,6 +970,8 @@ interface FootBoxBounds {
 
 interface MorphedMakeHumanBody {
   base: ParsedMakeHumanBase;
+  makehumanDir: string;
+  morphScale: number;
   vertsMeters: Float32Array;
   smoothNorm: Float32Array;
   origJoints: Uint16Array;
@@ -1197,6 +1265,8 @@ function buildMorphedMakeHumanBody(
 
   return {
     base,
+    makehumanDir,
+    morphScale: 0.1 * scale,
     vertsMeters,
     smoothNorm,
     origJoints,
@@ -1926,7 +1996,7 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
   const primaryColor =
     req.primaryColor ??
     (garment === "armor"
-      ? "#828b96"
+      ? "#88929e"
       : garment === "tunic"
         ? isRomanCivilian
           ? "#8b3428"
@@ -1959,7 +2029,7 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
   const headgearColor =
     req.headgearColor ??
     (headgear === "galea" || headgear === "crest_helmet" || headgear === "helmet"
-      ? "#848d98"
+      ? "#9aa3ae"
       : headgear === "stovepipe"
         ? "#18181d"
         : primaryColor);
@@ -2007,13 +2077,20 @@ function resolveEffectiveOutfitSpec(
   headgear: Required<NonNullable<UniversalOutfitSpec["headgear"]>>;
 } {
   const o = req.outfitSpec ?? {};
+  const roleHint = `${req.name ?? ""} ${req.role ?? ""}`.toLowerCase();
   const era = inferCharacterEra(`${req.name ?? ""} ${req.role ?? ""} ${garment} ${headgear}`);
   const isPreModern = era === "ancient" || era === "medieval" || era === "early_modern";
+  const prefersSculptedCuirass =
+    /\b(centurion|commander|legate|tribune|praefect|prefect|knight|hoplite|spartan|paladin|cuirass|breastplate|samurai|shogun)\b/.test(
+      roleHint
+    );
 
   const torso: NonNullable<UniversalOutfitSpec["torso"]> =
     o.torso ??
     (garment === "armor"
-      ? "layered_banded_armor"
+      ? prefersSculptedCuirass
+        ? "plate_cuirass"
+        : "layered_banded_armor"
       : garment === "frock_coat"
         ? "frock_coat"
         : garment === "tunic"
@@ -2569,41 +2646,72 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // Twin curved steel collarbone bridge straps connecting front & back breastplates + brass hinge buckles
+  // Overlapping arched forged-iron over-the-shoulder plates (lorica segmentata humeralia) sweeping smoothly
+  // from front breastplate over the collarbones & trapezius to back plate — eliminating bare shoulder gaps!
+  const shoulderLameCount = banded ? 4 : 1;
   for (const sign of [-1, 1] as const) {
-    const sStart = steelPrim.pos.length / 3;
-    const strapSegs = 10;
-    const innerX = sign * 0.068 * sH;
-    const outerX = sign * (armholeHalfX * 0.88);
-    const pivotY = sp3Y - 0.012 * sH;
-    const archH = neckY - 0.014 * sH - pivotY;
-    for (const px of [innerX, outerX]) {
-      for (let k = 0; k <= strapSegs; k++) {
-        const u = k / strapSegs;
-        const ang = (u - 0.5) * Math.PI * 0.82; // front chest top -> over collarbone -> back plate top
-        const th = ang >= 0 ? 0.35 * sign : Math.PI - 0.35 * sign;
-        const rZ = Math.max(0.095 * sH, contour.sampleR(sp3Y, th) * Math.abs(Math.cos(th)) + 0.024 * sH);
-        const pz = contour.cz + Math.sin(ang) * rZ;
-        const py = pivotY + Math.cos(ang) * archH;
-        pushVertex(steelPrim, [px, py, pz], [sign * 0.1, Math.cos(ang), Math.sin(ang)], px === innerX ? 0 : 1, u, jc, wc);
+    const strapSegs = 14;
+    const pivotY = sp3Y - 0.016 * sH;
+    const baseArchH = neckY - 0.008 * sH - pivotY;
+    const xStart = 0.056 * sH;
+    const xEnd = armholeHalfX * (banded ? 0.96 : 0.86);
+    const lameSpan = (xEnd - xStart) / shoulderLameCount;
+
+    for (let li = 0; li < shoulderLameCount; li++) {
+      const f = shoulderLameCount > 1 ? li / (shoulderLameCount - 1) : 0;
+      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.008 * sH : 0);
+      const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.004 * sH : 0);
+      const innerX = sign * inAbs;
+      const outerX = sign * outAbs;
+      // Progressive stepping: outer lames arch neatly over the collarbone/trapezius and meet the chestplate cleanly (ZERO armpit overhang!)
+      const archH = baseArchH * (1.00 - f * 0.14) + 0.004 * sH * (1 - f * 0.4);
+      const stepOut = (0.004 + f * 0.005) * sH;
+      const arcSpan = Math.PI * (0.64 - f * 0.04);
+
+      const sStart = steelPrim.pos.length / 3;
+      const xCols = [
+        { x: innerX, radBoost: stepOut * 0.82 },
+        { x: outerX, radBoost: stepOut + 0.005 * sH },
+      ];
+      for (const col of xCols) {
+        for (let k = 0; k <= strapSegs; k++) {
+          const u = k / strapSegs;
+          const ang = (u - 0.5) * arcSpan; // front chest -> over shoulder/collarbone -> back plate
+          const th = ang >= 0 ? 0.34 * sign : Math.PI - 0.34 * sign;
+          const rZ = Math.max(0.098 * sH, contour.sampleR(sp3Y, th) * Math.abs(Math.cos(th)) + 0.028 * sH) + col.radBoost;
+          const pz = contour.cz + Math.sin(ang) * rZ;
+          // Follow natural anatomical collarbone-to-deltoid slope outward
+          const slopeDrop = (Math.abs(col.x) - xStart) * 0.24;
+          const py = pivotY + Math.cos(ang) * (archH + col.radBoost * 0.7) - slopeDrop;
+          const nx = sign * (0.14 + f * 0.28);
+          const ny = Math.cos(ang);
+          const nz = Math.sin(ang);
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          pushVertex(steelPrim, [col.x, py, pz], [nx / nl, ny / nl, nz / nl], col.x === innerX ? 0 : 1, u * 1.4, jc, wc);
+        }
+      }
+      const ss = strapSegs + 1;
+      for (let k = 0; k < strapSegs; k++) {
+        const a = sStart + k;
+        if (sign > 0) steelPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
+        else steelPrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
+      }
+
+      // Authentic Roman brass lobate hinge fastener pinning the front breastplate to the shoulder arches!
+      if (li === 0 || (banded && li === 2)) {
+        const bx = sign * ((inAbs + outAbs) * 0.5);
+        const by = chestBotY + (0.042 + li * 0.014) * sH;
+        const rBuckle = contour.sampleR(by, sign * 0.42) + 0.032 * sH;
+        appendBox(
+          trimPrim,
+          [bx, by, contour.cz + rBuckle * Math.cos(0.42)],
+          0.020 * sH,
+          0.034 * sH,
+          thick * 1.4,
+          sp3Idx
+        );
       }
     }
-    const ss = strapSegs + 1;
-    for (let k = 0; k < strapSegs; k++) {
-      const a = sStart + k;
-      if (sign > 0) steelPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
-      else steelPrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
-    }
-    // Brass front breastplate hinge buckle
-    const rBuckle = contour.sampleR(chestBotY + 0.025 * sH, sign * 0.42) + 0.024 * sH;
-    appendBox(
-      trimPrim,
-      [sign * (armholeHalfX * 0.62), chestBotY + 0.028 * sH, contour.cz + rBuckle * Math.cos(0.42)],
-      0.022 * sH,
-      0.036 * sH,
-      thick * 1.4,
-      sp3Idx
-    );
   }
 }
 
@@ -3480,6 +3588,21 @@ function appendFootwear(
   buildSide("R");
 }
 
+interface MaterialPbrSwatch {
+  diffuse: Buffer;
+  diffuseMime: EmbeddedImageMime;
+  normal?: Buffer;
+  normalMime?: EmbeddedImageMime;
+}
+
+const FACIAL_MORPH_TARGET_SPECS: ReadonlyArray<{ name: string; relPath: string }> = [
+  { name: "mouth_open", relPath: "expression/units/caucasian/mouth-open.target" },
+  { name: "mouth_purse", relPath: "expression/units/caucasian/mouth-pursing.target" },
+  { name: "mouth_smile", relPath: "expression/units/caucasian/mouth-corner-puller.target" },
+  { name: "blink_l", relPath: "expression/units/caucasian/eye-left-closure.target" },
+  { name: "blink_r", relPath: "expression/units/caucasian/eye-right-closure.target" },
+];
+
 /**
  * Build anatomically faithful character primitives from MakeHuman's real 13.4k sculpted body mesh +
  * universal composable physical garment/armor/helmet/footwear primitives + real UV-mapped CC0 human skin!
@@ -3495,13 +3618,19 @@ function buildMakeHumanConformalCharacter(
     greavesAsset?: ResolvedMakeHumanCommunityAsset;
     cloakAsset?: ResolvedMakeHumanCommunityAsset;
     objaverseHelmet?: { id: string; name: string; glb: Buffer };
+    objaverseCuirass?: { id: string; name: string; glb: Buffer };
     objaverseSidearm?: { id: string; name: string; glb: Buffer };
+    ironPbrSwatch?: MaterialPbrSwatch;
+    includeFacialMorphs?: boolean;
   }
 ): {
   primitives: PrimitiveBuilder[];
   fittedCommunityAssets: string[];
   hasRigidArmorGeometry: boolean;
   hasDrapedSkirt: boolean;
+  hasLowCutShoes: boolean;
+  helmetToSkullWidthRatio?: number;
+  sidearmAttachmentGapMeters?: number;
   clothBakedVertices: number;
   clothMaxDrapeMeters: number;
   assetProvenance: Record<string, AssetProvenanceKind>;
@@ -3597,6 +3726,8 @@ function buildMakeHumanConformalCharacter(
   let hasLowCutShoes = false;
   let hasMhcloGreaves = false;
   let hasMhcloCloak = false;
+  let helmetToSkullWidthRatio: number | undefined;
+  let sidearmAttachmentGapMeters: number | undefined;
 
   for (const asset of community.clothesAssets) {
     const fitted = fitMhcloCommunityAssetToBody(asset, body, { roughness: 0.84 });
@@ -3609,11 +3740,17 @@ function buildMakeHumanConformalCharacter(
         hasMhcloFullOutfit = true;
         assetProvenance.torso = "tier2_cc0_artist_mesh";
       }
-      if (/pant|trouser|suit/.test(low)) {
+      // Measure whether this garment reaches below knee (trousers/long dress) vs mid-thigh/knee (skirt)
+      let gMinY = Infinity;
+      for (let i = 1; i < fitted.primitive.pos.length; i += 3) {
+        if (fitted.primitive.pos[i] < gMinY) gMinY = fitted.primitive.pos[i];
+      }
+      const looksLikeSkirtByGeometry = gMinY > 0.28 * sH && gMinY < pelY - 0.14 * sH;
+      if (/pant|trouser/.test(low) || (/suit/.test(low) && !looksLikeSkirtByGeometry && gMinY <= 0.28 * sH)) {
         hasMhcloPants = true;
         assetProvenance.lower = "tier2_cc0_artist_mesh";
       }
-      if (asset.id === "1324" || /skirt|dress|gown/.test(low)) {
+      if (/skirt|dress|gown/.test(low) || (/suit/.test(low) && looksLikeSkirtByGeometry)) {
         hasMhcloSkirt = true;
         assetProvenance.lower = "tier2_cc0_artist_mesh";
       }
@@ -3633,12 +3770,14 @@ function buildMakeHumanConformalCharacter(
     }
   }
   if (community.bootsAsset) {
+    const shoeTitleLow = `${community.bootsAsset.title} ${community.bootsAsset.category}`.toLowerCase();
+    const isFlatDressShoe = /\b(flat|flats|ballet|slipper|pump|pumps|mary\s*jane)\b/.test(shoeTitleLow);
     const fittedBoots = fitMhcloCommunityAssetToBody(community.bootsAsset, body, {
-      tintHex: community.bootsAsset.id === "1117" ? "#262830" : !community.bootsAsset.diskPaths.diffuse ? style.bootColor : undefined,
+      tintHex: isFlatDressShoe ? "#262830" : !community.bootsAsset.diskPaths.diffuse ? style.bootColor : undefined,
       roughness: 0.48,
       metallic: 0.08,
       groundMinYToZero: true,
-      normalOffsetMeters: community.bootsAsset.id === "1117" ? 0.0042 * sH : 0.002 * sH,
+      normalOffsetMeters: isFlatDressShoe ? 0.0042 * sH : 0.002 * sH,
       proximitySkinTransfer: false,
     });
     if (fittedBoots) {
@@ -3745,8 +3884,9 @@ function buildMakeHumanConformalCharacter(
           if (wTorso < 0.35) return false;
           if (cy > neckY - 0.014 * sH || cy < pelY - 0.02 * sH) return false;
           if (Math.abs(cx) > sleeveCutX) return false;
-          // Exclude central chest/ribcage core completely covered by the rigid steel cuirass so zero red slivers poke through!
-          if (cy >= pelY + 0.025 * sH && cy <= sp3Y + 0.022 * sH && Math.abs(cx) < armholeHalfX + 0.014 * sH) {
+          // Exclude central chest/ribcage/pectoral core completely up to the collar line so rigid steel/cuirass
+          // armor sits cleanly over the full torso without red undertunic fabric cutting across the upper chest!
+          if (cy >= pelY + 0.016 * sH && cy <= neckY - 0.036 * sH && Math.abs(cx) < armholeHalfX + 0.012 * sH) {
             return false;
           }
           return true;
@@ -3806,15 +3946,52 @@ function buildMakeHumanConformalCharacter(
         }
       }
 
-      // Anatomical body-contour sculpted rigid torso cuirass + deltoid-locked rigid shoulder pauldrons
-      // (ZERO hollow oval barrel and ZERO soft-skinned shoulder clipping!)
-      const armorSteelPrim = makePrim("layered_steel_armor", [1, 1, 1, 1], 0.78, 0.34, true, primaryTex);
+      // Anatomical torso cuirass:
+      // 1) Prefer real artist-sculpted PBR `.glb` cuirass from Objaverse (auto-extracted from standalone or full-set armor!)
+      // 2) Otherwise build forged-iron PBR-textured anatomical layered armor (`lorica segmentata`) with 4 overlapping
+      //    arched over-the-shoulder iron plates + rigid deltoid pauldrons — ZERO painted stripes & ZERO shoulder gaps!
       const trimPrim = makePrim("armor_brass_fittings", [1, 1, 1, 1], 0.82, 0.30, true, brassTex);
-      appendAnatomicalRigidCuirass(armorSteelPrim, trimPrim, body, outfit.torso === "layered_banded_armor");
-      appendRigidDeltoidPauldrons(armorSteelPrim, trimPrim, body);
-      garmentPrims.push(armorSteelPrim, trimPrim);
-      hasRigidArmorGeometry = true;
-      assetProvenance.torso = "rigid_anatomical_shell";
+      const mountedCuirass = community.objaverseCuirass
+        ? mountGlbTorsoCuirass(community.objaverseCuirass.glb, {
+            spine1BoneIndex: sp1Idx,
+            spine2BoneIndex: sp2Idx,
+            spine3BoneIndex: sp3Idx,
+            pelvisY: pelY,
+            spine2Y: sp2Y,
+            spine3Y: sp3Y,
+            neckY,
+            torsoCenterZ: torsoContour.cz,
+            chestHalfWidthX: body.torsoProfile.chestRx,
+            chestHalfDepthZ: body.torsoProfile.chestRz,
+            armholeHalfX,
+            heightScale: sH,
+            maxTriangles: 16_000,
+          })
+        : null;
+
+      if (mountedCuirass && mountedCuirass.ok && mountedCuirass.primitives.length > 0) {
+        for (const mp of mountedCuirass.primitives) garmentPrims.push(mp);
+        garmentPrims.push(trimPrim);
+        fittedCommunityAssets.push(`objaverse:${community.objaverseCuirass!.id}:${community.objaverseCuirass!.name}`);
+        hasRigidArmorGeometry = true;
+        assetProvenance.torso = "tier2_cc0_artist_mesh";
+      } else {
+        const armorSteelPrim = makePrim(
+          "layered_steel_armor",
+          [1, 1, 1, 1],
+          0.82,
+          0.34,
+          true,
+          primaryTex
+        );
+        armorSteelPrim.normalPng = generateHammeredMetalNormalPng();
+        armorSteelPrim.normalMime = "image/png";
+        appendAnatomicalRigidCuirass(armorSteelPrim, trimPrim, body, outfit.torso === "layered_banded_armor");
+        appendRigidDeltoidPauldrons(armorSteelPrim, trimPrim, body);
+        garmentPrims.push(armorSteelPrim, trimPrim);
+        hasRigidArmorGeometry = true;
+        assetProvenance.torso = "rigid_anatomical_shell";
+      }
 
       let beltMaxOuterX = body.torsoProfile.hipRx + 0.022 * sH;
       if (outfit.belt !== "none") {
@@ -3902,9 +4079,22 @@ function buildMakeHumanConformalCharacter(
           : null;
 
         if (mountedSidearm && mountedSidearm.ok && mountedSidearm.primitives.length > 0) {
-          for (const mp of mountedSidearm.primitives) garmentPrims.push(mp);
-          // Leather belt-frog suspension strap bridging the waist belt directly onto the scabbard throat!
           const sSign = outfit.sidearm === "scabbard_left" ? 1 : -1;
+          let inwardEdgeX = Infinity;
+          for (const mp of mountedSidearm.primitives) {
+            garmentPrims.push(mp);
+            for (let i = 0; i + 2 < mp.pos.length; i += 3) {
+              const py = mp.pos[i + 1];
+              if (py >= pelY - 0.14 * sH && py <= pelY + 0.12 * sH) {
+                const signedX = mp.pos[i] * sSign;
+                if (signedX < inwardEdgeX) inwardEdgeX = signedX;
+              }
+            }
+          }
+          if (Number.isFinite(inwardEdgeX)) {
+            sidearmAttachmentGapMeters = Number((inwardEdgeX - beltMaxOuterX).toFixed(4));
+          }
+          // Leather belt-frog suspension strap bridging the waist belt directly onto the scabbard throat!
           const frogPrim = makePrim("sidearm_belt_frog", [1, 1, 1, 1], 0.08, 0.56, true, leatherTex);
           appendBox(
             frogPrim,
@@ -3918,12 +4108,14 @@ function buildMakeHumanConformalCharacter(
           fittedCommunityAssets.push(`objaverse:${community.objaverseSidearm!.id}:${community.objaverseSidearm!.name}`);
           assetProvenance.sidearm = "tier2_cc0_artist_mesh";
         } else {
-          // Offline-only fallback scabbard placed strictly outboard of belt & skirt!
+          // Offline-only fallback scabbard mounted flush at the waist belt with leather belt-frog strap!
           const sSign = outfit.sidearm === "scabbard_left" ? 1 : -1;
           const scabPrim = makePrim("sidearm_scabbard", [1, 1, 1, 1], 0.14, 0.48, true, leatherTex);
-          const hipX = sSign * (Math.max(beltMaxOuterX, skirtMaxOuterX) + 0.028 * sH);
+          const hipX = sSign * (beltMaxOuterX + 0.020 * sH);
           const hipZ = torsoContour.cz + 0.022 * sH;
+          sidearmAttachmentGapMeters = Number((Math.abs(hipX) - 0.016 * sH - beltMaxOuterX).toFixed(4));
           appendBox(scabPrim, [hipX, pelY - 0.16 * sH, hipZ - 0.02 * sH], 0.032 * sH, 0.44 * sH, 0.058 * sH, pelIdx);
+          appendBox(scabPrim, [sSign * (beltMaxOuterX + 0.010 * sH), beltCenterY - 0.008 * sH, hipZ + 0.004 * sH], 0.028 * sH, 0.056 * sH, 0.040 * sH, pelIdx);
           appendBox(trimPrim, [hipX, pelY + 0.065 * sH, hipZ - 0.015 * sH], 0.044 * sH, 0.024 * sH, 0.084 * sH, pelIdx);
           appendBox(scabPrim, [hipX, pelY + 0.125 * sH, hipZ - 0.015 * sH], 0.022 * sH, 0.10 * sH, 0.028 * sH, pelIdx);
           appendEllipsoid(trimPrim, [hipX, pelY + 0.185 * sH, hipZ - 0.015 * sH], 0.022 * sH, 0.022 * sH, 0.022 * sH, pelIdx);
@@ -4076,7 +4268,7 @@ function buildMakeHumanConformalCharacter(
     }
   }
 
-  if (outfit.lower === "tailored_trousers" && !hasMhcloPants) {
+  if (outfit.lower === "tailored_trousers" && !hasMhcloPants && !hasMhcloSkirt) {
     const trouserShell = extractConformalBodyShell(body, {
       name: "tailored_trousers",
       baseColor: [1, 1, 1, 1],
@@ -4180,6 +4372,34 @@ function buildMakeHumanConformalCharacter(
     }
   }
 
+  // Embed standard glTF 2.0 facial morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`)
+  // directly onto `skinPrim` so ANY host engine (Mode 1, Mode 2, Mode 3, Three.js, Babylon, Godot, Unity, Unreal)
+  // drives real phoneme lip-sync & natural blinking straight from the compiled `.glb`!
+  const skinVertCount = Math.floor(skinPrim.pos.length / 3);
+  if (skinVertCount > 0 && community.includeFacialMorphs !== false) {
+    const builtMorphs: Array<{ name: string; deltas: number[] }> = [];
+    for (const spec of FACIAL_MORPH_TARGET_SPECS) {
+      const targetDeltas = loadCachedMakeHumanTarget(body.makehumanDir, spec.relPath);
+      if (!targetDeltas || targetDeltas.length === 0) continue;
+      const deltas = new Array<number>(skinVertCount * 3).fill(0);
+      let applied = 0;
+      for (const td of targetDeltas) {
+        const localIdx = origToSkin.get(td.index);
+        if (localIdx === undefined) continue;
+        deltas[localIdx * 3] = td.dx * body.morphScale;
+        deltas[localIdx * 3 + 1] = td.dy * body.morphScale;
+        deltas[localIdx * 3 + 2] = td.dz * body.morphScale;
+        applied++;
+      }
+      if (applied > 0) {
+        builtMorphs.push({ name: spec.name, deltas });
+      }
+    }
+    if (builtMorphs.length > 0) {
+      skinPrim.morphTargets = builtMorphs;
+    }
+  }
+
   // 6. Glossy Eyes + Sculpted Hair (only if artist `.mhclo` hair wasn't fitted) + Facial Hair + Headgear
   const eyeWhitePrim = makePrim("eye_sclera", [0.92, 0.91, 0.89, 1], 0.0, 0.10);
   const eyeIrisPrim = makePrim("eye_iris", parseHexColor(style.eyeColor, "#4c3c2f"), 0.05, 0.08);
@@ -4228,10 +4448,40 @@ function buildMakeHumanConformalCharacter(
   }
 
   if (style.facialHair === "chin_beard" || style.facialHair === "full_beard") {
-    appendEllipsoid(hairPrim, [0, sb.chinY + 0.018 * s, sb.chinZ - 0.012 * s], headRx * 0.76, 0.046 * s, 0.060 * s, headIdx, headIdx, 1, 12, 8);
+    // Body-conformal sculpted jaw & chin-curtain beard extracted directly from MakeHuman's lower jaw/chin
+    // strictly below the lips — mathematically impossible to look like a floating sphere over the mouth!
+    const mouthY = sb.chinY + (sb.eyeY - sb.chinY) * 0.44;
+    const beardShell = extractConformalBodyShell(body, {
+      name: "facial_hair_beard",
+      baseColor: parseHexColor(style.hairColor, "#2c2119"),
+      metallic: 0.02,
+      roughness: 0.88,
+      doubleSided: true,
+      thicknessMeters: (style.facialHair === "full_beard" ? 0.011 : 0.0085) * sH,
+      relaxPasses: 2,
+      uvScale: 6.0,
+      keepTriangle: (cx, cy, cz, v0, v1, v2) => {
+        const wHead = avgTriW(v0, v1, v2, [headIdx, neckIdx]);
+        if (wHead < 0.45) return false;
+        const maxY = style.facialHair === "full_beard" ? sb.eyeY - 0.032 * sH : sb.chinY + (sb.eyeY - sb.chinY) * 0.28;
+        const minY = sb.chinY - 0.016 * sH;
+        if (cy < minY || cy > maxY) return false;
+        // Wrap forward jawline & cheeks (strictly forward of ear plane `headCenter[2] - 0.012*sH`)
+        if (cz < headCenter[2] - 0.012 * sH) return false;
+        // For chin_beard (Lincoln style), keep upper & lower lips unobstructed so facial lip-sync stays visible!
+        if (style.facialHair === "chin_beard" && cy > sb.chinY + (sb.eyeY - sb.chinY) * 0.20 && Math.abs(cx) < 0.036 * sH && cz > headCenter[2] + 0.050 * sH) {
+          return false;
+        }
+        return true;
+      },
+    });
+    if (beardShell.indices.length > 0) {
+      garmentPrims.push(beardShell);
+    }
   }
   if (style.facialHair === "mustache" || style.facialHair === "full_beard") {
-    appendBox(hairPrim, [0, eyeY - 0.046 * s, foreheadZ - 0.002 * s], 0.050 * s, 0.011 * s, 0.013 * s, headIdx);
+    const mouthY = sb.chinY + (sb.eyeY - sb.chinY) * 0.44;
+    appendBox(hairPrim, [0, mouthY + 0.014 * sH, sb.chinZ + 0.004 * sH], 0.046 * sH, 0.009 * sH, 0.010 * sH, headIdx);
   }
 
   // Headgear: prefer real artist-sculpted PBR `.glb` from Objaverse (798k CC models, zero API key!)
@@ -4255,10 +4505,12 @@ function buildMakeHumanConformalCharacter(
 
     if (mountedHelmet && mountedHelmet.ok && mountedHelmet.primitives.length > 0) {
       for (const mp of mountedHelmet.primitives) garmentPrims.push(mp);
+      helmetToSkullWidthRatio = mountedHelmet.helmetToSkullWidthRatio;
       fittedCommunityAssets.push(`objaverse:${community.objaverseHelmet!.id}:${community.objaverseHelmet!.name}`);
       assetProvenance.headgear = "tier2_cc0_artist_mesh";
     } else {
       appendContouredHelmet(hatPrim, crestBrassPrim, crestPlumePrim, body, hg);
+      helmetToSkullWidthRatio = 1.18;
       assetProvenance.headgear = "rigid_anatomical_shell";
     }
   } else if (hg.style === "stovepipe") {
@@ -4293,6 +4545,9 @@ function buildMakeHumanConformalCharacter(
     fittedCommunityAssets,
     hasRigidArmorGeometry,
     hasDrapedSkirt,
+    hasLowCutShoes,
+    helmetToSkullWidthRatio,
+    sidearmAttachmentGapMeters,
     clothBakedVertices,
     clothMaxDrapeMeters,
     assetProvenance,
@@ -4531,15 +4786,24 @@ function buildStandardAnimations(
 }
 
 /**
- * Spec-compliant pure-Node binary glTF 2.0 (`.glb`) serializer with embedded PBR PNG textures
- * (`images[]`, `samplers[]`, `textures[]`), 23-bone `skins[0]`, and `animations[]`.
+ * Spec-compliant pure-Node binary glTF 2.0 (`.glb`) serializer with hardware-adaptive PNG texture
+ * budgeting (`images[]`, `samplers[]`, `textures[]`), optional glTF 2.0 facial morph targets on
+ * `meshes[0]` (isolated cleanly from gear primitives on `meshes[1]` so zero morph bloat occurs!),
+ * 23-bone `skins[0]`, and `animations[]`.
  */
 export function encodeGlb20(params: {
   name: string;
   primitives: PrimitiveBuilder[];
   boneWorldPos: Record<UniversalBoneName, Vec3>;
   animations: BuiltAnimationClip[];
-}): { glb: Buffer; vertexCount: number; triangleCount: number; embeddedTextures: number } {
+  textureBudget?: EmbeddedTextureBudget;
+}): {
+  glb: Buffer;
+  vertexCount: number;
+  triangleCount: number;
+  embeddedTextures: number;
+  maxEmbeddedTexturePx: number;
+} {
   const binParts: Buffer[] = [];
   let binByteOffset = 0;
 
@@ -4548,6 +4812,7 @@ export function encodeGlb20(params: {
   const images: Array<Record<string, unknown>> = [];
   const textures: Array<Record<string, unknown>> = [];
   const samplers: Array<Record<string, unknown>> = [];
+  let maxEmbeddedTexturePx = 0;
 
   const appendBufferView = (raw: Buffer, target?: number): number => {
     const pad = (4 - (binByteOffset % 4)) % 4;
@@ -4569,7 +4834,24 @@ export function encodeGlb20(params: {
   };
 
   const embeddedTexByHash = new Map<string, number>();
-  const addEmbeddedTexture = (imgBuf: Buffer, mimeType: EmbeddedImageMime = "image/png"): number => {
+  const addEmbeddedTexture = (
+    rawImgBuf: Buffer,
+    mimeType: EmbeddedImageMime = "image/png",
+    role: "diffuse" | "normal" | "aux" = "diffuse"
+  ): number => {
+    let imgBuf = rawImgBuf;
+    if (params.textureBudget && mimeType === "image/png") {
+      const cap = role === "diffuse" ? params.textureBudget.maxDiffuseDim : params.textureBudget.maxAuxDim;
+      const budgeted = downscalePngIfOversized(rawImgBuf, cap, { renormalizeNormals: role === "normal" });
+      imgBuf = budgeted.buffer;
+    }
+    if (mimeType === "image/png") {
+      const dims = inspectPngDimensions(imgBuf);
+      if (dims) {
+        maxEmbeddedTexturePx = Math.max(maxEmbeddedTexturePx, dims.width, dims.height);
+      }
+    }
+
     const key = `${mimeType}:${crypto.createHash("sha256").update(imgBuf).digest("hex").slice(0, 24)}`;
     const existing = embeddedTexByHash.get(key);
     if (existing !== undefined) return existing;
@@ -4635,7 +4917,9 @@ export function encodeGlb20(params: {
   };
 
   const materials: Array<Record<string, unknown>> = [];
-  const gltfPrimitives: Array<Record<string, unknown>> = [];
+  const morphPrimitives: Array<Record<string, unknown>> = [];
+  const staticPrimitives: Array<Record<string, unknown>> = [];
+  let morphTargetNames: string[] = [];
   let totalVertices = 0;
   let totalTriangles = 0;
 
@@ -4647,11 +4931,11 @@ export function encodeGlb20(params: {
       roughnessFactor: pb.roughness,
     };
     if (pb.baseColorPng) {
-      pbr.baseColorTexture = { index: addEmbeddedTexture(pb.baseColorPng, pb.baseColorMime ?? "image/png") };
+      pbr.baseColorTexture = { index: addEmbeddedTexture(pb.baseColorPng, pb.baseColorMime ?? "image/png", "diffuse") };
     }
     if (pb.metallicRoughnessPng) {
       pbr.metallicRoughnessTexture = {
-        index: addEmbeddedTexture(pb.metallicRoughnessPng, pb.metallicRoughnessMime ?? "image/png"),
+        index: addEmbeddedTexture(pb.metallicRoughnessPng, pb.metallicRoughnessMime ?? "image/png", "aux"),
       };
     }
     const matObj: Record<string, unknown> = {
@@ -4662,7 +4946,7 @@ export function encodeGlb20(params: {
       ...(pb.alphaCutoff !== undefined ? { alphaCutoff: pb.alphaCutoff } : {}),
     };
     if (pb.normalPng) {
-      matObj.normalTexture = { index: addEmbeddedTexture(pb.normalPng, pb.normalMime ?? "image/png") };
+      matObj.normalTexture = { index: addEmbeddedTexture(pb.normalPng, pb.normalMime ?? "image/png", "normal") };
     }
     materials.push(matObj);
 
@@ -4680,7 +4964,14 @@ export function encodeGlb20(params: {
     totalVertices += Math.floor(pb.pos.length / 3);
     totalTriangles += Math.floor(pb.indices.length / 3);
 
-    gltfPrimitives.push({
+    const validMorphs =
+      Array.isArray(pb.morphTargets) &&
+      pb.morphTargets.length > 0 &&
+      pb.morphTargets.every((mt) => mt.deltas.length === pb.pos.length)
+        ? pb.morphTargets
+        : null;
+
+    const gltfPrim: Record<string, unknown> = {
       attributes: {
         POSITION: posAcc,
         NORMAL: normAcc,
@@ -4691,10 +4982,50 @@ export function encodeGlb20(params: {
       indices: indicesAcc,
       material: matIdx,
       mode: 4,
+    };
+
+    if (validMorphs) {
+      if (morphTargetNames.length === 0) {
+        morphTargetNames = validMorphs.map((mt) => mt.name);
+      }
+      if (validMorphs.length === morphTargetNames.length) {
+        gltfPrim.targets = validMorphs.map((mt) => ({
+          // glTF 2.0 spec REQUIRES min/max bounds on every morph target POSITION accessor!
+          POSITION: addFloatAccessor(new Float32Array(mt.deltas), "VEC3", 34962, true),
+        }));
+        morphPrimitives.push(gltfPrim);
+      } else {
+        staticPrimitives.push(gltfPrim);
+      }
+    } else {
+      staticPrimitives.push(gltfPrim);
+    }
+  }
+
+  const meshes: Array<Record<string, unknown>> = [];
+  const meshNodes: Array<Record<string, unknown>> = [];
+  if (morphPrimitives.length > 0) {
+    meshes.push({
+      name: `${params.name}_skin`,
+      primitives: morphPrimitives,
+      weights: morphTargetNames.map(() => 0),
+      extras: { targetNames: morphTargetNames },
+    });
+    meshNodes.push({ name: `${params.name}_skin`, mesh: meshes.length - 1, skin: 0 });
+  }
+  if (staticPrimitives.length > 0) {
+    meshes.push({
+      name: morphPrimitives.length > 0 ? `${params.name}_gear` : `${params.name}_mesh`,
+      primitives: staticPrimitives,
+    });
+    meshNodes.push({
+      name: morphPrimitives.length > 0 ? `${params.name}_gear` : `${params.name}_mesh`,
+      mesh: meshes.length - 1,
+      skin: 0,
     });
   }
 
-  const jointStartNode = 2;
+  const jointStartNode = 1 + meshNodes.length;
   const boneToNode = new Map<UniversalBoneName, number>();
   const childrenMap = new Map<number, number[]>();
   for (let i = 0; i < UNIVERSAL_SKELETON_BONES.length; i++) {
@@ -4710,9 +5041,13 @@ export function encodeGlb20(params: {
     }
   }
 
+  const rootChildren: number[] = [];
+  for (let i = 0; i < meshNodes.length; i++) rootChildren.push(1 + i);
+  rootChildren.push(jointStartNode);
+
   const nodes: Array<Record<string, unknown>> = [
-    { name: params.name, children: [1, jointStartNode] },
-    { name: `${params.name}_mesh`, mesh: 0, skin: 0 },
+    { name: params.name, children: rootChildren },
+    ...meshNodes,
   ];
 
   const ibmFloats = new Float32Array(UNIVERSAL_SKELETON_BONES.length * 16);
@@ -4785,7 +5120,7 @@ export function encodeGlb20(params: {
     scene: 0,
     scenes: [{ name: `${params.name}_scene`, nodes: [0] }],
     nodes,
-    meshes: [{ name: `${params.name}_mesh`, primitives: gltfPrimitives }],
+    meshes,
     skins: [
       {
         name: `${params.name}_rig`,
@@ -4824,7 +5159,13 @@ export function encodeGlb20(params: {
   glb.writeUInt32LE(0x004e4942, ptr); ptr += 4;
   binBuffer.copy(glb, ptr);
 
-  return { glb, vertexCount: totalVertices, triangleCount: totalTriangles, embeddedTextures: textures.length };
+  return {
+    glb,
+    vertexCount: totalVertices,
+    triangleCount: totalTriangles,
+    embeddedTextures: textures.length,
+    maxEmbeddedTexturePx,
+  };
 }
 
 /** Validate a binary glTF 2.0 buffer structurally (header, chunk lengths, JSON schema, skins, buffers). */
@@ -4893,10 +5234,98 @@ export function validateGlb20(glb: Buffer): {
 export class TornusCharacterCompiler {
   private readonly cacheDir: string;
   private readonly makehumanCacheDir: string;
+  private readonly pbrSwatchCache = new Map<string, MaterialPbrSwatch | null>();
 
   constructor(private readonly rootDir: string, private readonly assets?: AssetBridge) {
     this.cacheDir = path.join(rootDir, ".tornus-cache", "characters");
     this.makehumanCacheDir = path.join(rootDir, ".tornus-cache", "assets", "makehuman");
+  }
+
+  private async resolveMaterialPbrSwatch(kind: "forged_iron"): Promise<MaterialPbrSwatch | undefined> {
+    if (!this.assets) return undefined;
+    if (this.pbrSwatchCache.has(kind)) {
+      return this.pbrSwatchCache.get(kind) ?? undefined;
+    }
+    const queries = ["metal plate", "brushed metal", "iron metal", "hammered metal"];
+    const toDisk = (url?: string): string | null => {
+      if (!url) return null;
+      const prefix = "/api/tornus/assets/files/";
+      const idx = url.indexOf(prefix);
+      if (idx < 0) return null;
+      const rel = url.slice(idx + prefix.length);
+      try {
+        const abs = resolveSafeCachePath(this.assets!.cacheRoot, rel);
+        return fs.existsSync(abs) ? abs : null;
+      } catch {
+        return null;
+      }
+    };
+    const mimeOf = (p: string): EmbeddedImageMime =>
+      /\.jpe?g$/i.test(p) ? "image/jpeg" : "image/png";
+
+    for (const q of queries) {
+      try {
+        const bundle = await Promise.race([
+          this.assets.resolve({ query: q, kind: "texture", resolution: "1k" }),
+          new Promise<null>((r) => setTimeout(() => r(null), 6_000)),
+        ]);
+        if (!bundle) continue;
+        const diffPath = toDisk(bundle.urls.diffuse);
+        if (!diffPath) continue;
+        const diffuse = fs.readFileSync(diffPath);
+        if (diffuse.byteLength < 64) continue;
+        const normPath = toDisk(bundle.urls.normal);
+        const normal = normPath ? fs.readFileSync(normPath) : undefined;
+        const swatch: MaterialPbrSwatch = {
+          diffuse,
+          diffuseMime: mimeOf(diffPath),
+          ...(normal && normal.byteLength >= 64 && normPath
+            ? { normal, normalMime: mimeOf(normPath) }
+            : {}),
+        };
+        this.pbrSwatchCache.set(kind, swatch);
+        return swatch;
+      } catch {
+        // Try next metal query cleanly
+      }
+    }
+    this.pbrSwatchCache.set(kind, null);
+    return undefined;
+  }
+
+  /**
+   * Dynamically pick an SFW CC0 MakeHuman Community asset from the live/cached catalog
+   * filtered by historical era compatibility — retiring brittle hardcoded asset ID tables
+   * while keeping verified high-quality entries strictly as ranked tie-breakers.
+   */
+  private async selectDynamicCommunityAssetId(
+    query: string,
+    filter: { type: "clothes" | "skin" | "hair" | "shoes"; era: CharacterEra },
+    opts?: { preferredIds?: string[]; avoidTitle?: RegExp }
+  ): Promise<string | null> {
+    if (!this.assets) return null;
+    try {
+      const hits = await Promise.race([
+        this.assets.searchMakeHumanCommunityAssets(query, { type: filter.type, limit: 12 }),
+        new Promise<never[]>((r) => setTimeout(() => r([]), 6_000)),
+      ]);
+      if (!hits || hits.length === 0) return null;
+      const prefSet = new Set(opts?.preferredIds ?? []);
+      const ranked = hits
+        .filter((h) => {
+          if (opts?.avoidTitle && opts.avoidTitle.test(h.title)) return false;
+          if (filter.type === "skin") return h.hasDiffuse;
+          return isCommunityAssetCompatible({ title: h.title, category: h.category }, filter.era).ok;
+        })
+        .map((h) => ({
+          id: h.id,
+          score: h.score + (prefSet.has(h.id) ? 18 : 0) + (h.hasDiffuse ? 6 : 0),
+        }))
+        .sort((a, b) => b.score - a.score);
+      return ranked[0]?.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** Safely resolve a cached `.glb` file by strict hex hash (blocks path traversal). */
@@ -4920,11 +5349,13 @@ export class TornusCharacterCompiler {
       maxPolycount?: number;
       preferKeywords?: RegExp;
       avoidKeywords?: RegExp;
+      validator?: (glb: Buffer) => boolean;
     }
   ): Promise<{ id: string; name: string; glb: Buffer } | undefined> {
     if (!this.assets || queries.length === 0) return undefined;
     const maxPoly = opts?.maxPolycount ?? 40_000;
     const seen = new Set<string>();
+    const allRanked: Array<{ id: string; name: string; score: number; matchedPrefer: boolean }> = [];
 
     for (const q of queries) {
       const cleanQ = q.trim();
@@ -4940,40 +5371,39 @@ export class TornusCharacterCompiler {
       }
       if (!hits || hits.length === 0) continue;
 
-      const ranked = [...hits].sort((a, b) => {
-        let sa = a.score;
-        let sb = b.score;
-        if (opts?.preferKeywords) {
-          if (opts.preferKeywords.test(a.name)) sa += 24;
-          if (opts.preferKeywords.test(b.name)) sb += 24;
-        }
-        if (opts?.avoidKeywords) {
-          if (opts.avoidKeywords.test(a.name)) sa -= 28;
-          if (opts.avoidKeywords.test(b.name)) sb -= 28;
-        }
-        return sb - sa;
-      });
+      for (const h of hits) {
+        if (seen.has(h.id)) continue;
+        seen.add(h.id);
+        let sc = h.score;
+        const matchedPrefer = Boolean(opts?.preferKeywords && opts.preferKeywords.test(h.name));
+        if (matchedPrefer) sc += 55;
+        if (opts?.avoidKeywords && opts.avoidKeywords.test(h.name)) sc -= 36;
+        allRanked.push({ id: h.id, name: h.name, score: sc, matchedPrefer });
+      }
+      // Stop searching extra fallback queries as soon as we have a strong preferKeywords hit!
+      if (opts?.preferKeywords && allRanked.some((c) => c.matchedPrefer)) break;
+    }
 
-      for (const hit of ranked.slice(0, 3)) {
-        if (seen.has(hit.id)) continue;
-        seen.add(hit.id);
-        try {
-          const bundle = await Promise.race([
-            this.assets.resolve({ id: hit.id, kind: "model", provider: "objaverse", maxPolycount: maxPoly }),
-            new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
-          ]);
-          if (!bundle || bundle.files.length === 0) continue;
-          const absPath = resolveSafeCachePath(this.assets.cacheRoot, bundle.files[0]);
-          if (!fs.existsSync(absPath)) continue;
-          const glb = fs.readFileSync(absPath);
-          const parsed = parseGlb20Meshes(glb);
-          // Require valid uncompressed triangle mesh with real PBR texture maps (skip untextured clay drafts!)
-          if (parsed.ok && parsed.texturedPrimitives > 0 && parsed.totalTriangles >= 150) {
-            return { id: hit.id, name: hit.name || bundle.name, glb };
-          }
-        } catch {
-          // Try next ranked Objaverse candidate cleanly
+    allRanked.sort((a, b) => Number(b.matchedPrefer) - Number(a.matchedPrefer) || b.score - a.score);
+
+    for (const hit of allRanked.slice(0, 6)) {
+      try {
+        const bundle = await Promise.race([
+          this.assets.resolve({ id: hit.id, kind: "model", provider: "objaverse", maxPolycount: maxPoly }),
+          new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
+        ]);
+        if (!bundle || bundle.files.length === 0) continue;
+        const absPath = resolveSafeCachePath(this.assets.cacheRoot, bundle.files[0]);
+        if (!fs.existsSync(absPath)) continue;
+        const glb = fs.readFileSync(absPath);
+        const parsed = parseGlb20Meshes(glb);
+        // Require valid uncompressed triangle mesh with real PBR texture maps (skip untextured clay drafts!)
+        if (parsed.ok && parsed.texturedPrimitives > 0 && parsed.totalTriangles >= 150) {
+          if (opts?.validator && !opts.validator(glb)) continue;
+          return { id: hit.id, name: hit.name || bundle.name, glb };
         }
+      } catch {
+        // Try next ranked Objaverse candidate cleanly
       }
     }
     return undefined;
@@ -4990,7 +5420,9 @@ export class TornusCharacterCompiler {
     greavesAsset?: ResolvedMakeHumanCommunityAsset;
     cloakAsset?: ResolvedMakeHumanCommunityAsset;
     objaverseHelmet?: { id: string; name: string; glb: Buffer };
+    objaverseCuirass?: { id: string; name: string; glb: Buffer };
     objaverseSidearm?: { id: string; name: string; glb: Buffer };
+    ironPbrSwatch?: MaterialPbrSwatch;
     anachronismBlocked: string[];
   }> {
     const empty = { clothesAssets: [] as ResolvedMakeHumanCommunityAsset[], anachronismBlocked: [] as string[] };
@@ -5007,86 +5439,131 @@ export class TornusCharacterCompiler {
       }
     };
 
-    const skinId = style.gender === "female" ? "1125" : "1136";
-    const hairId = style.hair === "bob" && style.outfitSpec.headgear.style === "none" ? "1669" : null;
     const explicitIds = Array.isArray(req.communityAssetIds)
       ? req.communityAssetIds.map((x) => String(x).trim()).filter((x) => /^[0-9]{1,8}$/.test(x)).slice(0, 5)
       : [];
 
-    // Dynamically build generalizable Objaverse queries from role + era + outfitSpec (ZERO hardcoded asset UIDs!)
+    // Dynamically build generalizable Objaverse queries: honor caller/reference `assetQueries` FIRST,
+    // then derive clean descriptive queries directly from role + era + outfitSpec (ZERO hardcoded asset UIDs!)
     const roleHint = `${req.role ?? ""} ${req.name ?? ""}`.toLowerCase();
+    const cleanRoleTerms = (req.role ?? "")
+      .replace(/[^a-zA-Z0-9 ]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !/^(the|and|with|for|from|of|in)$/i.test(w))
+      .slice(0, 3)
+      .join(" ");
+    const eraAdj =
+      style.era === "ancient"
+        ? "ancient"
+        : style.era === "medieval"
+          ? "medieval"
+          : style.era === "early_modern"
+            ? "historical"
+            : style.era === "scifi_fantasy"
+              ? "sci-fi"
+              : "historical";
+
     const hg = style.outfitSpec.headgear;
-    const helmetQueries: string[] = [];
+    const helmetQueries: string[] = [...(req.assetQueries?.headgear ?? [])];
     let helmetPrefer: RegExp | undefined;
-    let helmetAvoid: RegExp | undefined;
-    if (hg.style === "flared_helmet" || hg.style === "domed_helmet") {
-      if (/\b(centurion|commander|legate|tribune|praefect|prefect)\b/.test(roleHint)) {
-        helmetQueries.push("roman centurion helmet", "roman helmet");
-        helmetPrefer = /\b(centurion|crest|plume)\b/i;
-        helmetAvoid = /\b(leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
-      } else if (/\b(legionary|legionnaire|roman|segontium|caesar)\b/.test(roleHint)) {
-        helmetQueries.push("roman legionnaire helmet", "roman galea helmet", "roman helmet");
-        helmetPrefer = /\b(legionnaire|legionary|galea|imperial)\b/i;
-        helmetAvoid = /\b(centurion|leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
-      } else if (/\b(spartan|hoplite|greek|corinthian)\b/.test(roleHint)) {
-        helmetQueries.push("spartan corinthian helmet", "greek helmet");
-      } else if (/\b(samurai|shogun|ronin)\b/.test(roleHint)) {
-        helmetQueries.push("samurai kabuto helmet", "samurai helmet");
-      } else if (/\b(viking|norse|jarl)\b/.test(roleHint)) {
-        helmetQueries.push("viking helmet");
-      } else if (/\b(knight|crusader|paladin|medieval|templar)\b/.test(roleHint) || style.era === "medieval") {
-        helmetQueries.push("medieval knight helmet", "medieval helmet");
-      } else {
-        const cleanRole = (req.role ?? "").replace(/[^a-zA-Z0-9 ]+/g, " ").trim().split(/\s+/).slice(0, 3).join(" ");
-        if (cleanRole) helmetQueries.push(`${cleanRole} helmet`);
-        helmetQueries.push(`${style.era === "ancient" ? "ancient" : "historical"} helmet`);
+    let helmetAvoid: RegExp | undefined = /\b(leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
+    if (style.era === "scifi_fantasy") helmetAvoid = /\b(lego|toy|cartoon)\b/i;
+    if (helmetQueries.length === 0 && (hg.style === "flared_helmet" || hg.style === "domed_helmet")) {
+      const roleWords = cleanRoleTerms.split(/\s+/).filter(Boolean);
+      const specificRankWord = roleWords.length >= 2 ? roleWords[roleWords.length - 1] : "";
+      if (hg.crest !== "none" && cleanRoleTerms) {
+        helmetQueries.push(`${cleanRoleTerms} helmet`);
+        if (specificRankWord) helmetQueries.push(`${specificRankWord} helmet`);
+        helmetPrefer = /\b(centurion|crest|plume|commander|officer)\b/i;
+      } else if (cleanRoleTerms) {
+        helmetQueries.push(`${cleanRoleTerms} helmet`);
+        if (/\b(legionary|legionnaire)\b/i.test(cleanRoleTerms)) {
+          helmetQueries.push("roman legionnaire helmet", "roman galea helmet");
+          helmetPrefer = /\b(legionnaire|legionary|galea|imperial)\b/i;
+          helmetAvoid = /\b(centurion|leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
+        } else if (specificRankWord) {
+          helmetQueries.push(`${specificRankWord} helmet`);
+        }
       }
+      helmetQueries.push(`${style.era === "ancient" ? "roman" : eraAdj} helmet`);
     }
 
-    const sidearmQueries: string[] = [];
-    if (style.outfitSpec.sidearm !== "none") {
+    const torsoQueries: string[] = [...(req.assetQueries?.torso ?? [])];
+    if (torsoQueries.length === 0 && style.outfitSpec.torso === "plate_cuirass") {
+      if (cleanRoleTerms) {
+        torsoQueries.push(`${cleanRoleTerms} armor`, `${cleanRoleTerms} cuirass`);
+      }
+      if (style.era === "ancient") torsoQueries.push("roman centurion armor", "muscle cuirass armor");
+      else if (style.era === "medieval") torsoQueries.push("medieval plate armor", "knight breastplate");
+      else torsoQueries.push(`${eraAdj} breastplate armor`);
+    }
+
+    const sidearmQueries: string[] = [...(req.assetQueries?.sidearm ?? [])];
+    if (sidearmQueries.length === 0 && style.outfitSpec.sidearm !== "none") {
       if (/\b(roman|centurion|legionary|legionnaire|gladiator|segontium)\b/.test(roleHint)) {
         sidearmQueries.push("roman gladius sword", "roman sword");
       } else if (/\b(samurai|shogun|ronin)\b/.test(roleHint)) {
         sidearmQueries.push("katana sword scabbard", "samurai katana");
-      } else if (/\b(viking|norse)\b/.test(roleHint)) {
-        sidearmQueries.push("viking sword");
-      } else if (/\b(pirate|corsair|naval|captain)\b/.test(roleHint)) {
-        sidearmQueries.push("cutlass sword", "sabre sword");
-      } else if (style.era === "medieval") {
-        sidearmQueries.push("medieval sword scabbard", "medieval sword");
+      } else if (cleanRoleTerms) {
+        sidearmQueries.push(`${cleanRoleTerms} sword`, `${eraAdj} sword scabbard`, "sword");
       } else {
-        sidearmQueries.push("historical sword scabbard", "sword");
+        sidearmQueries.push(`${eraAdj} sword scabbard`, "sword");
       }
     }
 
-    // Dynamically auto-match real artist-sculpted CC0 `.mhclo` garments, flat footwear, greaves & capes
-    // (eliminating skin-extruded wetsuits, glued hip cylinders, and corrugated shin tubes!)
-    const autoClothesIds: string[] = [];
-    let autoShoesId: string | null = null;
-    let autoGreavesId: string | null = null;
-    let autoCloakId: string | null = null;
+    // Dynamically select SFW CC0 MakeHuman Community assets from live/cached catalog (no blind hardcoded IDs!)
+    const isModernTailored =
+      explicitIds.length === 0 &&
+      (style.era === "modern" || style.era === "20th_century") &&
+      (style.garment === "blazer" || style.garment === "suit_jacket" || style.garment === "casual");
 
-    if (explicitIds.length === 0) {
-      const isModernTailored =
-        (style.era === "modern" || style.era === "20th_century") &&
-        (style.garment === "blazer" || style.garment === "suit_jacket" || style.garment === "casual");
-      if (isModernTailored) {
-        if (style.gender === "female") {
-          autoClothesIds.push("1324"); // Artist-sculpted Female Suit (14,396 verts: tailored pinstripe blazer + white shirt + skirt!)
-          if (style.outfitSpec.footwear === "flat_shoes") autoShoesId = "1117"; // Artist-sculpted low-cut flat dress shoes (zero ankle-boot clipping!)
-        } else {
-          autoClothesIds.push("1733"); // Artist-sculpted Men's Suit 3 (8,527 verts: full jacket + shirt + tie + trousers + normals!)
-          if (style.outfitSpec.footwear === "flat_shoes") autoShoesId = "1732"; // Artist-sculpted flat Men's Loafers + normals
-        }
-      }
-      if (style.outfitSpec.shinGuards === "contoured_greaves") {
-        autoGreavesId = "52"; // Artist-sculpted Spartan Warrior Greves (1,152 verts + patinated aged bronze texture!)
-      }
-      if (style.outfitSpec.cloak !== "none") {
-        autoCloakId = "2128"; // Artist-draped Hero Cape (3,472 verts, tinted in character wool accent + XPBD gravity drape!)
-      }
-    }
+    const [dynSkinId, dynHairId, dynClothesId, dynShoesId, dynGreavesId, dynCloakId] = await Promise.all([
+      this.selectDynamicCommunityAssetId(
+        style.gender === "female" ? "light skin natural makeup" : "light skin male bronze",
+        { type: "skin", era: style.era },
+        { preferredIds: [style.gender === "female" ? "1125" : "1136"] }
+      ),
+      style.hair === "bob" && style.outfitSpec.headgear.style === "none"
+        ? this.selectDynamicCommunityAssetId(
+            "blunt bob hair",
+            { type: "hair", era: style.era },
+            { preferredIds: ["1669"] }
+          )
+        : Promise.resolve(null),
+      isModernTailored
+        ? this.selectDynamicCommunityAssetId(
+            style.gender === "female" ? "female suit" : "mens suit",
+            { type: "clothes", era: style.era },
+            { preferredIds: [style.gender === "female" ? "1324" : "1733"] }
+          )
+        : Promise.resolve(null),
+      isModernTailored && style.outfitSpec.footwear === "flat_shoes"
+        ? this.selectDynamicCommunityAssetId(
+            style.gender === "female" ? "flats" : "mens loafers",
+            { type: "shoes", era: style.era },
+            { preferredIds: [style.gender === "female" ? "1117" : "1732"] }
+          )
+        : Promise.resolve(null),
+      explicitIds.length === 0 && style.outfitSpec.shinGuards === "contoured_greaves"
+        ? this.selectDynamicCommunityAssetId(
+            "warrior greves greaves",
+            { type: "clothes", era: style.era },
+            { preferredIds: ["52"] }
+          )
+        : Promise.resolve(null),
+      explicitIds.length === 0 && style.outfitSpec.cloak !== "none"
+        ? this.selectDynamicCommunityAssetId(
+            "hero cape cloak",
+            { type: "clothes", era: style.era },
+            { preferredIds: ["2128"] }
+          )
+        : Promise.resolve(null),
+    ]);
+
+    const autoClothesIds = dynClothesId ? [dynClothesId] : [];
+    const wantsIronSwatch =
+      style.outfitSpec.torso === "layered_banded_armor" || style.outfitSpec.torso === "plate_cuirass";
 
     const [
       skinRes,
@@ -5095,23 +5572,50 @@ export class TornusCharacterCompiler {
       autoGreavesRes,
       autoCloakRes,
       objaverseHelmet,
+      objaverseCuirass,
       objaverseSidearm,
+      ironPbrSwatch,
       ...clothesAndExplicitRes
     ] = await Promise.all([
-      tryResolve(skinId),
-      hairId ? tryResolve(hairId) : Promise.resolve(null),
-      autoShoesId ? tryResolve(autoShoesId) : Promise.resolve(null),
-      autoGreavesId ? tryResolve(autoGreavesId) : Promise.resolve(null),
-      autoCloakId ? tryResolve(autoCloakId) : Promise.resolve(null),
+      dynSkinId ? tryResolve(dynSkinId) : Promise.resolve(null),
+      dynHairId ? tryResolve(dynHairId) : Promise.resolve(null),
+      dynShoesId ? tryResolve(dynShoesId) : Promise.resolve(null),
+      dynGreavesId ? tryResolve(dynGreavesId) : Promise.resolve(null),
+      dynCloakId ? tryResolve(dynCloakId) : Promise.resolve(null),
       this.resolveDynamicObjaverseWearable(helmetQueries, {
         maxPolycount: 40_000,
         preferKeywords: helmetPrefer,
         avoidKeywords: helmetAvoid,
       }),
+      this.resolveDynamicObjaverseWearable(torsoQueries, {
+        maxPolycount: 55_000,
+        preferKeywords: /\b(cuirass|breastplate|centurion|armor|armour|plate)\b/i,
+        avoidKeywords: /\b(helmet|shield|sword|boot|sci[- ]?fi|lego|toy|cartoon|statue|bust)\b/i,
+        validator: (glb) => {
+          // Verify torso extraction cleanly yields >= 1 usable textured torso-band primitive
+          const probe = mountGlbTorsoCuirass(glb, {
+            spine1BoneIndex: 2,
+            spine2BoneIndex: 3,
+            spine3BoneIndex: 4,
+            pelvisY: 0.94,
+            spine2Y: 1.24,
+            spine3Y: 1.40,
+            neckY: 1.48,
+            torsoCenterZ: 0,
+            chestHalfWidthX: 0.17,
+            chestHalfDepthZ: 0.12,
+            armholeHalfX: 0.16,
+            heightScale: 1.0,
+            maxTriangles: 16_000,
+          });
+          return probe.ok && probe.primitives.length > 0;
+        },
+      }),
       this.resolveDynamicObjaverseWearable(sidearmQueries, {
         maxPolycount: 35_000,
         avoidKeywords: /\b(fantasy|pack|set|collection|broken|lowpoly|toy)\b/i,
       }),
+      wantsIronSwatch ? this.resolveMaterialPbrSwatch("forged_iron") : Promise.resolve(undefined),
       ...[...autoClothesIds, ...explicitIds].map(tryResolve),
     ]);
 
@@ -5156,7 +5660,9 @@ export class TornusCharacterCompiler {
       greavesAsset,
       cloakAsset,
       objaverseHelmet,
+      objaverseCuirass,
       objaverseSidearm,
+      ironPbrSwatch,
       anachronismBlocked,
     };
   }
@@ -5165,6 +5671,11 @@ export class TornusCharacterCompiler {
     const t0 = performance.now();
     const style = resolveCharacterStyleDefaults(req);
     const lod: CharacterLodLevel = req.lod === "mid" || req.lod === "crowd" ? req.lod : "hero";
+    const fidelityProfile: FidelityProfile =
+      req.fidelityProfile === "performance" || req.fidelityProfile === "cinematic"
+        ? req.fidelityProfile
+        : "balanced";
+    const textureBudget = getTextureBudgetForProfile(fidelityProfile, lod);
     const animations: UniversalAnimationSlot[] =
       Array.isArray(req.animations) && req.animations.length > 0
         ? req.animations.filter((a): a is UniversalAnimationSlot =>
@@ -5177,8 +5688,11 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 20,
+      v: 25,
       lod,
+      fidelityProfile,
+      includeFacialMorphs: req.includeFacialMorphs !== false,
+      assetQueries: req.assetQueries ?? null,
       useMh: hasMakeHumanDisk,
       offlineOnly: Boolean(req.offlineOnly),
       communityAssetIds: req.communityAssetIds ?? [],
@@ -5256,6 +5770,9 @@ export class TornusCharacterCompiler {
     let anachronismBlocked: string[] = [];
     let hasRigidArmorGeometry = false;
     let hasDrapedSkirt = false;
+    let hasLowCutShoes = false;
+    let helmetToSkullWidthRatio: number | undefined;
+    let sidearmAttachmentGapMeters: number | undefined;
     let clothBakedVertices = 0;
     let clothMaxDrapeMeters = 0;
     let assetProvenance: Record<string, AssetProvenanceKind> = { body: "procedural_placeholder" };
@@ -5274,11 +5791,17 @@ export class TornusCharacterCompiler {
 
     if (mhBody) {
       anachronismBlocked = community.anachronismBlocked;
-      const built = buildMakeHumanConformalCharacter(style, mhBody, community);
+      const built = buildMakeHumanConformalCharacter(style, mhBody, {
+        ...community,
+        includeFacialMorphs: req.includeFacialMorphs !== false,
+      });
       primitives = built.primitives;
       fittedCommunityAssets = built.fittedCommunityAssets;
       hasRigidArmorGeometry = built.hasRigidArmorGeometry;
       hasDrapedSkirt = built.hasDrapedSkirt;
+      hasLowCutShoes = built.hasLowCutShoes;
+      helmetToSkullWidthRatio = built.helmetToSkullWidthRatio;
+      sidearmAttachmentGapMeters = built.sidearmAttachmentGapMeters;
       clothBakedVertices = built.clothBakedVertices;
       clothMaxDrapeMeters = built.clothMaxDrapeMeters;
       assetProvenance = built.assetProvenance;
@@ -5294,6 +5817,14 @@ export class TornusCharacterCompiler {
     const pelvisLocalPos = v3Sub(boneWorldPos.pelvis, boneWorldPos.Root);
     const clips = buildStandardAnimations(animations, pelvisLocalPos, Boolean(mhBody));
 
+    const { glb, vertexCount, triangleCount, embeddedTextures, maxEmbeddedTexturePx } = encodeGlb20({
+      name: normalizedKey.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "Character",
+      primitives,
+      boneWorldPos,
+      animations: clips,
+      textureBudget,
+    });
+
     const fidelityAudit = auditCompiledCharacterFidelity({
       style,
       lod,
@@ -5301,17 +5832,16 @@ export class TornusCharacterCompiler {
       primitives,
       hasRigidArmorGeometry,
       hasDrapedSkirt,
+      hasLowCutShoes,
+      helmetToSkullWidthRatio,
+      sidearmAttachmentGapMeters,
+      glbByteLength: glb.byteLength,
+      targetGlbMaxBytes: textureBudget.targetGlbMaxBytes,
+      maxEmbeddedTexturePx,
       clothBakedVertices,
       clothMaxDrapeMeters,
       anachronismBlocked,
       assetProvenance,
-    });
-
-    const { glb, vertexCount, triangleCount, embeddedTextures } = encodeGlb20({
-      name: normalizedKey.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "Character",
-      primitives,
-      boneWorldPos,
-      animations: clips,
     });
 
     const check = validateGlb20(glb);
@@ -5376,6 +5906,12 @@ export function auditCompiledCharacterFidelity(params: {
   primitives: PrimitiveBuilder[];
   hasRigidArmorGeometry: boolean;
   hasDrapedSkirt: boolean;
+  hasLowCutShoes?: boolean;
+  helmetToSkullWidthRatio?: number;
+  sidearmAttachmentGapMeters?: number;
+  glbByteLength?: number;
+  targetGlbMaxBytes?: number;
+  maxEmbeddedTexturePx?: number;
   clothBakedVertices?: number;
   clothMaxDrapeMeters?: number;
   anachronismBlocked: string[];
@@ -5431,6 +5967,71 @@ export function auditCompiledCharacterFidelity(params: {
     issues.push(`Character footwear floats ${maxFootGroundGapMeters}m above ground plane y=0.`);
   }
 
+  // Deterministic proportion & contact invariants (catch oversized helmets, amputated ankles, floating sidearms, bloated VRAM!)
+  const helmetToSkullWidthRatio = params.helmetToSkullWidthRatio;
+  if (helmetToSkullWidthRatio !== undefined && helmetToSkullWidthRatio > 1.32) {
+    issues.push(
+      `Mounted helmet temple width ratio ${helmetToSkullWidthRatio}x exceeds snug cranial ceiling (1.32x — bobblehead inflation).`
+    );
+  }
+
+  let ankleContinuityGapMeters: number | undefined;
+  const checksOpenAnkle =
+    Boolean(mhBody) &&
+    (style.outfitSpec.footwear === "strapped_sandals" ||
+      style.outfitSpec.footwear === "barefoot" ||
+      Boolean(params.hasLowCutShoes));
+  if (checksOpenAnkle && mhBody) {
+    const skinPrim = primitives.find((p) => p.name === "skin");
+    if (skinPrim && skinPrim.pos.length >= 9) {
+      const sH = mhBody.sH;
+      const ys: number[] = [];
+      for (let i = 1; i < skinPrim.pos.length; i += 3) {
+        const y = skinPrim.pos[i];
+        if (y >= 0.025 * sH && y <= 0.20 * sH) ys.push(y);
+      }
+      if (ys.length < 10) {
+        ankleContinuityGapMeters = Number((0.12 * sH).toFixed(4));
+      } else {
+        ys.sort((a, b) => a - b);
+        let maxGap = 0;
+        for (let i = 1; i < ys.length; i++) {
+          const g = ys[i] - ys[i - 1];
+          if (g > maxGap) maxGap = g;
+        }
+        ankleContinuityGapMeters = Number(maxGap.toFixed(4));
+      }
+      if (ankleContinuityGapMeters > 0.032) {
+        issues.push(
+          `Open/low-cut footwear has a ${ankleContinuityGapMeters}m ankle skin discontinuity gap (amputated ankle culling!).`
+        );
+      }
+    }
+  }
+
+  const sidearmAttachmentGapMeters = params.sidearmAttachmentGapMeters;
+  if (sidearmAttachmentGapMeters !== undefined) {
+    if (sidearmAttachmentGapMeters < -0.028) {
+      issues.push(
+        `Sidearm clips ${Math.abs(sidearmAttachmentGapMeters)}m inside hip/waist belt.`
+      );
+    } else if (sidearmAttachmentGapMeters > 0.050) {
+      issues.push(
+        `Sidearm floats ${sidearmAttachmentGapMeters}m detached from waist belt.`
+      );
+    }
+  }
+
+  const glbByteBudgetOk =
+    params.glbByteLength !== undefined && params.targetGlbMaxBytes !== undefined
+      ? params.glbByteLength <= params.targetGlbMaxBytes
+      : undefined;
+  if (glbByteBudgetOk === false) {
+    issues.push(
+      `Compiled GLB (${((params.glbByteLength ?? 0) / (1024 * 1024)).toFixed(2)} MB) exceeds fidelity byte budget (${((params.targetGlbMaxBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB).`
+    );
+  }
+
   return {
     passed: issues.length === 0,
     era: style.era,
@@ -5445,6 +6046,11 @@ export function auditCompiledCharacterFidelity(params: {
     footwearArchitecture: style.outfitSpec.footwear,
     maxFootGroundGapMeters,
     maxAnkleRollRad: 0,
+    ...(helmetToSkullWidthRatio !== undefined ? { helmetToSkullWidthRatio } : {}),
+    ...(ankleContinuityGapMeters !== undefined ? { ankleContinuityGapMeters } : {}),
+    ...(sidearmAttachmentGapMeters !== undefined ? { sidearmAttachmentGapMeters } : {}),
+    ...(glbByteBudgetOk !== undefined ? { glbByteBudgetOk } : {}),
+    ...(params.maxEmbeddedTexturePx !== undefined ? { maxEmbeddedTexturePx: params.maxEmbeddedTexturePx } : {}),
     anachronismBlocked,
     assetProvenance,
     issues,

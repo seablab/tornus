@@ -760,10 +760,21 @@ export function mountGlbHelmetToHead(
   yawAppliedDeg: number;
   scaleApplied: number;
   browRimY: number;
+  helmetToSkullWidthRatio: number;
+  crownClearanceMeters: number;
 } {
   const parsed = parseGlb20Meshes(glb);
   if (!parsed.ok) {
-    return { ok: false, reason: parsed.reason, primitives: [], yawAppliedDeg: 0, scaleApplied: 1, browRimY: 0 };
+    return {
+      ok: false,
+      reason: parsed.reason,
+      primitives: [],
+      yawAppliedDeg: 0,
+      scaleApplied: 1,
+      browRimY: 0,
+      helmetToSkullWidthRatio: 0,
+      crownClearanceMeters: 0,
+    };
   }
   const prims = parsed.primitives;
   let yawDeg = 0;
@@ -894,35 +905,43 @@ export function mountGlbHelmetToHead(
   const skullRx = Math.max(0.074 * sH, (target.skullMaxX - target.skullMinX) * 0.5);
   const skullDepth = Math.max(0.175 * sH, target.skullForeheadZ - target.skullMinZ);
   const skullCenterZ = (target.skullMinZ + target.skullForeheadZ) * 0.5;
-  const targetBrowY = target.skullEyeY + 0.030 * sH; // Cleanly ABOVE eyebrows so eyes & expression are 100% unobstructed!
-  const requiredDomeH = Math.max(0.095 * sH, target.skullCrownY - targetBrowY + 0.018 * sH);
+  const targetBrowY = target.skullEyeY + 0.028 * sH; // Cleanly ABOVE eyebrows so eyes & expression remain 100% unobstructed!
+  const requiredDomeH = Math.max(0.090 * sH, target.skullCrownY - targetBrowY + 0.015 * sH);
 
-  // Compute uniform scale from cranial temple width (1.30x gives ~5 mm clean breathing clearance around cheek-guards!),
-  // ensuring BOTH front-to-back skull depth and crown height clear!
-  const scaleByWidth = (skullRx * 1.30) / Math.max(1e-5, rawBowlRx);
-  const scaleByDepth = (skullDepth * 1.22) / rawBowlDepth;
-  const scaleByDomeH = requiredDomeH / rawDomeHeight;
-  const scale = Math.max(scaleByWidth, scaleByDepth * 0.96, scaleByDomeH);
+  // Tailored cranial sizing: size horizontal temple width snugly (~1.16x skullRx — eliminates "bobblehead" bloat!)
+  // and allow slight independent vertical height scaling so shallow bowls clear the skull crown without inflating width!
+  const scaleByWidth = (skullRx * 1.16) / Math.max(1e-5, rawBowlRx);
+  const scaleByDepth = (skullDepth * 1.10) / rawBowlDepth;
+  const scaleXZ = Math.min(scaleByWidth * 1.06, Math.max(scaleByWidth, scaleByDepth * 0.94));
+  const rawScaleY = requiredDomeH / rawDomeHeight;
+  const scaleY = Math.max(scaleXZ * 0.94, Math.min(scaleXZ * 1.14, rawScaleY));
 
   // Transform all primitives cleanly onto MakeHuman's skull frame
   const dstCenterX = 0;
-  const dstCenterZ = skullCenterZ + 0.001 * sH;
+  const dstCenterZ = skullCenterZ + 0.002 * sH;
 
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
-      p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scale + dstCenterX;
-      p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - rawBrowY) * scale + targetBrowY;
-      p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - rawBowlCenterZ) * scale + dstCenterZ;
+      p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scaleXZ + dstCenterX;
+      p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - rawBrowY) * scaleY + targetBrowY;
+      p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - rawBowlCenterZ) * scaleXZ + dstCenterZ;
     }
   }
+
+  const finalBowlRx = rawBowlRx * scaleXZ;
+  const finalDomeTopY = (rawDomeTopY - rawBrowY) * scaleY + targetBrowY;
+  const helmetToSkullWidthRatio = Number((finalBowlRx / Math.max(1e-5, skullRx)).toFixed(3));
+  const crownClearanceMeters = Number((finalDomeTopY - target.skullCrownY).toFixed(4));
 
   return {
     ok: true,
     primitives: finalizeMountedPrimitives(prims, target.headBoneIndex, "mounted_helmet", target.maxTriangles ?? 18_000),
     yawAppliedDeg: yawDeg,
-    scaleApplied: Number(scale.toFixed(5)),
+    scaleApplied: Number(scaleXZ.toFixed(5)),
     browRimY: Number(targetBrowY.toFixed(4)),
+    helmetToSkullWidthRatio,
+    crownClearanceMeters,
   };
 }
 
@@ -1078,6 +1097,253 @@ export function mountGlbSidearmToHip(
     ok: true,
     primitives: finalizeMountedPrimitives(prims, target.pelvisBoneIndex, "mounted_sidearm", target.maxTriangles ?? 12_000),
     resheathed,
+    lengthMeters: Number(target.targetLengthMeters.toFixed(3)),
+  };
+}
+
+export interface TorsoCuirassMountTarget {
+  spine1BoneIndex: number;
+  spine2BoneIndex: number;
+  spine3BoneIndex: number;
+  pelvisY: number;
+  spine2Y: number;
+  spine3Y: number;
+  neckY: number;
+  torsoCenterZ: number;
+  chestHalfWidthX: number;
+  chestHalfDepthZ: number;
+  armholeHalfX: number;
+  heightScale: number;
+  maxTriangles?: number;
+}
+
+/**
+ * Universal Artist-Sculpted Torso Cuirass / Breastplate `.glb` Mounter.
+ *
+ * Works cleanly on BOTH standalone torso cuirass `.glb` assets (Objaverse or Tier-3) AND full-body
+ * multi-primitive armor showcase sets (e.g., Roman Centurion Armor, Medieval Knight Armor, Samurai Do):
+ * automatically isolates only the anatomical torso-core sub-meshes (filtering out head/helmets above,
+ * floating vambraces outboard, full cloaks, and leg greaves below), aligns front (`+Z`) via bilateral
+ * symmetry, scales smoothly to MakeHuman's measured chest/waist bounds, and rigid-binds vertices by
+ * spinal segment (`spine_01` / `spine_02` / `spine_03`)!
+ */
+export function mountGlbTorsoCuirass(
+  glb: Buffer,
+  target: TorsoCuirassMountTarget
+): {
+  ok: boolean;
+  reason?: string;
+  primitives: MountedGlbPrimitive[];
+  extractedFromFullSet: boolean;
+  keptPrimitives: number;
+} {
+  const parsed = parseGlb20Meshes(glb);
+  if (!parsed.ok) {
+    return { ok: false, reason: parsed.reason, primitives: [], extractedFromFullSet: false, keptPrimitives: 0 };
+  }
+
+  let prims = parsed.primitives;
+  const fullB = computeCombinedBounds(prims);
+  const fullH = Math.max(1e-5, fullB.size[1]);
+  const fullW = Math.max(1e-5, fullB.size[0]);
+  let extractedFromFullSet = false;
+
+  // 1. If this is a tall full-body armor set (e.g. head-to-toe showcase with helmet + torso + greaves),
+  //    automatically isolate ONLY the central anatomical torso-core cuirass primitives!
+  if (fullH / Math.max(fullW, fullB.size[2], 1e-5) >= 1.30 && prims.length >= 4) {
+    const torsoBand = prims.filter((p) => {
+      const cyFrac = ((p.min[1] + p.max[1]) * 0.5 - fullB.min[1]) / fullH;
+      const minYFrac = (p.min[1] - fullB.min[1]) / fullH;
+      const maxYFrac = (p.max[1] - fullB.min[1]) / fullH;
+      const pW = p.max[0] - p.min[0];
+      const pH = p.max[1] - p.min[1];
+      const pCenterX = Math.abs((p.min[0] + p.max[0]) * 0.5 - fullB.mid[0]);
+      // Keep central torso cuirass & chest harness strictly below helmet (<= 0.81), above skirt/greaves (>= 0.43),
+      // excluding full-length capes (pH > 0.40 * fullH) and floating forearm vambraces (pW > 0.28 * fullH)!
+      return (
+        cyFrac >= 0.54 &&
+        cyFrac <= 0.78 &&
+        minYFrac >= 0.43 &&
+        maxYFrac <= 0.81 &&
+        pH <= fullH * 0.36 &&
+        pW <= fullH * 0.26 &&
+        pCenterX <= fullH * 0.10
+      );
+    });
+    if (torsoBand.length > 0) {
+      prims = torsoBand;
+      extractedFromFullSet = true;
+    }
+  }
+
+  // 2. Align bilateral symmetry plane to X=0 (front/back along ±Z)
+  const { symX, symZ } = measureMirrorSymmetryXZ(prims);
+  const b0 = computeCombinedBounds(prims);
+  if (symZ > symX * 1.05) {
+    rotateYInPlace(prims, Math.PI * 0.5, b0.mid);
+  }
+
+  // 3. Orient pectoral chest front toward +Z (chest protrudes more cleanly in the upper front half than the flatter scapula back)
+  const b1 = computeCombinedBounds(prims);
+  const h1 = Math.max(1e-5, b1.size[1]);
+  let frontUpperZ = 0, frontN = 0, backUpperZ = 0, backN = 0;
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      const yFrac = (p.pos[v * 3 + 1] - b1.min[1]) / h1;
+      const dz = p.pos[v * 3 + 2] - b1.mid[2];
+      if (yFrac >= 0.52 && yFrac <= 0.88) {
+        if (dz > 0) { frontUpperZ += dz; frontN++; }
+        else if (dz < 0) { backUpperZ += -dz; backN++; }
+      }
+    }
+  }
+  if (backN > 10 && frontN > 10 && backUpperZ / backN > (frontUpperZ / frontN) * 1.15) {
+    rotateYInPlace(prims, Math.PI, b1.mid);
+  }
+
+  // 4. Scale anatomically onto MakeHuman's actual torso bounds (strictly inboard of armholes, clearing chest cleanly!)
+  const b2 = computeCombinedBounds(prims);
+  const sH = target.heightScale;
+  const dstBotY = target.pelvisY + 0.018 * sH;
+  const dstTopY = target.neckY - 0.018 * sH;
+  const dstH = Math.max(0.36 * sH, dstTopY - dstBotY);
+  const dstHalfX = Math.min(target.armholeHalfX * 1.08, target.chestHalfWidthX + 0.032 * sH);
+  const dstHalfZ = target.chestHalfDepthZ + 0.038 * sH;
+
+  const scaleX = (dstHalfX * 2) / Math.max(1e-5, b2.size[0]);
+  const scaleY = dstH / Math.max(1e-5, b2.size[1]);
+  const scaleZ = (dstHalfZ * 2) / Math.max(1e-5, b2.size[2]);
+
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scaleX;
+      p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - b2.min[1]) * scaleY + dstBotY;
+      p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - b2.mid[2]) * scaleZ + target.torsoCenterZ;
+    }
+  }
+
+  // 5. Rigid-bind by anatomical vertical spinal zone (lower girth -> spine_01, mid ribcage -> spine_02, upper breastplate -> spine_03)
+  const totalTris = prims.reduce((acc, p) => acc + Math.floor(p.indices.length / 3), 0);
+  const maxTris = target.maxTriangles ?? 16_000;
+  const needsDecimate = maxTris > 0 && totalTris > maxTris;
+  const lodTarget: "mid" | "crowd" = totalTris > maxTris * 2.2 ? "crowd" : "mid";
+
+  const split12 = (target.pelvisY + target.spine2Y) * 0.52;
+  const split23 = (target.spine2Y + target.spine3Y) * 0.50;
+
+  const outPrims: MountedGlbPrimitive[] = prims.map((p, idx) => {
+    const vCount = Math.floor(p.pos.length / 3);
+    const joints = new Array<number>(vCount * 4);
+    const weights = new Array<number>(vCount * 4);
+    for (let v = 0; v < vCount; v++) {
+      const py = p.pos[v * 3 + 1];
+      const bone = py < split12 ? target.spine1BoneIndex : py < split23 ? target.spine2BoneIndex : target.spine3BoneIndex;
+      joints[v * 4] = bone;
+      joints[v * 4 + 1] = 0;
+      joints[v * 4 + 2] = 0;
+      joints[v * 4 + 3] = 0;
+      weights[v * 4] = 1;
+      weights[v * 4 + 1] = 0;
+      weights[v * 4 + 2] = 0;
+      weights[v * 4 + 3] = 0;
+    }
+    const built: MountedGlbPrimitive = {
+      name: `mounted_cuirass_${idx}_${p.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 24)}`,
+      baseColor: p.baseColor,
+      metallic: p.metallic,
+      roughness: p.roughness,
+      doubleSided: true,
+      ...(p.alphaMode ? { alphaMode: p.alphaMode } : {}),
+      ...(p.alphaCutoff !== undefined ? { alphaCutoff: p.alphaCutoff } : {}),
+      ...(p.baseColorImg ? { baseColorPng: p.baseColorImg, baseColorMime: p.baseColorMime } : {}),
+      ...(p.normalImg ? { normalPng: p.normalImg, normalMime: p.normalMime } : {}),
+      ...(p.metallicRoughnessImg
+        ? { metallicRoughnessPng: p.metallicRoughnessImg, metallicRoughnessMime: p.metallicRoughnessMime }
+        : {}),
+      pos: Array.from(p.pos),
+      norm: Array.from(p.norm),
+      uv: Array.from(p.uv),
+      joints,
+      weights,
+      indices: Array.from(p.indices),
+    };
+    if (needsDecimate && built.indices.length / 3 > 1200) {
+      return decimatePrimitiveForLod(built, lodTarget);
+    }
+    return built;
+  });
+
+  return {
+    ok: outPrims.length > 0,
+    primitives: outPrims,
+    extractedFromFullSet,
+    keptPrimitives: outPrims.length,
+  };
+}
+
+export interface HandSocketMountTarget {
+  handBoneIndex: number;
+  handWorldPos: [number, number, number];
+  /** "forward" aligns longest axis along +Z (rifles, pistols, flashlights); "up" along +Y (swords, staves, microphones). */
+  axis: "forward" | "up";
+  targetLengthMeters: number;
+  maxTriangles?: number;
+}
+
+/**
+ * Universal Hand-Socket Prop/Weapon `.glb` Mounter — aligns any held item (sword, rifle, pistol,
+ * microphone, staff, lantern, clipboard) cleanly at the hand grip point and rigid-binds to `hand_r`.
+ */
+export function mountGlbToHandSocket(
+  glb: Buffer,
+  target: HandSocketMountTarget
+): {
+  ok: boolean;
+  reason?: string;
+  primitives: MountedGlbPrimitive[];
+  lengthMeters: number;
+} {
+  const parsed = parseGlb20Meshes(glb);
+  if (!parsed.ok) {
+    return { ok: false, reason: parsed.reason, primitives: [], lengthMeters: 0 };
+  }
+  const prims = parsed.primitives;
+  let b = computeCombinedBounds(prims);
+
+  // Align longest bounding axis to +Y first
+  if (b.size[0] > b.size[1] * 1.1 && b.size[0] >= b.size[2]) {
+    rotateZInPlace(prims, Math.PI * 0.5, b.mid);
+    b = computeCombinedBounds(prims);
+  } else if (b.size[2] > b.size[1] * 1.1 && b.size[2] >= b.size[0]) {
+    rotateXInPlace(prims, Math.PI * 0.5, b.mid);
+    b = computeCombinedBounds(prims);
+  }
+
+  // If "forward" (+Z), lay the longest axis along +Z so aiming points forward naturally
+  if (target.axis === "forward") {
+    rotateXInPlace(prims, Math.PI * 0.5, b.mid);
+    b = computeCombinedBounds(prims);
+  }
+
+  const longest = Math.max(1e-5, b.size[0], b.size[1], b.size[2]);
+  const scale = target.targetLengthMeters / longest;
+  const gripAnchorY = target.axis === "up" ? b.min[1] + b.size[1] * 0.18 : b.mid[1];
+  const gripAnchorZ = target.axis === "forward" ? b.min[2] + b.size[2] * 0.25 : b.mid[2];
+
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      p.pos[v * 3] = (p.pos[v * 3] - b.mid[0]) * scale + target.handWorldPos[0];
+      p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - gripAnchorY) * scale + target.handWorldPos[1];
+      p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - gripAnchorZ) * scale + target.handWorldPos[2];
+    }
+  }
+
+  return {
+    ok: true,
+    primitives: finalizeMountedPrimitives(prims, target.handBoneIndex, "mounted_hand_prop", target.maxTriangles ?? 10_000),
     lengthMeters: Number(target.targetLengthMeters.toFixed(3)),
   };
 }

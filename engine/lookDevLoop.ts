@@ -19,6 +19,8 @@ export interface LookDevSessionLike {
   getHostAdapter(): HostAdapter;
   getRootDir(): string;
   getCapabilities?(): { renderer?: string; pathTracing?: boolean };
+  /** Optional cached real-world reference photos from recent pre-build grounding for side-by-side VLM critique. */
+  getLastReferencePhotoPaths?(): string[];
   prime?(onEvent?: (evt: StreamEvent) => void, signal?: AbortSignal): Promise<SessionStatus>;
   mutate(
     instruction: string,
@@ -55,6 +57,10 @@ export interface LookDevRunOptions {
   settleDelayMs?: number;
   /** Capture baseline probe & critique only ($0 Savant spend). */
   dryRun?: boolean;
+  /** Optional explicit local paths to real-world reference photos for side-by-side fidelity critique. */
+  referencePhotoPaths?: string[];
+  /** Automatically frame tight hero close-up crops (head/armor & belt/feet) when characters exist in liveState (default true). */
+  includeHeroCloseups?: boolean;
 }
 
 export interface KeepBestDecision {
@@ -235,6 +241,78 @@ function summarizeProbeForRecord(probe: RenderProbeResult): LookDevPassRecord["p
   };
 }
 
+function deriveHeroCloseupCameras(
+  probe: RenderProbeResult
+): Array<{ tag: string; camera: RenderProbeCamera }> {
+  const ls = probe.liveState && typeof probe.liveState === "object" ? (probe.liveState as Record<string, any>) : null;
+  const entities: any[] = Array.isArray(ls?.world?.spatial?.entities) ? ls.world.spatial.entities : [];
+  if (entities.length === 0) return [];
+
+  const HERO_RE =
+    /\b(human|humanoid|character|centurion|legionary|legionnaire|soldier|knight|comedian|lincoln|guard|npc|hero|avatar)\b/i;
+
+  const extractBox = (e: any): { cx: number; cz: number; minY: number; height: number } | null => {
+    const b = e?.bounds ?? e?.aabb ?? null;
+    if (b?.min && b?.max) {
+      const minX = Number(b.min.x ?? b.min[0]);
+      const maxX = Number(b.max.x ?? b.max[0]);
+      const minY = Number(b.min.y ?? b.min[1]);
+      const maxY = Number(b.max.y ?? b.max[1]);
+      const minZ = Number(b.min.z ?? b.min[2]);
+      const maxZ = Number(b.max.z ?? b.max[2]);
+      if ([minX, maxX, minY, maxY, minZ, maxZ].every(Number.isFinite) && maxY - minY >= 0.9) {
+        return { cx: (minX + maxX) * 0.5, cz: (minZ + maxZ) * 0.5, minY, height: maxY - minY };
+      }
+    }
+    const p = e?.position ?? e?.center ?? null;
+    if (p) {
+      const cx = Number(p.x ?? p[0]);
+      const cy = Number(p.y ?? p[1]);
+      const cz = Number(p.z ?? p[2]);
+      const h = Number(e?.height ?? e?.size?.y ?? 1.75);
+      if ([cx, cy, cz, h].every(Number.isFinite) && h >= 0.9) {
+        return { cx, cz, minY: Math.max(0, cy), height: h };
+      }
+    }
+    return null;
+  };
+
+  let picked: { cx: number; cz: number; minY: number; height: number } | null = null;
+  for (const e of entities) {
+    const name = String(e?.name ?? "");
+    const box = extractBox(e);
+    if (!box) continue;
+    if (HERO_RE.test(name)) {
+      picked = box;
+      break;
+    }
+    if (!picked && box.height >= 1.25 && box.height <= 2.35) {
+      picked = box;
+    }
+  }
+  if (!picked) return [];
+
+  const { cx, cz, minY, height } = picked;
+  return [
+    {
+      tag: "hero-upper",
+      camera: {
+        position: [Number((cx + 0.34).toFixed(3)), Number((minY + height * 0.78).toFixed(3)), Number((cz + 1.55).toFixed(3))],
+        lookAt: [Number(cx.toFixed(3)), Number((minY + height * 0.74).toFixed(3)), Number(cz.toFixed(3))],
+        fov: 32,
+      },
+    },
+    {
+      tag: "hero-lower",
+      camera: {
+        position: [Number((cx + 0.34).toFixed(3)), Number((minY + height * 0.34).toFixed(3)), Number((cz + 1.55).toFixed(3))],
+        lookAt: [Number(cx.toFixed(3)), Number((minY + height * 0.30).toFixed(3)), Number(cz.toFixed(3))],
+        fov: 32,
+      },
+    },
+  ];
+}
+
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => {
@@ -289,9 +367,19 @@ export class LookDevRunner {
     const maxConsecutiveReverts = Math.max(1, opts.maxConsecutiveReverts ?? 2);
     const settleDelayMs = Math.max(0, opts.settleDelayMs ?? 700);
     const dryRun = Boolean(opts.dryRun);
+    const includeHeroCloseups = opts.includeHeroCloseups !== false;
     const goal = (opts.goal ?? "").trim();
     const rendererKind = this.session.getCapabilities?.().renderer ?? this.session.getHostAdapter().kind;
     const criticStatus = this.critic.getStatus();
+
+    const activeReferencePhotoPaths = Array.from(
+      new Set([
+        ...(opts.referencePhotoPaths ?? []),
+        ...(this.session.getLastReferencePhotoPaths?.() ?? []),
+      ])
+    )
+      .filter((p) => typeof p === "string" && p.length > 0 && fs.existsSync(p))
+      .slice(0, 3);
 
     const adapter = this.session.getHostAdapter();
     if (typeof adapter.renderProbe !== "function") {
@@ -347,12 +435,47 @@ export class LookDevRunner {
       return enriched;
     };
 
+    const captureHeroCloseups = async (pass: number, mainProbe: RenderProbeResult): Promise<string[]> => {
+      if (!includeHeroCloseups || !mainProbe.ok || mode !== "viewport") return [];
+      const cams = deriveHeroCloseupCameras(mainProbe);
+      if (cams.length === 0) return [];
+      const paths: string[] = [];
+      for (const item of cams) {
+        if (signal?.aborted) break;
+        try {
+          const rawCrop = await adapter.renderProbe!(
+            {
+              mode: "viewport",
+              camera: item.camera,
+              targetModule: opts.targetModule,
+              resolution: [512, 512],
+              includeReference: false,
+              label: `pass-${pass}-${item.tag}`,
+            },
+            signal
+          );
+          const persisted = enrichAndPersistProbe(
+            rawCrop,
+            outDir,
+            `pass-${String(pass).padStart(2, "0")}-${item.tag}`
+          );
+          if (persisted.ok && persisted.imagePath) {
+            paths.push(persisted.imagePath);
+          }
+        } catch {
+          // Non-fatal: hero close-up capture never blocks wide-shot critique
+        }
+      }
+      return paths;
+    };
+
     const passes: LookDevPassRecord[] = [];
     let totalUsd = 0;
 
-    // Pass 0: Baseline render probe + critique
+    // Pass 0: Baseline render probe + auto-framed hero close-ups + reference-paired critique
     const baseT0 = Date.now();
     const baseProbe = await captureProbe(0);
+    const baseCloseups = await captureHeroCloseups(0, baseProbe);
     const baseTicket = await this.critic.critique(
       {
         pass: 0,
@@ -361,6 +484,8 @@ export class LookDevRunner {
         goal,
         targetModule: opts.targetModule,
         rendererKind,
+        ...(activeReferencePhotoPaths.length > 0 ? { referencePhotoPaths: activeReferencePhotoPaths } : {}),
+        ...(baseCloseups.length > 0 ? { closeupImagePaths: baseCloseups } : {}),
         probe: baseProbe,
       },
       signal
@@ -494,6 +619,7 @@ export class LookDevRunner {
         }
 
         const candProbe = await captureProbe(pass);
+        const candCloseups = await captureHeroCloseups(pass, candProbe);
         const candTicket = await this.critic.critique(
           {
             pass,
@@ -502,6 +628,8 @@ export class LookDevRunner {
             goal,
             targetModule: opts.targetModule,
             rendererKind,
+            ...(activeReferencePhotoPaths.length > 0 ? { referencePhotoPaths: activeReferencePhotoPaths } : {}),
+            ...(candCloseups.length > 0 ? { closeupImagePaths: candCloseups } : {}),
             probe: candProbe,
           },
           signal

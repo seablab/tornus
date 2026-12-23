@@ -909,7 +909,19 @@ export function isRelevantPreFetchModelHit(query: string, hit: AssetSearchHit): 
     return false;
   };
 
-  return required.every(tokenMatches);
+  const matchedCount = required.filter(tokenMatches).length;
+  if (matchedCount === required.length) return true;
+
+  // For Objaverse's 798k descriptive artist titles, multi-word queries (3+ core tokens, e.g.
+  // "roman wooden supply cart" or "ancient roman gladius sword") legitimately omit one synonym
+  // while matching the head noun & >= 65% of core descriptors with high Sketchfab rank (`score >= 45`).
+  if (hit.provider === "objaverse" && required.length >= 3 && hit.score >= 45) {
+    const headMatches = tokenMatches(required[required.length - 1]);
+    if (matchedCount >= Math.ceil(required.length * 0.65) && (headMatches || matchedCount >= required.length - 1)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function scoreCatalogEntry(
@@ -2921,8 +2933,13 @@ export class AssetBridge {
       if (licSlug === "cc0" || licLabel.toLowerCase().includes("cc0")) score += 8;
       else if (licSlug === "by") score += 4;
 
-      if (!wantsPackOrScene && /\b(pack|collection|diorama|scene|kit|statue|bust|sculpture|mannequin|wip|untextured|test|scan)\b/i.test(nameLow)) {
-        score -= 22;
+      if (
+        !wantsPackOrScene &&
+        /\b(packs?|sets?|collections?|diorama|scene|kit|bundle|assortment|swords|weapons|rifles|pistols|guns|helmets|armors|statue|bust|sculpture|mannequin|wip|untextured|test|scan)\b/i.test(
+          nameLow
+        )
+      ) {
+        score -= 28;
       }
 
       const author = String(item.user?.displayName || item.user?.username || "Sketchfab / Objaverse Artist").trim();

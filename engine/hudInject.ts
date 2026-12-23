@@ -1239,7 +1239,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
           <button id="keepwarm-btn" class="btn-sm" title="Automatically send a 1-token read-only ping every 3.5 min while active (auto-pauses after 25m idle) so SubQ's 5m KV cache never cools">Keep-Warm: Off</button>
           <button id="autospec-btn" class="btn-sm" title="When On, concise high-concept requests (like 'recreate GoldenEye Dam' or 'make this feel like Linear') are automatically unpacked into a crisp architectural brief in ~3-5s before Savant codes">Auto-Spec: On</button>
           <button id="planreview-btn" class="btn-sm" style="border-color:rgba(99,179,237,0.65);" title="When On, Auto-Spec shows its editable staged plan so you can tweak stages or add comments before Brain A builds">Plan Review: On</button>
-          <button id="clarify-toggle-btn" class="btn-sm" title="When On, broad/underspecified prompts get 3 clickable architectural choices via SubQ Snap before building">Smart Clarify: Off</button>
+          <button id="clarify-toggle-btn" class="btn-sm" style="border-color:rgba(167,139,250,0.7);" title="Auto: when SubQ Snap flags a genuinely underspecified visual, historical, or genre prompt, shows 3 clickable choices (with 1-click Skip — run as-is)">Smart Clarify: Auto</button>
           <button id="guardrails-btn" class="btn-sm" title="Auto: Savant protects smooth FPS and Layer-1 watchdog/quotas stay active. Lax: user-opted lab mode prioritizing requested fidelity/scale over frame-rate caps (no cache bust).">Guardrails: Auto</button>
           <button id="prime-fabric-btn" class="btn-sm" style="display:none;" title="Open Staged Prefix Fusion (SPxF) and warm all attached prefix banks">Open SPxF</button>
           <button id="reset-hud-btn" class="btn-sm" title="Reset malleable Tornus HUD theme back to defaults">Reset HUD</button>
@@ -1565,7 +1565,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
   let lastRuntimeErr = null;
   let activeAbortController = null;
   let currentTier = "systems";
-  let smartClarifyEnabled = false;
+  let smartClarifyEnabled = true;
   let planReviewEnabled = true;
   let hudMode = "shape"; // "shape" | "discuss"
   let pendingRawInstruction = "";
@@ -3996,7 +3996,7 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   clarifyToggleBtn.addEventListener("click", () => {
     smartClarifyEnabled = !smartClarifyEnabled;
-    clarifyToggleBtn.textContent = smartClarifyEnabled ? "Smart Clarify: On" : "Smart Clarify: Off";
+    clarifyToggleBtn.textContent = smartClarifyEnabled ? "Smart Clarify: Auto" : "Smart Clarify: Off";
     clarifyToggleBtn.style.borderColor = smartClarifyEnabled ? "rgba(167, 139, 250, 0.7)" : "";
   });
 
@@ -4014,18 +4014,28 @@ export function buildHudScript(mode: "world" | "wrap"): string {
 
   function refreshFidelityHardwareSummary() {
     let liveSuffix = "";
+    let liveFps = 0;
     try {
       const core = window.__TORNUS_CORE__;
       if (core && typeof core.getDiagnostics === "function") {
         const d = core.getDiagnostics();
         if (d && d.renderBudget) {
           const trisK = Math.round((d.renderBudget.triangles || 0) / 1000);
-          const fpsVal = Math.round(d.fps || 0);
-          liveSuffix = (fpsVal > 0 ? " · Live: " + fpsVal + " fps" : "") + (trisK > 0 ? ", ~" + trisK + "k tris" : "");
+          liveFps = Math.round(d.fps || 0);
+          liveSuffix = (liveFps > 0 ? " · Live: " + liveFps + " fps" : "") + (trisK > 0 ? ", ~" + trisK + "k tris" : "");
         }
       }
     } catch {}
-    fidelityHwLine.textContent = "Detected GPU: " + detectedGpuInfo.label + (detectedGpuInfo.isDedicated ? " (Dedicated GPU)" : " (Integrated / Laptop GPU)") + liveSuffix;
+    const activeProf = (lastStatusSnapshot && lastStatusSnapshot.fidelityProfile) || "balanced";
+    let guidance = "";
+    if (!detectedGpuInfo.isDedicated && liveFps > 0 && liveFps < 30 && activeProf !== "performance") {
+      guidance = " · Tip: <30 fps on laptop GPU — try Fast (512px textures) for 60 fps";
+    } else if (detectedGpuInfo.isDedicated) {
+      guidance = " · Dedicated GPU ready for Ultra (2048px textures)";
+    } else {
+      guidance = " · Balanced (1024px textures) recommended for laptop GPUs";
+    }
+    fidelityHwLine.textContent = "Detected GPU: " + detectedGpuInfo.label + (detectedGpuInfo.isDedicated ? " (Dedicated GPU)" : " (Integrated / Laptop GPU)") + liveSuffix + guidance;
   }
 
   (async function detectClientGpu() {
