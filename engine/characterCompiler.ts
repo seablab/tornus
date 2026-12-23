@@ -3339,71 +3339,126 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
     return v0 * (1 - rt) + v1 * rt;
   };
 
-  // Historically positioned close around the neck itself (mid-to-lower neck right below chin & cheek-guards,
-  // NEVER slung low on the chest exposing bare throat, and lower skirt tucked strictly inside armor collar!)
-  const yBotBack = neckY - 0.056 * sH;
-  const yBotFront = neckY - 0.066 * sH;
-  const yTopBack = Math.min(headY - 0.036 * sH, neckY + 0.038 * sH);
-  const yTopSide = Math.min(headY - 0.044 * sH, neckY + 0.026 * sH);
-  const yTopFront = Math.min(headY - 0.052 * sH, neckY + 0.015 * sH);
+  // Authentic Roman military crossed-shawl `focale` (matching historical/reenactment wool-shawl anatomy):
+  // TWO broad, thick-lipped folded cream wool/linen shawl halves wrapping high behind the nape & ears,
+  // sloping diagonally downward along the sides of the neck (leaving a clean bare-throat wedge directly
+  // beneath the helmet cheek-guards and chin), crossing physically RIGHT-OVER-LEFT in a crisp 3D diagonal V
+  // inside the collar hollow, and extending continuously down INSIDE both bronze cuirass & lorica necklines
+  // (zero floating tube gap underneath, zero cream tongue poking outside the front metal plates!).
+  const pathSteps = 32;
 
-  // 10-ring profile with 3 soft diagonally wound folded linen ridges + tucked upper & lower edges!
-  const segs = 32;
-  const profile: Array<{ f: number; addR: number; ny: number; neckW: number; foldPhase: number }> = [
-    { f: 0.0, addR: 0.0045 * sH, ny: -0.35, neckW: 0.06, foldPhase: 0 }, // Deeply tucked inside cuirass/lorica collar!
-    { f: 0.20, addR: 0.0075 * sH, ny: -0.10, neckW: 0.16, foldPhase: 0.4 },
-    { f: 0.36, addR: 0.0108 * sH, ny: 0.02, neckW: 0.30, foldPhase: 1.0 }, // Lower folded linen wrap roll
-    { f: 0.50, addR: 0.0080 * sH, ny: 0.08, neckW: 0.44, foldPhase: 1.6 }, // Soft wrap crease
-    { f: 0.65, addR: 0.0112 * sH, ny: 0.04, neckW: 0.58, foldPhase: 2.2 }, // Middle folded linen wrap roll
-    { f: 0.78, addR: 0.0086 * sH, ny: 0.12, neckW: 0.70, foldPhase: 2.8 }, // Upper wrap crease
-    { f: 0.90, addR: 0.0102 * sH, ny: 0.24, neckW: 0.80, foldPhase: 3.3 }, // Soft top rolled collar lip
-    { f: 0.98, addR: 0.0062 * sH, ny: 0.68, neckW: 0.86, foldPhase: 3.6 },
-    { f: 1.00, addR: 0.0028 * sH, ny: 0.82, neckW: 0.88, foldPhase: 3.8 }, // Smooth inward top roll
-    { f: 0.92, addR: 0.0005 * sH, ny: 0.25, neckW: 0.88, foldPhase: 3.8 }, // Tucked inner edge against neck skin
+  const evalUpperEdge = (sideSign: 1 | -1, s: number): { th: number; yTop: number } => {
+    // s=0.00 -> center-back nape (±π), s=0.38 -> side behind cheek-guard (±1.62),
+    // s=0.78 -> front center V-apex (0), s=1.00 -> opposite chest tucked under armor (∓0.76)
+    const th = sideSign * (Math.PI - s * (Math.PI + 0.76));
+    const yNape = Math.min(headY - 0.040 * sH, neckY + 0.034 * sH);
+    const ySide = Math.min(headY - 0.056 * sH, neckY + 0.015 * sH);
+    const yFrontV = neckY - 0.022 * sH;
+    const yTail = neckY - 0.056 * sH;
+    let yTop: number;
+    if (s <= 0.36) {
+      const t = smoothstep(0.0, 0.36, s);
+      yTop = yNape + (ySide - yNape) * t;
+    } else if (s <= 0.78) {
+      const t = (s - 0.36) / 0.42;
+      // Smooth continuous diagonal shawl slope from behind ear -> right across throat V
+      const ease = t * t * (3 - 2 * t) * 0.25 + t * 0.75;
+      yTop = ySide + (yFrontV - ySide) * ease;
+    } else {
+      const t = (s - 0.78) / 0.22;
+      yTop = yFrontV + (yTail - yFrontV) * t;
+    }
+    return { th, yTop };
+  };
+
+  // 11-row cross-section from deep inside armor collar (f=0) -> folded shawl face -> plush rolled upper lip (f=1) -> tucked against neck skin!
+  const crossProfile: Array<{
+    f: number; // 0 = tucked deep inside armor, 1 = upper rolled shawl edge, >1 = inward curl against skin
+    thickFrac: number; // fraction of plump roll thickness
+    foldWave: number; // subtle parallel diagonal wool fold phase
+    nUpBias: number; // upward normal tilt on the rolled upper lip
+  }> = [
+    { f: 0.00, thickFrac: 0.16, foldWave: 0.0, nUpBias: -0.20 }, // Buried deep inside cuirass/lorica collar
+    { f: 0.22, thickFrac: 0.34, foldWave: 0.5, nUpBias: -0.05 },
+    { f: 0.44, thickFrac: 0.62, foldWave: 1.2, nUpBias: 0.02 },
+    { f: 0.62, thickFrac: 0.84, foldWave: 2.1, nUpBias: 0.06 }, // Lower diagonal wool fold bolster
+    { f: 0.74, thickFrac: 0.74, foldWave: 2.9, nUpBias: 0.10 }, // Soft diagonal cloth fold crease
+    { f: 0.86, thickFrac: 0.96, foldWave: 3.7, nUpBias: 0.16 }, // Main plush rolled upper shawl bolster
+    { f: 0.94, thickFrac: 1.00, foldWave: 4.1, nUpBias: 0.34 }, // Rounded crest of folded wool edge
+    { f: 0.99, thickFrac: 0.78, foldWave: 4.3, nUpBias: 0.62 }, // Turning inward toward neck skin
+    { f: 1.01, thickFrac: 0.44, foldWave: 4.4, nUpBias: 0.86 }, // Top inner bevel
+    { f: 0.97, thickFrac: 0.14, foldWave: 4.4, nUpBias: 0.40 }, // Tucked inner edge meeting neck
+    { f: 0.88, thickFrac: 0.04, foldWave: 4.4, nUpBias: -0.15 }, // Back-face closure against neck skin
   ];
 
-  const starts: number[] = [];
-  for (const pr of profile) {
-    starts.push(pb.pos.length / 3);
-    const [j, w] = normalizeWeights(sp3Idx, 1 - pr.neckW, neckIdx, pr.neckW);
-    for (let k = 0; k <= segs; k++) {
-      const u = k / segs;
-      const th = u * Math.PI * 2;
-      const st = Math.sin(th);
-      const ct = Math.cos(th); // +1 = front throat, -1 = rear nape
-      const frontW = Math.max(0, ct);
-      const backW = Math.max(0, -ct);
-      // Slight gentle asymmetric front wrap dip right at throat center (`th ≈ +0.18` looks naturally hand-wound, not a machine tube!)
-      const asymWrap = Math.sin(th - 0.35) * 0.0045 * sH * smoothstep(0.25, 0.95, pr.f);
-      const yTopAtTh =
-        yTopSide +
-        Math.pow(backW, 0.9) * (yTopBack - yTopSide) +
-        Math.pow(frontW, 1.1) * (yTopFront - yTopSide) +
-        asymWrap;
-      const yBotAtTh = yBotBack + frontW * (yBotFront - yBotBack);
-      const py = yBotAtTh + (yTopAtTh - yBotAtTh) * pr.f;
+  const yBotDeep = neckY - 0.072 * sH;
 
-      // Sample ACTUAL anatomical neck/trapezius radius at `(py, th)` so rear trapezius skin NEVER pokes through!
-      const skinR = sampleNeckR(py, th);
-      // Subtle diagonal wound-cloth fold variation + gentle front tucked crossover ridge
-      const diagFold =
-        (Math.sin(th * 2 + pr.foldPhase * 0.85) * 0.0018 + Math.cos(th * 3 - pr.foldPhase) * 0.0011) *
-        sH *
-        smoothstep(0.15, 0.95, pr.f);
-      // At the buried bottom hem (`f < 0.25`), hug closer to skin (`+4.5 mm`) so it tucks cleanly BEHIND cuirass/lorica plates!
-      const tuckScale = pr.f < 0.25 ? 0.85 : 1.0;
-      const rad = skinR + pr.addR * tuckScale + diagFold;
-      const px = st * rad;
-      const pz = nCz + ct * rad;
-      const nl = Math.hypot(st, pr.ny, ct) || 1;
-      pushVertex(pb, [px, py, pz], [st / nl, pr.ny / nl, ct / nl], u * 3.0, pr.f * 1.6, j, w);
+  for (const sideSign of [1, -1] as const) {
+    const isOverHalf = sideSign === -1;
+    const rowStarts: number[] = [];
+
+    for (let ri = 0; ri < crossProfile.length; ri++) {
+      const cp = crossProfile[ri];
+      rowStarts.push(pb.pos.length / 3);
+
+      for (let i = 0; i <= pathSteps; i++) {
+        const s = i / pathSteps;
+        const { th, yTop } = evalUpperEdge(sideSign, s);
+        const st = Math.sin(th);
+        const ct = Math.cos(th); // +1 = front throat, -1 = rear nape
+        const frontMask = smoothstep(-0.15, 0.75, ct);
+
+        // Continuous lower drape down to `yBotDeep` so ZERO bare collarbone skin peeks underneath the scarf!
+        const yBot = yBotDeep;
+        const span = Math.max(0.016 * sH, yTop - yBot);
+        const py = yBot + span * Math.min(1.01, cp.f);
+        const skinR = sampleNeckR(py, th);
+
+        // Plump cushioned roll along nape & neck sides (1.38 cm), tapering smoothly as the front shawl tucks inside armor!
+        const armorTuck = smoothstep(neckY - 0.056 * sH, neckY - 0.018 * sH, py);
+        const sidePlump = 1.0 - 0.24 * frontMask;
+        const baseThick = (0.0138 * sidePlump * (0.32 + 0.68 * armorTuck)) * sH;
+
+        // Crisp physical right-over-left overlap step (+4.6 mm at the front V-cross!) tapering neatly as the tail tucks in
+        const crossWindow = smoothstep(0.46, 0.72, s) * (1 - 0.65 * smoothstep(0.86, 1.0, s));
+        const overLift = isOverHalf
+          ? 0.0046 * sH * crossWindow * (0.28 + 0.72 * armorTuck) * smoothstep(0.10, 0.50, cp.f)
+          : 0.0002 * sH;
+
+        // Subtle lengthwise wool-fold undulation along the diagonal shawl
+        const foldDelta =
+          (Math.sin(cp.foldWave + s * 2.2) * 0.0009 + Math.cos(cp.foldWave * 1.6 - s * 1.4) * 0.0005) *
+          sH *
+          cp.thickFrac *
+          armorTuck;
+
+        // Inner clearance keeps neck & rear C7/trapezius skin 100% clip-free while staying strictly inside front metal collar!
+        const innerClear = (0.0022 + (1 - frontMask) * 0.0026) * sH;
+        const tailPinch = 1 - 0.55 * smoothstep(0.88, 1.0, s);
+        const rad = skinR + innerClear + (overLift + baseThick * cp.thickFrac + foldDelta) * tailPinch;
+
+        const px = st * rad;
+        const pz = nCz + ct * rad;
+        const nl = Math.hypot(st, cp.nUpBias, ct) || 1;
+
+        const nw = smoothstep(neckY - 0.044 * sH, neckY + 0.026 * sH, py) * 0.85;
+        const [j, w] = normalizeWeights(sp3Idx, 1 - nw, neckIdx, nw);
+        // Fine soft wool/linen weave tiling (`7.5 x 3.2`) so close-ups look soft and natural, never coarse burlap!
+        pushVertex(pb, [px, py, pz], [st / nl, cp.nUpBias / nl, ct / nl], s * 7.5, cp.f * 3.2, j, w);
+      }
     }
-  }
-  for (let r = 0; r < profile.length - 1; r++) {
-    const a0 = starts[r];
-    const b0 = starts[r + 1];
-    for (let k = 0; k < segs; k++) {
-      pb.indices.push(a0 + k, b0 + k + 1, b0 + k, a0 + k, a0 + k + 1, b0 + k + 1);
+
+    const stride = pathSteps + 1;
+    for (let ri = 0; ri < crossProfile.length - 1; ri++) {
+      const a0 = rowStarts[ri];
+      const b0 = rowStarts[ri + 1];
+      for (let i = 0; i < pathSteps; i++) {
+        if (sideSign > 0) {
+          pb.indices.push(a0 + i, b0 + i, b0 + i + 1, a0 + i, b0 + i + 1, a0 + i + 1);
+        } else {
+          pb.indices.push(a0 + i, b0 + i + 1, b0 + i, a0 + i, a0 + i + 1, b0 + i + 1);
+        }
+      }
     }
   }
 }
@@ -6659,10 +6714,10 @@ function buildMakeHumanConformalCharacter(
       });
       garmentPrims.push(looseSleevesPrim);
 
-      // Authentic Roman military natural-linen neck scarf (`focale`) cushioning the armor neckline against bare skin!
+      // Authentic Roman military natural ivory-cream wool/linen crossed-shawl `focale` cushioning the armor neckline!
       if (style.era === "ancient") {
-        const focaleTex = generateSurfaceTexturePng("linen", "#c8b594");
-        const focalePrim = makePrim("linen_neck_focale", [1, 1, 1, 1], 0.01, 0.90, true, focaleTex);
+        const focaleTex = generateSurfaceTexturePng("linen", "#dfd5c0");
+        const focalePrim = makePrim("linen_neck_focale", [1, 1, 1, 1], 0.01, 0.92, true, focaleTex);
         appendDrapedNeckScarf(focalePrim, body);
         garmentPrims.push(focalePrim);
       }
@@ -8813,7 +8868,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 53,
+      v: 55,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
