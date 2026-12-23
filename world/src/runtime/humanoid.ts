@@ -408,12 +408,14 @@ async function compileUnifiedServerCharacterRig(params: {
   name: string;
   role?: string;
   heightMeters: number;
-  uniformColor: THREE.Color;
-  pantsColor: THREE.Color;
-  bootColor: THREE.Color;
-  skinColor: THREE.Color;
-  headgear: HumanoidHeadgear;
-  headgearColor: THREE.Color;
+  /** Optional explicit overrides — OMITTED whenever caller did not specify them so `characterCompiler.ts` remains single owner of role/era defaults! */
+  uniformColor?: THREE.Color;
+  pantsColor?: THREE.Color;
+  bootColor?: THREE.Color;
+  skinColor?: THREE.Color;
+  headgear?: HumanoidHeadgear;
+  headgearColor?: THREE.Color;
+  handGrip?: "none" | "right" | "left" | "both";
   appearance?: HumanoidAppearanceOptions;
   outfitSpec?: Record<string, unknown>;
   assetQueries?: { headgear?: string[]; torso?: string[]; sidearm?: string[] };
@@ -436,10 +438,10 @@ async function compileUnifiedServerCharacterRig(params: {
     ...(params.appearance?.age !== undefined ? { age: params.appearance.age } : {}),
     ...(params.appearance?.weight !== undefined ? { weight: params.appearance.weight } : {}),
     ...(params.appearance?.muscle !== undefined ? { muscle: params.appearance.muscle } : {}),
-    skinColor: `#${params.skinColor.getHexString()}`,
-    primaryColor: `#${params.uniformColor.getHexString()}`,
-    secondaryColor: `#${params.pantsColor.getHexString()}`,
-    bootColor: `#${params.bootColor.getHexString()}`,
+    ...(params.skinColor ? { skinColor: `#${params.skinColor.getHexString()}` } : {}),
+    ...(params.uniformColor ? { primaryColor: `#${params.uniformColor.getHexString()}` } : {}),
+    ...(params.pantsColor ? { secondaryColor: `#${params.pantsColor.getHexString()}` } : {}),
+    ...(params.bootColor ? { bootColor: `#${params.bootColor.getHexString()}` } : {}),
     ...(params.appearance?.hairColor
       ? { hairColor: `#${new THREE.Color(params.appearance.hairColor).getHexString()}` }
       : {}),
@@ -449,8 +451,9 @@ async function compileUnifiedServerCharacterRig(params: {
     ...(params.appearance?.hair ? { hair: params.appearance.hair } : {}),
     ...(params.appearance?.facialHair ? { facialHair: params.appearance.facialHair } : {}),
     ...(params.appearance?.garment ? { garment: params.appearance.garment } : {}),
-    headgear: mapHeadgear(params.headgear),
-    headgearColor: `#${params.headgearColor.getHexString()}`,
+    ...(params.headgear !== undefined ? { headgear: mapHeadgear(params.headgear) } : {}),
+    ...(params.headgearColor ? { headgearColor: `#${params.headgearColor.getHexString()}` } : {}),
+    ...(params.handGrip && params.handGrip !== "none" ? { handGrip: params.handGrip } : {}),
     ...(params.outfitSpec ? { outfitSpec: params.outfitSpec } : {}),
     ...(params.assetQueries ? { assetQueries: params.assetQueries } : {}),
     ...(params.language ? { language: params.language } : {}),
@@ -676,6 +679,51 @@ async function upgradeEquipmentWithObjaverseGlb(
           else if (size.z >= size.x && size.z >= size.y) holder.rotation.x = -Math.PI * 0.5;
         }
         holder.scale.setScalar(spec.targetLength / longest);
+        holder.updateMatrixWorld(true);
+
+        // For upright swords/blades, auto-orient HILT DOWN (-Y) & BLADE TIP UP (+Y) by measuring crossguard
+        // bulk in the bottom 30% vs top 30%, then anchor the leather grip (14% up from pommel) cleanly at (0,0,0)!
+        if (kind === "sword") {
+          const orientedBox = new THREE.Box3().setFromObject(holder);
+          const oSize = new THREE.Vector3();
+          const oCenter = new THREE.Vector3();
+          orientedBox.getSize(oSize);
+          orientedBox.getCenter(oCenter);
+          let topSpread = 0, topN = 0, botSpread = 0, botN = 0;
+          const vTmp = new THREE.Vector3();
+          holder.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (!m.isMesh || !m.geometry?.attributes?.position) return;
+            const posAttr = m.geometry.attributes.position;
+            const step = Math.max(1, Math.floor(posAttr.count / 1200));
+            for (let i = 0; i < posAttr.count; i += step) {
+              vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
+              const yf = (vTmp.y - orientedBox.min.y) / Math.max(1e-5, oSize.y);
+              const r = Math.hypot(vTmp.x - oCenter.x, vTmp.z - oCenter.z);
+              if (yf > 0.70) { topSpread += r; topN++; }
+              else if (yf < 0.30) { botSpread += r; botN++; }
+            }
+          });
+          // Crossguard/pommel has wider cross-section than narrow blade tip -> flip if hilt is at top!
+          if (topN > 0 && botN > 0 && topSpread / topN > (botSpread / botN) * 1.15) {
+            holder.rotation.z += Math.PI;
+            holder.updateMatrixWorld(true);
+          }
+          const finalBox = new THREE.Box3().setFromObject(holder);
+          const fSize = new THREE.Vector3();
+          finalBox.getSize(fSize);
+          const gripY = finalBox.min.y + fSize.y * 0.14;
+          holder.position.set(
+            holder.position.x - (finalBox.min.x + finalBox.max.x) * 0.5,
+            holder.position.y - gripY,
+            holder.position.z - (finalBox.min.z + finalBox.max.z) * 0.5
+          );
+        } else if (spec.axis === "forward") {
+          holder.position.set(0, 0.02, spec.targetLength * 0.28);
+        } else {
+          holder.position.set(0, spec.targetLength * 0.28, 0);
+        }
+
         holder.traverse((c) => {
           const m = c as THREE.Mesh;
           if (m.isMesh) {
@@ -686,8 +734,6 @@ async function upgradeEquipmentWithObjaverseGlb(
             for (const mat of mats) if (mat) mat.userData.__tornusSharedGlb = true;
           }
         });
-        if (spec.axis === "forward") holder.position.set(0, 0.02, spec.targetLength * 0.28);
-        else holder.position.set(0, spec.targetLength * 0.34, 0);
         return { template: holder, assetId: bundle.id };
       })().catch(() => null);
       sharedEquipmentGlbCache.set(kind, cachedP);
@@ -770,17 +816,31 @@ export function createHumanoid(
   });
   root.add(activeRig.root);
 
-  // Attach held weapon/equipment cleanly to the active right-hand bone socket
+  // Attach held weapon/equipment cleanly to the active right-hand bone socket using typed grip axes:
+  // upright props (swords/staves) align directly along MakeHuman's anatomical pinky->index fist cylinder!
   const equip = buildEquipmentMesh(weaponKind);
   const weaponMount = new THREE.Group();
   weaponMount.name = "humanoid_weapon_socket";
-  weaponMount.rotation.x = Math.PI / 2;
-  weaponMount.position.set(0, -0.04, 0.03);
+  const isUprightProp = weaponKind === "sword" || weaponKind === "staff" || weaponKind === "clipboard";
+  const makeHumanFistGripAxis = new THREE.Vector3(0.393, 0.418, 0.818).normalize();
   if (equip) {
     weaponMount.add(equip.group);
   }
   const attachEquipmentToRig = (rig: CompiledHumanoidRig) => {
     const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
+    const hs = (rig.heightMeters || baseHeight) / 1.78;
+    if (rig.source === "makehuman-cc0") {
+      // Exact curled-palm center in MakeHuman `hand_r` local coordinates!
+      weaponMount.position.set(-0.016 * hs, -0.056 * hs, 0.068 * hs);
+      if (isUprightProp) {
+        weaponMount.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), makeHumanFistGripAxis);
+      } else {
+        weaponMount.rotation.set(Math.PI / 2, 0, 0);
+      }
+    } else {
+      weaponMount.position.set(0, -0.04 * hs, 0.03 * hs);
+      weaponMount.rotation.set(isUprightProp ? 0.18 : Math.PI / 2, 0, 0);
+    }
     handR.add(weaponMount);
   };
   attachEquipmentToRig(activeRig);
@@ -866,17 +926,29 @@ export function createHumanoid(
     enqueueMakeHumanUpgrade(async () => {
       if (disposed) return;
       let upgradedRig: CompiledHumanoidRig | null = null;
+      const explicitSkin = opts.appearance?.skinColor !== undefined || opts.skinColor !== undefined;
+      const desiredHandGrip: "none" | "right" | "both" =
+        weaponKind === "rifle" || weaponKind === "sniper_rifle"
+          ? "both"
+          : weaponKind !== "none"
+            ? "right"
+            : "none";
+      const patrolCacheName = opts.role
+        ? `patrol_${opts.role.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 28)}`
+        : `patrol_${headgearKind}`;
       try {
         upgradedRig = await compileUnifiedServerCharacterRig({
-          name: isSilentPatrolGuard ? `patrol_${headgearKind}` : root.name,
+          name: isSilentPatrolGuard ? patrolCacheName : root.name,
           role: opts.role,
           heightMeters: baseHeight,
-          uniformColor: uniformCol,
-          pantsColor: pantsCol,
-          bootColor: bootCol,
-          skinColor: skinCol,
-          headgear: headgearKind,
-          headgearColor: headgearCol,
+          // Single-owner defaults: ONLY forward color/headgear overrides when caller explicitly specified them!
+          ...(opts.uniformColor !== undefined ? { uniformColor: uniformCol } : {}),
+          ...(opts.pantsColor !== undefined ? { pantsColor: pantsCol } : {}),
+          ...(opts.bootColor !== undefined ? { bootColor: bootCol } : {}),
+          ...(explicitSkin ? { skinColor: skinCol } : {}),
+          ...(opts.headgear !== undefined ? { headgear: headgearKind } : {}),
+          ...(opts.headgearColor !== undefined ? { headgearColor: headgearCol } : {}),
+          handGrip: desiredHandGrip,
           appearance: opts.appearance,
           outfitSpec: opts.outfitSpec,
           assetQueries: opts.assetQueries,
@@ -914,6 +986,11 @@ export function createHumanoid(
       const prevRig = activeRig;
       root.remove(prevRig.root);
       activeRig = upgradedRig;
+      // Immediately snap bones to natural standing rest pose on swap-in so upgraded characters NEVER pop through A-pose!
+      for (const [bName, restQ] of activeRig.naturalRestLocalRotations.entries()) {
+        const b = activeRig.bones.get(bName);
+        if (b) b.quaternion.copy(restQ);
+      }
       root.add(activeRig.root);
       attachEquipmentToRig(activeRig);
       bindCachedMotionsToRig(activeRig);
@@ -1419,6 +1496,8 @@ export function createHumanoid(
     setMorph("mouth_smile", Math.min(0.85, smoothedEe * 0.55 + (isTalking ? 0.14 : 0.06)));
     setMorph("brow_up_l", Math.min(0.6, smoothedJaw * 0.38));
     setMorph("brow_up_r", Math.min(0.6, smoothedJaw * 0.38));
+    setMorph("hand_grip_r", weaponKind !== "none" ? 1 : 0);
+    setMorph("hand_grip_l", hasTwoHanded ? 1 : 0);
 
     if (activeRig.jawBone) {
       activeRig.jawBone.rotation.x = smoothedJaw * 0.28;

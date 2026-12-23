@@ -53,9 +53,31 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
   }
 
   const extent = Math.max(0.05, maxX - minX, maxY - minY, maxZ - minZ);
-  // Calibrated spatial cell size: `mid` targets ~45-55% triangles; `crowd` targets ~22-30% triangles
-  const cellSize = lod === "crowd" ? Math.max(0.018, extent / 46) : Math.max(0.009, extent / 88);
+  // Detect open boundary vertices (edges belonging to only 1 triangle) so `mid` LOD never tears open
+  // collar, wrist cuff, ankle, or armor seam boundaries when clustering interior polygons!
+  const edgeUse = new Map<string, number>();
+  for (let i = 0; i + 2 < prim.indices.length; i += 3) {
+    const a = prim.indices[i];
+    const b = prim.indices[i + 1];
+    const c = prim.indices[i + 2];
+    for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+      const k = u < v ? `${u}_${v}` : `${v}_${u}`;
+      edgeUse.set(k, (edgeUse.get(k) ?? 0) + 1);
+    }
+  }
+  const isBoundaryVert = new Uint8Array(vCount);
+  for (const [k, cnt] of edgeUse.entries()) {
+    if (cnt === 1) {
+      const sep = k.indexOf("_");
+      isBoundaryVert[Number(k.slice(0, sep))] = 1;
+      isBoundaryVert[Number(k.slice(sep + 1))] = 1;
+    }
+  }
+
+  // Calibrated spatial cell size: `mid` targets ~48-58% triangles with tighter seam preservation; `crowd` targets ~22-30%
+  const cellSize = lod === "crowd" ? Math.max(0.018, extent / 46) : Math.max(0.007, extent / 102);
   const invCell = 1 / cellSize;
+  const invBoundaryCell = 1 / (cellSize * 0.5);
 
   interface ClusterAccum {
     newIdx: number;
@@ -81,13 +103,15 @@ export function decimatePrimitiveForLod<T extends DecimatablePrimitive>(
     const x = prim.pos[v * 3];
     const y = prim.pos[v * 3 + 1];
     const z = prim.pos[v * 3 + 2];
-    const gx = Math.floor((x - minX) * invCell);
-    const gy = Math.floor((y - minY) * invCell);
-    const gz = Math.floor((z - minZ) * invCell);
-    // Bucket UV island coarsely (8 bins) so UV seams don't stretch across front/back texels!
+    const useInv = lod === "mid" && isBoundaryVert[v] ? invBoundaryCell : invCell;
+    const gx = Math.floor((x - minX) * useInv);
+    const gy = Math.floor((y - minY) * useInv);
+    const gz = Math.floor((z - minZ) * useInv);
+    // Bucket UV island coarsely (6 bins) and separate boundary seams from interior clusters on `mid` LOD
     const ub = Math.floor((prim.uv[v * 2] || 0) * 6);
     const vb = Math.floor((prim.uv[v * 2 + 1] || 0) * 6);
-    const key = `${gx}_${gy}_${gz}_${ub}_${vb}`;
+    const bFlag = lod === "mid" ? isBoundaryVert[v] : 0;
+    const key = `${bFlag}_${gx}_${gy}_${gz}_${ub}_${vb}`;
 
     let acc = clusters.get(key);
     if (!acc) {

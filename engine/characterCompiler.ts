@@ -122,10 +122,18 @@ export interface CharacterFidelityAudit {
   footwearArchitecture: string;
   maxFootGroundGapMeters: number;
   maxAnkleRollRad: number;
-  /** Ratio of mounted helmet temple width to skull temple width (snug cranial fit <= 1.32). */
+  /** Ratio of mounted helmet temple width to ear-free cranial temple width (snug cranial fit <= 1.26). */
   helmetToSkullWidthRatio?: number;
+  /** Vertical offset (meters) of helmet brow rim above eye center (anatomical brow ridge ~0.008..0.026m). */
+  helmetBrowOffsetMeters?: number;
   /** Vertical gap (meters) between ankle skin and open/low-cut footwear (0 = continuous seamless ankle!). */
   ankleContinuityGapMeters?: number;
+  /** Maximum gap (meters) between long sleeve cuffs and wrist/hand skin (0..0.025m = seamless wrist!). */
+  wristContinuityGapMeters?: number;
+  /** Maximum vertical gap (meters) across the neck-to-collar/shoulder transition (<= 0.028m = zero see-through collar!). */
+  collarContinuityGapMeters?: number;
+  /** Vertical clearance (meters) of central chin-beard top below lower lip (>= 0 = mouth unobstructed!). */
+  beardLipClearanceMeters?: number;
   /** Horizontal offset (meters) between sidearm inward edge and waist belt outer edge (positive = outboard). */
   sidearmAttachmentGapMeters?: number;
   /** True when compiled `.glb` payload stays within the hardware-adaptive `fidelityProfile` byte budget. */
@@ -150,8 +158,10 @@ export interface CharacterCompileRequest {
   lod?: CharacterLodLevel;
   /** Hardware-adaptive fidelity tier controlling embedded texture caps (`performance`: 512px, `balanced`: 1024px, `cinematic`: 2048px). */
   fidelityProfile?: FidelityProfile;
-  /** Embed glTF 2.0 facial blink/lip-sync morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`). Default true; set false for silent distant patrol crowds to save WebGPU pipeline compile time. */
+  /** Embed glTF 2.0 facial blink/lip-sync & hand-grip morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`, `hand_grip_r`, `hand_grip_l`). Default true; set false for silent distant patrol crowds to save WebGPU pipeline compile time. */
   includeFacialMorphs?: boolean;
+  /** Optional anatomical closed-fist grip baked directly into hand geometry (works even when `includeFacialMorphs: false`!). */
+  handGrip?: "none" | "right" | "left" | "both";
   /** Optional generalizable 3D asset search queries for headgear, torso armor, or sidearms (supplied by caller/grounding, zero hardcoded silos). */
   assetQueries?: {
     headgear?: string[];
@@ -811,6 +821,8 @@ interface ParsedMakeHumanBase {
   >;
   weightsMap: Record<string, Array<[number, number]>>;
   vgroupsJson: Record<string, unknown>;
+  /** 1-ring topological vertex adjacency graph on MakeHuman's 13.4k body mesh (for non-destructive seam erosion). */
+  bodyNeighbors: Array<Set<number>>;
 }
 
 interface TargetDelta {
@@ -919,6 +931,20 @@ function loadCachedMakeHumanBase(makehumanDir: string): ParsedMakeHumanBase | nu
   const rigSpec = JSON.parse(fs.readFileSync(rigPath, "utf-8"));
   const weightsRaw = JSON.parse(fs.readFileSync(weightsPath, "utf-8"));
   const vgroupsJson = JSON.parse(fs.readFileSync(vgroupsPath, "utf-8"));
+  const bodyNeighbors: Array<Set<number>> = Array.from(
+    { length: MAKEHUMAN_BODY_MAX_VERTEX + 1 },
+    () => new Set<number>()
+  );
+  for (let i = 0; i + 2 < cornerToOrigVert.length; i += 3) {
+    const a = cornerToOrigVert[i];
+    const b = cornerToOrigVert[i + 1];
+    const c = cornerToOrigVert[i + 2];
+    if (a <= MAKEHUMAN_BODY_MAX_VERTEX && b <= MAKEHUMAN_BODY_MAX_VERTEX && c <= MAKEHUMAN_BODY_MAX_VERTEX) {
+      bodyNeighbors[a].add(b); bodyNeighbors[a].add(c);
+      bodyNeighbors[b].add(a); bodyNeighbors[b].add(c);
+      bodyNeighbors[c].add(a); bodyNeighbors[c].add(b);
+    }
+  }
   const parsed: ParsedMakeHumanBase = {
     rawVertices: new Float32Array(verts),
     vertexCount: Math.floor(verts.length / 3),
@@ -928,6 +954,7 @@ function loadCachedMakeHumanBase(makehumanDir: string): ParsedMakeHumanBase | nu
     rigSpec,
     weightsMap: weightsRaw?.weights ?? {},
     vgroupsJson,
+    bodyNeighbors,
   };
   parsedMakeHumanCache.set(makehumanDir, parsed);
   return parsed;
@@ -985,10 +1012,17 @@ interface MorphedMakeHumanBody {
   skullBounds: {
     minX: number;
     maxX: number;
+    /** Ear-free supra-auricular cranial temple bounds (canonical helmet/hat sizing width). */
+    cranialMinX: number;
+    cranialMaxX: number;
     minZ: number;
     foreheadZ: number;
     crownY: number;
+    browRidgeY: number;
     eyeY: number;
+    upperLipY: number;
+    lowerLipY: number;
+    mouthY: number;
     chinY: number;
     chinZ: number;
     leftEye: Vec3;
@@ -1184,22 +1218,50 @@ function buildMorphedMakeHumanBody(
   const headW = boneWorldPos.head;
   const neckW = boneWorldPos.neck_01;
   const sH = style.heightMeters / 1.75;
-  let headMinX = Infinity, headMaxX = -Infinity, headMinZ = Infinity, foreheadZ = -Infinity, crownY = -Infinity, chinY = Infinity, chinZ = 0;
+
+  // Canonical MakeHuman `hm08` anatomical head landmarks read directly from `basemesh_vertex_groups.json`!
+  // Reading real eye, teeth/lip, and jaw cubes guarantees beards stay below the lips and helmets sit on the brow ridge!
+  const lEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-l-eye"]));
+  const rEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-r-eye"]));
+  const leftEye: Vec3 = lEyeExact ?? [0.032 * sH, headW[1] + 0.033 * sH, headW[2] + 0.112 * sH];
+  const rightEye: Vec3 = rEyeExact ?? [-0.032 * sH, headW[1] + 0.033 * sH, headW[2] + 0.112 * sH];
+  const eyeY = (leftEye[1] + rightEye[1]) * 0.5;
+
+  const upperTeethExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-upper-teeth"]));
+  const lowerTeethExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-lower-teeth"]));
+  const mouthExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["joint-mouth"]));
+  const jawExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["joint-jaw"]));
+
+  const upperLipY = upperTeethExact ? upperTeethExact[1] : eyeY - 0.058 * sH;
+  const lowerLipY = lowerTeethExact ? lowerTeethExact[1] - 0.004 * sH : eyeY - 0.080 * sH;
+  const mouthY = mouthExact ? (upperLipY + lowerLipY) * 0.5 : (upperLipY + lowerLipY) * 0.5;
+  const browRidgeY = eyeY + 0.016 * sH;
+
+  let headMinX = Infinity, headMaxX = -Infinity, headMinZ = Infinity, foreheadZ = -Infinity, crownY = -Infinity;
+  let cranialMinX = Infinity, cranialMaxX = -Infinity;
+  let chinY = Infinity, chinZ = 0;
   let chestRx = 0.16 * sH, chestRz = 0.11 * sH, waistRx = 0.14 * sH, waistRz = 0.10 * sH, hipRx = 0.16 * sH, hipRz = 0.11 * sH;
 
   for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
     const x = vertsMeters[v * 3];
     const y = vertsMeters[v * 3 + 1];
     const z = vertsMeters[v * 3 + 2];
-    if (y > headW[1] - 0.04 * sH && Math.abs(x) < 0.14 * sH) {
+    // Full head scan strictly above neck base (`neckW[1] + 0.012*sH`) so the real chin is NEVER cut off at lip height!
+    if (y > neckW[1] + 0.012 * sH && Math.abs(x) < 0.14 * sH) {
       if (x < headMinX) headMinX = x;
       if (x > headMaxX) headMaxX = x;
       if (z < headMinZ) headMinZ = z;
       if (y > crownY) crownY = y;
-      if (y > headW[1] + 0.04 * sH && Math.abs(x) < 0.03 * sH && z > foreheadZ) foreheadZ = z;
-      if (y < chinY && z > neckW[2] + 0.03 * sH && Math.abs(x) < 0.03 * sH) {
-        chinY = y;
-        chinZ = z;
+      // Forehead/brow anterior surface (strictly above eye level, excluding protruding nose tip!)
+      if (y >= eyeY + 0.014 * sH && y <= eyeY + 0.056 * sH && Math.abs(x) < 0.032 * sH && z > foreheadZ) {
+        foreheadZ = z;
+      }
+      // Real anatomical chin: lowest anterior jaw vertex strictly BELOW lower lip and ABOVE neck base!
+      if (y < lowerLipY - 0.010 * sH && z > neckW[2] + 0.040 * sH && Math.abs(x) < 0.025 * sH) {
+        if (y < chinY) {
+          chinY = y;
+          chinZ = z;
+        }
       }
     }
     if (Math.abs(y - boneWorldPos.spine_02[1]) < 0.04 * sH && Math.abs(x) < 0.25 * sH) {
@@ -1215,14 +1277,25 @@ function buildMorphedMakeHumanBody(
       hipRz = Math.max(hipRz, Math.abs(z - boneWorldPos.pelvis[2]));
     }
   }
+  if (!Number.isFinite(crownY)) crownY = eyeY + 0.12 * sH;
+  // Second tight pass: measure EAR-FREE supra-auricular cranial temple width (`eyeY + 0.022*sH .. crownY - 0.018*sH`)!
+  for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+    const x = vertsMeters[v * 3];
+    const y = vertsMeters[v * 3 + 1];
+    if (y >= eyeY + 0.022 * sH && y <= crownY - 0.018 * sH && Math.abs(x) < 0.13 * sH) {
+      if (x < cranialMinX) cranialMinX = x;
+      if (x > cranialMaxX) cranialMaxX = x;
+    }
+  }
+  if (!Number.isFinite(cranialMinX) || !Number.isFinite(cranialMaxX)) {
+    cranialMinX = headMinX * 0.84;
+    cranialMaxX = headMaxX * 0.84;
+  }
   if (!Number.isFinite(foreheadZ)) foreheadZ = headW[2] + 0.095 * sH;
-  if (!Number.isFinite(chinY)) { chinY = headW[1] - 0.025 * sH; chinZ = headW[2] + 0.08 * sH; }
-
-  const lEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-l-eye"]));
-  const rEyeExact = meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson["helper-r-eye"]));
-  const leftEye: Vec3 = lEyeExact ?? [0.032 * sH, headW[1] + 0.033 * sH, headW[2] + 0.112 * sH];
-  const rightEye: Vec3 = rEyeExact ?? [-0.032 * sH, headW[1] + 0.033 * sH, headW[2] + 0.112 * sH];
-  const eyeY = (leftEye[1] + rightEye[1]) * 0.5;
+  if (!Number.isFinite(chinY)) {
+    chinY = jawExact ? jawExact[1] - 0.012 * sH : eyeY - 0.128 * sH;
+    chinZ = jawExact ? jawExact[2] : headW[2] + 0.08 * sH;
+  }
 
   const footBoundsL: FootBoxBounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity };
   const footBoundsR: FootBoxBounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity };
@@ -1280,10 +1353,16 @@ function buildMorphedMakeHumanBody(
     skullBounds: {
       minX: headMinX,
       maxX: headMaxX,
+      cranialMinX,
+      cranialMaxX,
       minZ: headMinZ,
       foreheadZ,
       crownY,
+      browRidgeY,
       eyeY,
+      upperLipY,
+      lowerLipY,
+      mouthY,
       chinY,
       chinZ,
       leftEye,
@@ -1316,6 +1395,8 @@ function extractConformalBodyShell(
     roughness: number;
     baseColorPng?: Buffer;
     doubleSided?: boolean;
+    /** Optional per-vertex thickness function (overrides constant `thicknessMeters`, e.g. recessing under-armor cloth). */
+    thicknessFn?: (x: number, y: number, z: number, origV: number) => number;
     thicknessMeters: number;
     relaxPasses?: number;
     uvScale?: number;
@@ -1353,7 +1434,7 @@ function extractConformalBodyShell(
     const ny = smoothNorm[origV * 3 + 1];
     const nz = smoothNorm[origV * 3 + 2];
 
-    let off = opts.thicknessMeters;
+    let off = opts.thicknessFn ? opts.thicknessFn(x, y, z, origV) : opts.thicknessMeters;
     if (opts.hemFlare && y < opts.hemFlare.startY) {
       const drop = clamp((opts.hemFlare.startY - y) / 0.35, 0, 1);
       off += drop * opts.hemFlare.strength;
@@ -1516,12 +1597,15 @@ function extractConformalBodyShell(
       pb.pos = Array.from(tmp);
     }
 
-    // Safety push-out: ensure no smoothed cloth vertex dips closer than 3.5 mm to the underlying skin!
+    // Safety push-out: ensure no smoothed cloth vertex dips closer than 3.5 mm to the underlying skin
+    // (skip when `thicknessFn` intentionally recesses an under-armor interior layer below 0 mm!)
     for (let v = 0; v < vCount; v++) {
       const ov = localToOrig[v];
       const bx = vertsMeters[ov * 3];
       const by = vertsMeters[ov * 3 + 1];
       const bz = vertsMeters[ov * 3 + 2];
+      const localThick = opts.thicknessFn ? opts.thicknessFn(bx, by, bz, ov) : opts.thicknessMeters;
+      if (localThick <= 0) continue;
       const nx = smoothNorm[ov * 3];
       const ny = smoothNorm[ov * 3 + 1];
       const nz = smoothNorm[ov * 3 + 2];
@@ -1529,7 +1613,7 @@ function extractConformalBodyShell(
       const dy = pb.pos[v * 3 + 1] - by;
       const dz = pb.pos[v * 3 + 2] - bz;
       const proj = dx * nx + dy * ny + dz * nz;
-      const minClear = Math.max(0.004, opts.thicknessMeters * 0.52);
+      const minClear = Math.max(0.0012, localThick * 0.52);
       if (proj < minClear) {
         const push = minClear - proj;
         pb.pos[v * 3] += nx * push;
@@ -1970,7 +2054,7 @@ export function resolveCharacterStyleDefaults(req: CharacterCompileRequest): {
     else if (/\b(senator|priest|monk|scholar|philosopher|druid)\b/.test(hint)) garment = "robe";
     else if (isRomanCivilian) garment = "tunic";
     else if (/\b(comedian|host|speaker|executive)\b/.test(hint)) garment = "blazer";
-    else if (/\b(officer|soldier|police|guard)\b/.test(hint)) garment = "uniform";
+    else if (/\b(officer|soldier|police|guard|patrol)\b/.test(hint)) garment = "uniform";
     else garment = isFemale ? "blazer" : "suit_jacket";
   }
 
@@ -2582,8 +2666,8 @@ function appendAnatomicalRigidCuirass(
     const start = steelPrim.pos.length / 3;
     for (let r = 0; r <= rows; r++) {
       const tv = r / rows; // 0 = underarm seam, 1 = collarbone/neckline
-      // Carve anatomical open armholes smoothly inward as the chest rises toward the collarbones
-      const maxXAtRow = armholeHalfX * (1.03 - tv * 0.14);
+      // Carve anatomical open armholes matching outer shoulder arches cleanly (ZERO upper-pec corner notch!)
+      const maxXAtRow = armholeHalfX * (1.03 - tv * 0.04);
       for (let c = 0; c <= cols; c++) {
         const tu = c / cols;
         const sx = (tu - 0.5) * 2; // -1 .. +1 across chest width
@@ -2654,19 +2738,19 @@ function appendAnatomicalRigidCuirass(
     const pivotY = sp3Y - 0.016 * sH;
     const baseArchH = neckY - 0.008 * sH - pivotY;
     const xStart = 0.056 * sH;
-    const xEnd = armholeHalfX * (banded ? 0.96 : 0.86);
+    const xEnd = armholeHalfX * (banded ? 0.92 : 0.86);
     const lameSpan = (xEnd - xStart) / shoulderLameCount;
 
     for (let li = 0; li < shoulderLameCount; li++) {
       const f = shoulderLameCount > 1 ? li / (shoulderLameCount - 1) : 0;
-      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.008 * sH : 0);
-      const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.004 * sH : 0);
+      const inAbs = xStart + li * lameSpan - (li > 0 ? 0.010 * sH : 0);
+      const outAbs = xStart + (li + 1) * lameSpan + (li < shoulderLameCount - 1 ? 0.005 * sH : 0);
       const innerX = sign * inAbs;
       const outerX = sign * outAbs;
-      // Progressive stepping: outer lames arch neatly over the collarbone/trapezius and meet the chestplate cleanly (ZERO armpit overhang!)
-      const archH = baseArchH * (1.00 - f * 0.14) + 0.004 * sH * (1 - f * 0.4);
+      // Progressive stepping: outer lames arch neatly over collarbone & trapezius to telescope smoothly into deltoid pauldrons!
+      const archH = baseArchH * (1.00 - f * 0.10) + 0.004 * sH * (1 - f * 0.35);
       const stepOut = (0.004 + f * 0.005) * sH;
-      const arcSpan = Math.PI * (0.64 - f * 0.04);
+      const arcSpan = Math.PI * (0.64 - f * 0.03);
 
       const sStart = steelPrim.pos.length / 3;
       const xCols = [
@@ -2680,8 +2764,8 @@ function appendAnatomicalRigidCuirass(
           const th = ang >= 0 ? 0.34 * sign : Math.PI - 0.34 * sign;
           const rZ = Math.max(0.098 * sH, contour.sampleR(sp3Y, th) * Math.abs(Math.cos(th)) + 0.028 * sH) + col.radBoost;
           const pz = contour.cz + Math.sin(ang) * rZ;
-          // Follow natural anatomical collarbone-to-deltoid slope outward
-          const slopeDrop = (Math.abs(col.x) - xStart) * 0.24;
+          // Follow natural anatomical collarbone-to-deltoid slope outward smoothly
+          const slopeDrop = (Math.abs(col.x) - xStart) * 0.18;
           const py = pivotY + Math.cos(ang) * (archH + col.radBoost * 0.7) - slopeDrop;
           const nx = sign * (0.14 + f * 0.28);
           const ny = Math.cos(ang);
@@ -2775,16 +2859,16 @@ function appendRigidDeltoidPauldrons(
     const lames = 3;
     for (let li = 0; li < lames; li++) {
       const f = li / (lames - 1);
-      // Curved domed overlapping pauldrons hugging the shoulder cap smoothly (ZERO boxy football-pad overhang!)
-      const alongStart = (-0.018 + li * 0.036) * sH;
-      const alongEnd = alongStart + 0.048 * sH;
-      const radTop = measuredArmR + (0.012 + f * 0.004) * sH;
-      const radBot = radTop + 0.004 * sH;
+      // Curved domed overlapping pauldrons telescoping cleanly under the shoulder arches (ZERO boxy overhang or split gap!)
+      const alongStart = (-0.036 + li * 0.038) * sH;
+      const alongEnd = alongStart + 0.050 * sH;
+      const radTop = measuredArmR + (0.011 + f * 0.004) * sH;
+      const radBot = radTop + 0.003 * sH;
       const segPhi = 14;
-      const halfSpan = Math.PI * (0.50 - f * 0.04); // sleek curved deltoid cap arc (~180 deg)
+      const halfSpan = Math.PI * (0.54 - f * 0.04); // sleek curved deltoid cap arc (~194 deg)
 
       const rings = [
-        { along: alongStart - (li === 0 ? 0.008 * sH : 0), r: radTop * (li === 0 ? 0.78 : 0.94) },
+        { along: alongStart - (li === 0 ? 0.010 * sH : 0), r: radTop * (li === 0 ? 0.72 : 0.94) },
         { along: alongStart, r: radTop },
         { along: alongEnd, r: radBot },
         { along: alongEnd, r: radBot - 0.005 * sH },
@@ -3152,23 +3236,23 @@ function appendContouredHelmet(
   const headIdx = UNIVERSAL_SKELETON_BONES.indexOf("head");
   const [j, w] = normalizeWeights(headIdx, 1, 0, 0);
 
-  const headRx = Math.max(0.075 * sH, (sb.maxX - sb.minX) * 0.5);
+  const headRx = Math.max(0.068 * sH, (sb.cranialMaxX - sb.cranialMinX) * 0.5);
   const headRz = Math.max(0.088 * sH, (sb.foreheadZ - sb.minZ) * 0.5);
   const headCenterZ = (sb.minZ + sb.foreheadZ) * 0.5;
-  const bowlY = sb.eyeY + 0.042 * sH;
-  const bowlRy = Math.max(0.088 * sH, sb.crownY - bowlY + 0.022 * sH);
-  const bowlRx = headRx * 1.18;
-  const bowlRz = headRz * 1.20;
-  const bowlCenterZ = headCenterZ - 0.005 * sH;
+  const bowlY = sb.eyeY + 0.026 * sH;
+  const bowlRy = Math.max(0.094 * sH, sb.crownY - bowlY + 0.018 * sH);
+  const bowlRx = headRx * 1.14;
+  const bowlRz = headRz * 1.12;
+  const bowlCenterZ = headCenterZ - 0.004 * sH;
 
   appendEllipsoid(hatPrim, [0, bowlY, bowlCenterZ], bowlRx, bowlRy, bowlRz, headIdx, headIdx, 1, 24, 14, 0, 0, 0, Math.PI * 0.56);
   const helmetCrownY = bowlY + bowlRy;
 
   if (hg.browVisor) {
-    // Solid forged brow peak cleanly ABOVE the eyebrows so eyes and expression remain 100% visible!
+    // Solid forged brow peak right at the anatomical brow ridge (~1.8 cm above eye center)!
     const browSegs = 16;
     const bStart = hatPrim.pos.length / 3;
-    const browY = sb.eyeY + 0.052 * sH;
+    const browY = sb.browRidgeY + 0.004 * sH;
     const bProfile: Array<{ ext: number; dy: number; ny: number }> = [
       { ext: -0.002 * sH, dy: 0.006 * sH, ny: 0.85 },
       { ext: 0.026 * sH, dy: 0.002 * sH, ny: 0.55 },
@@ -3604,6 +3688,196 @@ const FACIAL_MORPH_TARGET_SPECS: ReadonlyArray<{ name: string; relPath: string }
 ];
 
 /**
+ * Non-destructive AAA seam-safe body occlusion:
+ * Erodes any covered-body vertex mask inward by `rings` topological vertex rings away from every open
+ * boundary (sleeve cuffs, collars, ankles, hems). Interior vertices are safely culled; the eroded
+ * boundary rings STAY in the skin mesh and are shrink-pushed inward 3.5 mm so floating hands, amputated
+ * ankles, and see-through collars become topologically impossible while skin never pokes through cloth!
+ */
+export function erodeCoveredBodyVertices(
+  rawCovered: ReadonlySet<number>,
+  neighbors: readonly ReadonlySet<number>[],
+  hardCulled: ReadonlySet<number>,
+  rings = 2
+): { culled: Set<number>; shrinkPush: Set<number> } {
+  let current = new Set<number>(rawCovered);
+  for (let pass = 0; pass < rings; pass++) {
+    const next = new Set<number>();
+    for (const v of current) {
+      if (hardCulled.has(v)) {
+        next.add(v);
+        continue;
+      }
+      const nb = neighbors[v];
+      if (!nb || nb.size === 0) {
+        next.add(v);
+        continue;
+      }
+      let allNeighborsCovered = true;
+      for (const n of nb) {
+        if (!current.has(n)) {
+          allNeighborsCovered = false;
+          break;
+        }
+      }
+      if (allNeighborsCovered) next.add(v);
+    }
+    current = next;
+  }
+  const shrinkPush = new Set<number>();
+  for (const v of rawCovered) {
+    if (!current.has(v)) shrinkPush.add(v);
+  }
+  return { culled: current, shrinkPush };
+}
+
+function rotatePointAroundAxis(p: Vec3, pivot: Vec3, axis: Vec3, rad: number): Vec3 {
+  const vx = p[0] - pivot[0];
+  const vy = p[1] - pivot[1];
+  const vz = p[2] - pivot[2];
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const kx = axis[0], ky = axis[1], kz = axis[2];
+  const cx = ky * vz - kz * vy;
+  const cy = kz * vx - kx * vz;
+  const cz = kx * vy - ky * vx;
+  const kd = kx * vx + ky * vy + kz * vz;
+  return [
+    pivot[0] + vx * c + cx * s + kx * kd * (1 - c),
+    pivot[1] + vy * c + cy * s + ky * kd * (1 - c),
+    pivot[2] + vz * c + cz * s + kz * kd * (1 - c),
+  ];
+}
+
+/**
+ * Compute anatomical closed-fist finger-curl displacement deltas directly from MakeHuman's REAL
+ * 30 finger bone weights (`weights.game_engine.json`) and knuckle joint cubes (`rig.game_engine.json`).
+ * Keeps the exported skeleton at 23 universal bones while giving every character natural relaxed hands
+ * AND crisp weapon-gripping fists (baked or driven via `hand_grip_r` / `hand_grip_l` morph targets)!
+ */
+function computeMakeHumanFingerCurlDeltas(
+  body: MorphedMakeHumanBody,
+  side: "l" | "r"
+): Map<number, Vec3> {
+  const { base, vertsMeters } = body;
+  const deltas = new Map<number, Vec3>();
+
+  const jointPos = (boneName: string): Vec3 | null => {
+    const spec = base.rigSpec[boneName];
+    if (!spec?.head) return null;
+    if (spec.head.strategy === "CUBE" && spec.head.cube_name && base.vgroupsJson[spec.head.cube_name]) {
+      return meanMhVertexPos(vertsMeters, expandMhVertexRanges(base.vgroupsJson[spec.head.cube_name]));
+    }
+    if (spec.head.strategy === "MEAN" && Array.isArray(spec.head.vertex_indices)) {
+      return meanMhVertexPos(vertsMeters, spec.head.vertex_indices);
+    }
+    return null;
+  };
+
+  const idx1 = jointPos(`index_01_${side}`);
+  const mid1 = jointPos(`middle_01_${side}`);
+  const pnk1 = jointPos(`pinky_01_${side}`);
+  if (!idx1 || !mid1 || !pnk1) return deltas;
+
+  // Knuckle flexion axis: pinky->index on right hand, index->pinky on left hand so +rad ALWAYS curls inward to palm!
+  const knuckleAxis = v3Norm(side === "r" ? v3Sub(idx1, pnk1) : v3Sub(pnk1, idx1));
+
+  type FingerDef = {
+    names: [string, string, string];
+    pivots: [Vec3, Vec3, Vec3];
+    axis: Vec3;
+    angles: [number, number, number];
+  };
+  const fingers: FingerDef[] = [];
+
+  for (const fname of ["index", "middle", "ring", "pinky"] as const) {
+    const p1 = jointPos(`${fname}_01_${side}`);
+    const p2 = jointPos(`${fname}_02_${side}`);
+    const p3 = jointPos(`${fname}_03_${side}`);
+    if (!p1 || !p2 || !p3) continue;
+    fingers.push({
+      names: [`${fname}_01_${side}`, `${fname}_02_${side}`, `${fname}_03_${side}`],
+      pivots: [p1, p2, p3],
+      axis: knuckleAxis,
+      // Progressive anatomical fist curl (MCP ~66°, PIP ~82°, DIP ~55°)
+      angles: fname === "index" ? [1.10, 1.38, 0.90] : [1.18, 1.44, 0.95],
+    });
+  }
+
+  const th1 = jointPos(`thumb_01_${side}`);
+  const th2 = jointPos(`thumb_02_${side}`);
+  const th3 = jointPos(`thumb_03_${side}`);
+  if (th1 && th2 && th3) {
+    // Thumb opposition axis: cross(thumbDir, towardMiddleKnuckle) so +rad ALWAYS swings thumb across the palm!
+    const thumbAxis = v3Norm(v3Cross(v3Sub(th2, th1), v3Sub(mid1, th1)));
+    fingers.push({
+      names: [`thumb_01_${side}`, `thumb_02_${side}`, `thumb_03_${side}`],
+      pivots: [th1, th2, th3],
+      axis: thumbAxis,
+      angles: [0.68, 0.66, 0.52],
+    });
+  }
+
+  if (fingers.length === 0) return deltas;
+
+  // Collect per-vertex weights for each finger's 3 phalanges
+  const vertFingerWeights = new Map<number, Map<number, [number, number, number]>>();
+  for (let fi = 0; fi < fingers.length; fi++) {
+    const f = fingers[fi];
+    for (let pi = 0; pi < 3; pi++) {
+      const entries = base.weightsMap[f.names[pi]];
+      if (!entries) continue;
+      for (const [vi, w] of entries) {
+        if (vi < 0 || vi > MAKEHUMAN_BODY_MAX_VERTEX || w <= 1e-4) continue;
+        let fm = vertFingerWeights.get(vi);
+        if (!fm) {
+          fm = new Map();
+          vertFingerWeights.set(vi, fm);
+        }
+        let arr = fm.get(fi);
+        if (!arr) {
+          arr = [0, 0, 0];
+          fm.set(fi, arr);
+        }
+        arr[pi] += w;
+      }
+    }
+  }
+
+  for (const [vi, fm] of vertFingerWeights.entries()) {
+    const orig: Vec3 = [vertsMeters[vi * 3], vertsMeters[vi * 3 + 1], vertsMeters[vi * 3 + 2]];
+    let dx = 0, dy = 0, dz = 0;
+    for (const [fi, [w1, w2, w3]] of fm.entries()) {
+      const total = w1 + w2 + w3;
+      if (total <= 1e-4) continue;
+      const f = fingers[fi];
+      const influence = Math.min(1, total);
+      const frac23 = (w2 + w3) / total;
+      const frac3 = w3 / total;
+
+      // Hierarchical 3-joint curl: MCP -> PIP -> DIP around each rotated joint pivot!
+      let p = rotatePointAroundAxis(orig, f.pivots[0], f.axis, f.angles[0] * influence);
+      const piv2 = rotatePointAroundAxis(f.pivots[1], f.pivots[0], f.axis, f.angles[0] * influence);
+      if (frac23 > 1e-4) {
+        p = rotatePointAroundAxis(p, piv2, f.axis, f.angles[1] * influence * frac23);
+      }
+      if (frac3 > 1e-4) {
+        let piv3 = rotatePointAroundAxis(f.pivots[2], f.pivots[0], f.axis, f.angles[0] * influence);
+        piv3 = rotatePointAroundAxis(piv3, piv2, f.axis, f.angles[1] * influence * frac23);
+        p = rotatePointAroundAxis(p, piv3, f.axis, f.angles[2] * influence * frac3);
+      }
+      dx += (p[0] - orig[0]) * (total / Math.max(total, 1));
+      dy += (p[1] - orig[1]) * (total / Math.max(total, 1));
+      dz += (p[2] - orig[2]) * (total / Math.max(total, 1));
+    }
+    if (Math.hypot(dx, dy, dz) > 1e-5) {
+      deltas.set(vi, [dx, dy, dz]);
+    }
+  }
+  return deltas;
+}
+
+/**
  * Build anatomically faithful character primitives from MakeHuman's real 13.4k sculpted body mesh +
  * universal composable physical garment/armor/helmet/footwear primitives + real UV-mapped CC0 human skin!
  */
@@ -3622,6 +3896,7 @@ function buildMakeHumanConformalCharacter(
     objaverseSidearm?: { id: string; name: string; glb: Buffer };
     ironPbrSwatch?: MaterialPbrSwatch;
     includeFacialMorphs?: boolean;
+    handGrip?: "none" | "right" | "left" | "both";
   }
 ): {
   primitives: PrimitiveBuilder[];
@@ -3630,6 +3905,8 @@ function buildMakeHumanConformalCharacter(
   hasDrapedSkirt: boolean;
   hasLowCutShoes: boolean;
   helmetToSkullWidthRatio?: number;
+  helmetBrowOffsetMeters?: number;
+  beardLipClearanceMeters?: number;
   sidearmAttachmentGapMeters?: number;
   clothBakedVertices: number;
   clothMaxDrapeMeters: number;
@@ -3641,7 +3918,7 @@ function buildMakeHumanConformalCharacter(
   const sb = body.skullBounds;
   const outfit = style.outfitSpec;
 
-  const headRx = Math.max(0.075 * sH, (sb.maxX - sb.minX) * 0.5);
+  const headRx = Math.max(0.068 * sH, (sb.cranialMaxX - sb.cranialMinX) * 0.5);
   const headTopY = sb.crownY;
   const headMinZ = sb.minZ;
   const foreheadZ = sb.foreheadZ;
@@ -3727,7 +4004,10 @@ function buildMakeHumanConformalCharacter(
   let hasMhcloGreaves = false;
   let hasMhcloCloak = false;
   let helmetToSkullWidthRatio: number | undefined;
+  let helmetBrowOffsetMeters: number | undefined;
+  let beardLipClearanceMeters: number | undefined;
   let sidearmAttachmentGapMeters: number | undefined;
+  const hardCulledBodyVerts = new Set<number>();
 
   for (const asset of community.clothesAssets) {
     const fitted = fitMhcloCommunityAssetToBody(asset, body, { roughness: 0.84 });
@@ -3772,8 +4052,15 @@ function buildMakeHumanConformalCharacter(
   if (community.bootsAsset) {
     const shoeTitleLow = `${community.bootsAsset.title} ${community.bootsAsset.category}`.toLowerCase();
     const isFlatDressShoe = /\b(flat|flats|ballet|slipper|pump|pumps|mary\s*jane)\b/.test(shoeTitleLow);
+    const isDarkHistoricalLoafer = style.era === "19th_century" && /\bloafer/i.test(shoeTitleLow);
     const fittedBoots = fitMhcloCommunityAssetToBody(community.bootsAsset, body, {
-      tintHex: isFlatDressShoe ? "#262830" : !community.bootsAsset.diskPaths.diffuse ? style.bootColor : undefined,
+      tintHex: isFlatDressShoe
+        ? "#262830"
+        : isDarkHistoricalLoafer
+          ? "#3c3734"
+          : !community.bootsAsset.diskPaths.diffuse
+            ? style.bootColor
+            : undefined,
       roughness: 0.48,
       metallic: 0.08,
       groundMinYToZero: true,
@@ -3813,9 +4100,13 @@ function buildMakeHumanConformalCharacter(
           const underSole = vy <= 0.015 * sH;
           const insideToeBox = vz >= footMidZ + 0.018 * sH && vy <= 0.036 * sH;
           const insideHeelCup = vz <= footMinZ + 0.022 * sH && vy <= 0.036 * sH;
-          if (underSole || insideToeBox || insideHeelCup) coveredBodyVerts.add(v);
+          if (underSole || insideToeBox || insideHeelCup) {
+            coveredBodyVerts.add(v);
+            if (underSole) hardCulledBodyVerts.add(v);
+          }
         } else if (vy <= Math.min(0.078 * sH, shoeMaxY - 0.012 * sH)) {
           coveredBodyVerts.add(v);
+          if (vy <= 0.015 * sH) hardCulledBodyVerts.add(v);
         }
       }
       hasMhcloBoots = true;
@@ -3874,21 +4165,32 @@ function buildMakeHumanConformalCharacter(
         roughness: 0.88,
         baseColorPng: secondaryTex,
         thicknessMeters: 0.0048 * sH,
-        relaxPasses: 3,
+        // Keep undertunic 100% CONTINUOUS across collar, clavicles, shoulders, armpits & sleeves (ZERO see-through holes!)
+        // while smoothly recessing the armor-covered chest/rib core -8.5 mm inward so even sculpted Objaverse
+        // muscle cuirasses sit 100% cleanly outside with ZERO red undertunic fabric poking through!
+        thicknessFn: (vx, vy) => {
+          const coreMaxX = outfit.torso === "plate_cuirass" ? armholeHalfX * 1.02 : armholeHalfX * 0.92;
+          const inArmoredCore =
+            vy >= pelY + 0.014 * sH &&
+            vy <= neckY - 0.044 * sH &&
+            Math.abs(vx) < coreMaxX;
+          if (inArmoredCore) return -0.0085 * sH;
+          const inTransitionBand =
+            vy >= pelY + 0.006 * sH &&
+            vy <= neckY - 0.030 * sH &&
+            Math.abs(vx) < coreMaxX + 0.012 * sH;
+          return inTransitionBand ? 0.0004 * sH : 0.0046 * sH;
+        },
+        relaxPasses: outfit.torso === "plate_cuirass" ? 0 : 2,
         uvScale: 3.8,
-        snapTopHemY: neckY - 0.016 * sH,
+        snapTopHemY: neckY - 0.014 * sH,
         snapSleeveHemAbsX: sleeveCutX,
         coveredBodyVerts,
         keepTriangle: (cx, cy, _cz, v0, v1, v2) => {
           const wTorso = avgTriW(v0, v1, v2, [pelIdx, sp1Idx, sp2Idx, sp3Idx, clL, clR, uaL, uaR]);
           if (wTorso < 0.35) return false;
-          if (cy > neckY - 0.014 * sH || cy < pelY - 0.02 * sH) return false;
+          if (cy > neckY - 0.012 * sH || cy < pelY - 0.025 * sH) return false;
           if (Math.abs(cx) > sleeveCutX) return false;
-          // Exclude central chest/ribcage/pectoral core completely up to the collar line so rigid steel/cuirass
-          // armor sits cleanly over the full torso without red undertunic fabric cutting across the upper chest!
-          if (cy >= pelY + 0.016 * sH && cy <= neckY - 0.036 * sH && Math.abs(cx) < armholeHalfX + 0.012 * sH) {
-            return false;
-          }
           return true;
         },
       });
@@ -4292,11 +4594,36 @@ function buildMakeHumanConformalCharacter(
   if (!hasMhcloBoots && outfit.footwear !== "barefoot") {
     const bootPrim = makePrim(`footwear_${outfit.footwear}`, [1, 1, 1, 1], 0.06, 0.56, true, leatherTex);
     appendFootwear(bootPrim, body, outfit.footwear, coveredBodyVerts);
+    // Mark under-sole foot vertices (<= 0.012*sH) as hard-culled so bare soles never poke underneath shoes/sandals!
+    const baLIdx = bIdx("ball_l");
+    const baRIdx = bIdx("ball_r");
+    for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+      if (body.vertsMeters[v * 3 + 1] <= 0.012 * sH && sumW(v, [foL, foR, baLIdx, baRIdx]) > 0.35) {
+        hardCulledBodyVerts.add(v);
+      }
+    }
     garmentPrims.push(bootPrim);
     assetProvenance.footwear = "rigid_anatomical_shell";
   }
 
-  // 5. Exposed MakeHuman Anatomical Skin (head, face, ears, tight neck, hands, plus bare arms/calves for skirts & sandals)
+  // Non-destructive AAA seam-safe occlusion: erode `coveredBodyVerts` 2 topological rings inward from every
+  // garment opening (wrists, collar, ankles, hems) and shrink-push those boundary skin rings 3.5 mm inward
+  // instead of deleting them -> topologically IMPOSSIBLE to produce floating hands or see-through collars!
+  const { culled: erodedCoveredVerts, shrinkPush: shrinkPushSkinVerts } = erodeCoveredBodyVertices(
+    coveredBodyVerts,
+    body.base.bodyNeighbors,
+    hardCulledBodyVerts,
+    2
+  );
+
+  // Precompute MakeHuman anatomical finger-curl deltas from REAL finger bone weights & knuckle pivots!
+  const handGripMode = community.handGrip ?? "none";
+  const fingerDeltasR = computeMakeHumanFingerCurlDeltas(body, "r");
+  const fingerDeltasL = computeMakeHumanFingerCurlDeltas(body, "l");
+  const bakedCurlR = handGripMode === "right" || handGripMode === "both" ? 1.0 : 0.22;
+  const bakedCurlL = handGripMode === "left" || handGripMode === "both" ? 1.0 : 0.22;
+
+  // 5. Exposed MakeHuman Anatomical Skin (head, face, ears, continuous neck/collar, hands/wrists, plus bare arms/calves)
   //    Uses REAL MakeHuman UV-mapped photographed CC0 skin diffuse PNG when available!
   const skinPrim = makePrim(
     "skin",
@@ -4311,10 +4638,34 @@ function buildMakeHumanConformalCharacter(
   const ensureSkin = (origV: number, u: number, v: number): number => {
     const ex = origToSkin.get(origV);
     if (ex !== undefined) return ex;
+    let px = vertsMeters[origV * 3];
+    let py = vertsMeters[origV * 3 + 1];
+    let pz = vertsMeters[origV * 3 + 2];
+    const nx = smoothNorm[origV * 3];
+    const ny = smoothNorm[origV * 3 + 1];
+    const nz = smoothNorm[origV * 3 + 2];
+    if (shrinkPushSkinVerts.has(origV)) {
+      const recess = 0.0038 * sH;
+      px -= nx * recess;
+      py -= ny * recess;
+      pz -= nz * recess;
+    }
+    const fdr = fingerDeltasR.get(origV);
+    if (fdr) {
+      px += fdr[0] * bakedCurlR;
+      py += fdr[1] * bakedCurlR;
+      pz += fdr[2] * bakedCurlR;
+    }
+    const fdl = fingerDeltasL.get(origV);
+    if (fdl) {
+      px += fdl[0] * bakedCurlL;
+      py += fdl[1] * bakedCurlL;
+      pz += fdl[2] * bakedCurlL;
+    }
     const idx = pushVertex(
       skinPrim,
-      [vertsMeters[origV * 3], vertsMeters[origV * 3 + 1], vertsMeters[origV * 3 + 2]],
-      [smoothNorm[origV * 3], smoothNorm[origV * 3 + 1], smoothNorm[origV * 3 + 2]],
+      [px, py, pz],
+      [nx, ny, nz],
       u,
       v,
       [origJoints[origV * 4], origJoints[origV * 4 + 1], origJoints[origV * 4 + 2], origJoints[origV * 4 + 3]],
@@ -4338,28 +4689,28 @@ function buildMakeHumanConformalCharacter(
     const v0 = base.cornerToOrigVert[i0];
     const v1 = base.cornerToOrigVert[i0 + 1];
     const v2 = base.cornerToOrigVert[i0 + 2];
-    if (coveredBodyVerts.has(v0) && coveredBodyVerts.has(v1) && coveredBodyVerts.has(v2)) continue;
+    if (erodedCoveredVerts.has(v0) && erodedCoveredVerts.has(v1) && erodedCoveredVerts.has(v2)) continue;
 
     const cx = (vertsMeters[v0 * 3] + vertsMeters[v1 * 3] + vertsMeters[v2 * 3]) / 3;
     const cy = (vertsMeters[v0 * 3 + 1] + vertsMeters[v1 * 3 + 1] + vertsMeters[v2 * 3 + 1]) / 3;
-    const cz = (vertsMeters[v0 * 3 + 2] + vertsMeters[v1 * 3 + 2] + vertsMeters[v2 * 3 + 2]) / 3;
 
-    const wHead = avgTriW(v0, v1, v2, [headIdx, neckIdx]);
+    const wHead = avgTriW(v0, v1, v2, [headIdx, neckIdx, sp3Idx, clL, clR]);
     const wHand = avgTriW(v0, v1, v2, [haL, haR]);
-    const wFore = avgTriW(v0, v1, v2, [uaL, uaR, laL, laR]);
+    const wFore = avgTriW(v0, v1, v2, [uaL, uaR, laL, laR, haL, haR]);
     const wLeg = avgTriW(v0, v1, v2, [thL, thR, caL, caR, foL, foR, baL, baR]);
 
-    const inNeckColumn = Math.abs(cx) < 0.062 * sH;
-    const neckFloorY = cz < neckW[2] + 0.008 * sH ? neckW[1] - 0.004 * sH : neckW[1] - 0.018 * sH;
+    // Continuous neck/collar/clavicle bridge extending cleanly inside shirts, tunics & armor (eroded shrink-push prevents poke-through!)
+    const inNeckCollarZone = Math.abs(cx) < 0.118 * sH && cy > neckW[1] - 0.068 * sH && wHead > 0.35;
     const keepHeadNeck =
-      (cy > headW[1] - 0.055 * sH && Math.abs(cx) < 0.13 * sH) ||
-      (inNeckColumn && cy > neckFloorY && (wHead > 0.22 || cy > neckW[1] - 0.002 * sH));
-    const keepHand = wHand > 0.22;
-    const keepForearm = bareForearms && wFore > 0.35 && Math.abs(cx) > elbowX - 0.065 * sH;
+      (cy > headW[1] - 0.095 * sH && Math.abs(cx) < 0.135 * sH) ||
+      inNeckCollarZone;
+    // Continuous wrist/hand overlap running 4.5 cm inside long-sleeve cuffs (zero floating hands!)
+    const keepHand = wHand > 0.02 || (wFore > 0.35 && Math.abs(cx) > wristX - 0.055 * sH);
+    const keepForearm = bareForearms && wFore > 0.35 && Math.abs(cx) > elbowX - 0.075 * sH;
     const keepCalf =
       bareLowerLegs &&
       wLeg > 0.35 &&
-      cy > (openFootwear || hasLowCutShoes ? 0.002 : 0.08 * sH) &&
+      cy > (openFootwear || hasLowCutShoes ? 0.002 : 0.06 * sH) &&
       cy < kneeY + (hasMhcloSkirt ? 0.14 * sH : 0.10 * sH);
     const keepOpenFoot = (openFootwear || hasLowCutShoes) && wLeg > 0.35 && cy <= 0.14 * sH;
 
@@ -4372,9 +4723,8 @@ function buildMakeHumanConformalCharacter(
     }
   }
 
-  // Embed standard glTF 2.0 facial morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`)
-  // directly onto `skinPrim` so ANY host engine (Mode 1, Mode 2, Mode 3, Three.js, Babylon, Godot, Unity, Unreal)
-  // drives real phoneme lip-sync & natural blinking straight from the compiled `.glb`!
+  // Embed standard glTF 2.0 facial & hand-grip morph targets (`mouth_open`, `mouth_purse`, `mouth_smile`, `blink_l`, `blink_r`,
+  // `hand_grip_r`, `hand_grip_l`) directly onto `skinPrim` so ANY host engine drives lip-sync, blinking, AND weapon grips cleanly!
   const skinVertCount = Math.floor(skinPrim.pos.length / 3);
   if (skinVertCount > 0 && community.includeFacialMorphs !== false) {
     const builtMorphs: Array<{ name: string; deltas: number[] }> = [];
@@ -4395,6 +4745,24 @@ function buildMakeHumanConformalCharacter(
         builtMorphs.push({ name: spec.name, deltas });
       }
     }
+    // Add anatomical `hand_grip_r` and `hand_grip_l` morph targets (remaining curl from baked rest -> 1.0 closed fist!)
+    const addHandGripMorph = (name: string, fDeltas: Map<number, Vec3>, alreadyBaked: number) => {
+      const remain = Math.max(0, 1.0 - alreadyBaked);
+      const deltas = new Array<number>(skinVertCount * 3).fill(0);
+      let applied = 0;
+      for (const [origV, d] of fDeltas.entries()) {
+        const localIdx = origToSkin.get(origV);
+        if (localIdx === undefined) continue;
+        deltas[localIdx * 3] = d[0] * remain;
+        deltas[localIdx * 3 + 1] = d[1] * remain;
+        deltas[localIdx * 3 + 2] = d[2] * remain;
+        applied++;
+      }
+      if (applied > 0) builtMorphs.push({ name, deltas });
+    };
+    addHandGripMorph("hand_grip_r", fingerDeltasR, bakedCurlR);
+    addHandGripMorph("hand_grip_l", fingerDeltasL, bakedCurlL);
+
     if (builtMorphs.length > 0) {
       skinPrim.morphTargets = builtMorphs;
     }
@@ -4448,44 +4816,71 @@ function buildMakeHumanConformalCharacter(
   }
 
   if (style.facialHair === "chin_beard" || style.facialHair === "full_beard") {
-    // Body-conformal sculpted jaw & chin-curtain beard extracted directly from MakeHuman's lower jaw/chin
-    // strictly below the lips — mathematically impossible to look like a floating sphere over the mouth!
-    const mouthY = sb.chinY + (sb.eyeY - sb.chinY) * 0.44;
+    // Canonical landmark-anchored sculpted jaw & chin-curtain beard extracted strictly from MakeHuman's
+    // HEAD/JAW vertices (`sb.chinY` .. `sb.lowerLipY`, excluding throat/neck triangles!) — strictly below the
+    // lower lip on center so lips & lip-sync remain 100% unobstructed while framing the jawline naturally!
+    const beardHex = style.hairColor === "#000000" ? "#261d17" : style.hairColor;
+    const beardTex = generateSurfaceTexturePng("wool", beardHex);
     const beardShell = extractConformalBodyShell(body, {
       name: "facial_hair_beard",
-      baseColor: parseHexColor(style.hairColor, "#2c2119"),
-      metallic: 0.02,
-      roughness: 0.88,
+      baseColor: [1, 1, 1, 1],
+      metallic: 0.01,
+      roughness: 0.92,
+      baseColorPng: beardTex,
       doubleSided: true,
-      thicknessMeters: (style.facialHair === "full_beard" ? 0.011 : 0.0085) * sH,
+      thicknessMeters: (style.facialHair === "full_beard" ? 0.008 : 0.0065) * sH,
+      thicknessFn: (vx, vy) => {
+        // Softly sculpted chin fullness tapering to 2.2 mm along cheek/jaw perimeter (never a thick black collar!)
+        const chinT = clamp(1 - (vy - sb.chinY) / Math.max(0.03, sb.mouthY - sb.chinY), 0, 1);
+        const sideT = clamp(Math.abs(vx) / Math.max(0.05, headRx), 0, 1);
+        return (0.0022 + chinT * 0.0045 + (1 - sideT) * chinT * 0.0018) * sH;
+      },
       relaxPasses: 2,
-      uvScale: 6.0,
+      uvScale: 10.0,
       keepTriangle: (cx, cy, cz, v0, v1, v2) => {
-        const wHead = avgTriW(v0, v1, v2, [headIdx, neckIdx]);
-        if (wHead < 0.45) return false;
-        const maxY = style.facialHair === "full_beard" ? sb.eyeY - 0.032 * sH : sb.chinY + (sb.eyeY - sb.chinY) * 0.28;
-        const minY = sb.chinY - 0.016 * sH;
-        if (cy < minY || cy > maxY) return false;
-        // Wrap forward jawline & cheeks (strictly forward of ear plane `headCenter[2] - 0.012*sH`)
-        if (cz < headCenter[2] - 0.012 * sH) return false;
-        // For chin_beard (Lincoln style), keep upper & lower lips unobstructed so facial lip-sync stays visible!
-        if (style.facialHair === "chin_beard" && cy > sb.chinY + (sb.eyeY - sb.chinY) * 0.20 && Math.abs(cx) < 0.036 * sH && cz > headCenter[2] + 0.050 * sH) {
-          return false;
+        // Strictly HEAD/JAW vertices (exclude `neck_01` front throat triangles so beard NEVER becomes a neck-brace!)
+        const wHeadOnly = avgTriW(v0, v1, v2, [headIdx]);
+        if (wHeadOnly < 0.62) return false;
+        const minY = sb.chinY + 0.001 * sH;
+        const maxCheekY = style.facialHair === "full_beard" ? sb.eyeY - 0.034 * sH : sb.mouthY + 0.010 * sH;
+        if (cy < minY || cy > maxCheekY) return false;
+        // Wrap forward jawline & sideburns strictly forward of the throat/ear rear plane
+        const minZJaw = cy < sb.chinY + 0.022 * sH ? headCenter[2] + 0.022 * sH : headCenter[2] + 0.004 * sH;
+        if (cz < minZJaw) return false;
+        // Center front face (`|cx| < 0.036*sH`): keep strictly BELOW lower lip (`sb.lowerLipY - 0.006*sH`) for chin_beard!
+        if (style.facialHair === "chin_beard") {
+          const sideFrac = clamp((Math.abs(cx) - 0.026 * sH) / (0.044 * sH), 0, 1);
+          const localTopY = (sb.lowerLipY - 0.007 * sH) + sideFrac * ((sb.mouthY + 0.010 * sH) - (sb.lowerLipY - 0.007 * sH));
+          if (cy > localTopY) return false;
+        } else {
+          if (Math.abs(cx) < 0.030 * sH && cy >= sb.lowerLipY - 0.003 * sH && cy <= sb.upperLipY + 0.003 * sH && cz > headCenter[2] + 0.065 * sH) {
+            return false;
+          }
         }
         return true;
       },
     });
     if (beardShell.indices.length > 0) {
       garmentPrims.push(beardShell);
+      if (style.facialHair === "chin_beard") {
+        let maxCenterBeardY = -Infinity;
+        for (let i = 0; i + 2 < beardShell.pos.length; i += 3) {
+          if (Math.abs(beardShell.pos[i]) < 0.024 * sH && beardShell.pos[i + 2] > headCenter[2] + 0.04 * sH) {
+            if (beardShell.pos[i + 1] > maxCenterBeardY) maxCenterBeardY = beardShell.pos[i + 1];
+          }
+        }
+        if (Number.isFinite(maxCenterBeardY)) {
+          beardLipClearanceMeters = Number((sb.lowerLipY - maxCenterBeardY).toFixed(4));
+        }
+      }
     }
   }
   if (style.facialHair === "mustache" || style.facialHair === "full_beard") {
-    const mouthY = sb.chinY + (sb.eyeY - sb.chinY) * 0.44;
-    appendBox(hairPrim, [0, mouthY + 0.014 * sH, sb.chinZ + 0.004 * sH], 0.046 * sH, 0.009 * sH, 0.010 * sH, headIdx);
+    appendBox(hairPrim, [0, sb.upperLipY + 0.006 * sH, sb.chinZ + 0.016 * sH], 0.046 * sH, 0.009 * sH, 0.010 * sH, headIdx);
   }
 
   // Headgear: prefer real artist-sculpted PBR `.glb` from Objaverse (798k CC models, zero API key!)
-  // mounted cleanly above eyebrow height onto the `head` bone; fall back to anatomical shell only when offline!
+  // mounted cleanly onto MakeHuman's canonical ear-free cranial temple width & brow ridge!
   const hg = outfit.headgear;
   if (hg.style === "flared_helmet" || hg.style === "domed_helmet") {
     const mountedHelmet = community.objaverseHelmet
@@ -4493,9 +4888,12 @@ function buildMakeHumanConformalCharacter(
           headBoneIndex: headIdx,
           skullMinX: sb.minX,
           skullMaxX: sb.maxX,
+          cranialMinX: sb.cranialMinX,
+          cranialMaxX: sb.cranialMaxX,
           skullMinZ: sb.minZ,
           skullForeheadZ: sb.foreheadZ,
           skullEyeY: sb.eyeY,
+          browRidgeY: sb.browRidgeY,
           skullCrownY: sb.crownY,
           skullChinY: sb.chinY,
           heightScale: sH,
@@ -4506,27 +4904,40 @@ function buildMakeHumanConformalCharacter(
     if (mountedHelmet && mountedHelmet.ok && mountedHelmet.primitives.length > 0) {
       for (const mp of mountedHelmet.primitives) garmentPrims.push(mp);
       helmetToSkullWidthRatio = mountedHelmet.helmetToSkullWidthRatio;
+      helmetBrowOffsetMeters = mountedHelmet.browOffsetAboveEyeMeters;
       fittedCommunityAssets.push(`objaverse:${community.objaverseHelmet!.id}:${community.objaverseHelmet!.name}`);
       assetProvenance.headgear = "tier2_cc0_artist_mesh";
     } else {
       appendContouredHelmet(hatPrim, crestBrassPrim, crestPlumePrim, body, hg);
-      helmetToSkullWidthRatio = 1.18;
+      helmetToSkullWidthRatio = 1.14;
+      helmetBrowOffsetMeters = Number((sb.browRidgeY - sb.eyeY + 0.004 * sH).toFixed(4));
       assetProvenance.headgear = "rigid_anatomical_shell";
     }
   } else if (hg.style === "stovepipe") {
+    // Classic 19th-century silk stovepipe hat seated snugly at FOREHEAD/TEMPLE band (`sb.eyeY + 0.044*sH`),
+    // NEVER perched on the crown apex! Gently curled brim + satin ribbon hatband + subtly flared tall crown.
+    const brimY = sb.eyeY + 0.039 * sH;
+    const hatCenterZ = headCenter[2] - 0.006 * sH;
+    const crownRx = headRx * 1.07;
+    const crownRz = headRz * 1.05;
     appendLoftedTube(hatPrim, [
-      { center: [0, headTopY - 0.018 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [0, headTopY - 0.005 * s, headCenter[2]], rx: headRx * 1.65, rz: headRz * 1.55, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-    ], 20, [0, 0, 1], true, true);
+      { center: [0, brimY - 0.005 * sH, hatCenterZ], rx: crownRx * 1.04, rz: crownRz * 1.04, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY - 0.002 * sH, hatCenterZ], rx: crownRx * 1.46, rz: crownRz * 1.38, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY + 0.007 * sH, hatCenterZ], rx: crownRx * 1.48, rz: crownRz * 1.40, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY + 0.004 * sH, hatCenterZ], rx: crownRx * 1.05, rz: crownRz * 1.04, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+    ], 24, [0, 0, 1], false, false);
     appendLoftedTube(hatPrim, [
-      { center: [0, headTopY - 0.010 * s, headCenter[2]], rx: headRx * 1.08, rz: headRz * 1.04, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [0, headTopY + 0.175 * s, headCenter[2]], rx: headRx * 1.15, rz: headRz * 1.10, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-    ], 20, [0, 0, 1], false, true);
+      { center: [0, brimY - 0.002 * sH, hatCenterZ], rx: crownRx * 1.06, rz: crownRz * 1.05, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY + 0.045 * sH, hatCenterZ], rx: crownRx * 1.04, rz: crownRz * 1.03, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY + 0.125 * sH, hatCenterZ], rx: crownRx * 1.07, rz: crownRz * 1.06, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [0, brimY + 0.178 * sH, hatCenterZ], rx: crownRx * 1.13, rz: crownRz * 1.11, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+    ], 24, [0, 0, 1], false, true);
     assetProvenance.headgear = "rigid_anatomical_shell";
   } else if (hg.style !== "none") {
-    appendEllipsoid(hatPrim, [0, headTopY - 0.012 * s, headCenter[2] - 0.008 * s], headRx * 1.22, 0.066 * s, headRz * 1.20, headIdx, headIdx, 1, 16, 10);
+    const hatBandY = sb.eyeY + 0.046 * sH;
+    appendEllipsoid(hatPrim, [0, hatBandY + 0.022 * sH, headCenter[2] - 0.006 * sH], headRx * 1.16, 0.066 * sH, headRz * 1.12, headIdx, headIdx, 1, 16, 10);
     if (hg.style === "wide_brim_hat" || hg.style === "cap") {
-      appendBox(hatPrim, [0, headTopY - 0.036 * s, headCenter[2] + (hg.style === "cap" ? headRz * 0.72 : 0)], headRx * (hg.style === "wide_brim_hat" ? 2.8 : 2.0), 0.014 * s, headRz * (hg.style === "wide_brim_hat" ? 2.6 : 1.4), headIdx);
+      appendBox(hatPrim, [0, hatBandY, headCenter[2] + (hg.style === "cap" ? headRz * 0.72 : 0)], headRx * (hg.style === "wide_brim_hat" ? 2.6 : 1.9), 0.013 * sH, headRz * (hg.style === "wide_brim_hat" ? 2.4 : 1.35), headIdx);
     }
     assetProvenance.headgear = "rigid_anatomical_shell";
   }
@@ -4547,6 +4958,8 @@ function buildMakeHumanConformalCharacter(
     hasDrapedSkirt,
     hasLowCutShoes,
     helmetToSkullWidthRatio,
+    helmetBrowOffsetMeters,
+    beardLipClearanceMeters,
     sidearmAttachmentGapMeters,
     clothBakedVertices,
     clothMaxDrapeMeters,
@@ -5513,10 +5926,17 @@ export class TornusCharacterCompiler {
     }
 
     // Dynamically select SFW CC0 MakeHuman Community assets from live/cached catalog (no blind hardcoded IDs!)
-    const isModernTailored =
+    // Prefer real artist-authored `.mhclo` tailored suits/coats for 19th-century, 20th-century, and modern
+    // tailored characters instead of falling back to procedural lapel strips!
+    const isTailoredSuitOutfit =
       explicitIds.length === 0 &&
-      (style.era === "modern" || style.era === "20th_century") &&
-      (style.garment === "blazer" || style.garment === "suit_jacket" || style.garment === "casual");
+      (style.era === "modern" || style.era === "20th_century" || style.era === "19th_century") &&
+      (style.garment === "blazer" ||
+        style.garment === "suit_jacket" ||
+        style.garment === "frock_coat" ||
+        style.garment === "casual");
+    const prefersFormalBowtieSuit =
+      style.gender !== "female" && (style.era === "19th_century" || style.garment === "frock_coat");
 
     const [dynSkinId, dynHairId, dynClothesId, dynShoesId, dynGreavesId, dynCloakId] = await Promise.all([
       this.selectDynamicCommunityAssetId(
@@ -5531,14 +5951,18 @@ export class TornusCharacterCompiler {
             { preferredIds: ["1669"] }
           )
         : Promise.resolve(null),
-      isModernTailored
+      isTailoredSuitOutfit
         ? this.selectDynamicCommunityAssetId(
-            style.gender === "female" ? "female suit" : "mens suit",
+            style.gender === "female"
+              ? "female suit"
+              : prefersFormalBowtieSuit
+                ? "suit jacket bowtie"
+                : "mens suit",
             { type: "clothes", era: style.era },
-            { preferredIds: [style.gender === "female" ? "1324" : "1733"] }
+            { preferredIds: [style.gender === "female" ? "1324" : prefersFormalBowtieSuit ? "1317" : "1733"] }
           )
         : Promise.resolve(null),
-      isModernTailored && style.outfitSpec.footwear === "flat_shoes"
+      isTailoredSuitOutfit && style.outfitSpec.footwear === "flat_shoes"
         ? this.selectDynamicCommunityAssetId(
             style.gender === "female" ? "flats" : "mens loafers",
             { type: "shoes", era: style.era },
@@ -5688,10 +6112,11 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 25,
+      v: 29,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
+      handGrip: req.handGrip ?? "none",
       assetQueries: req.assetQueries ?? null,
       useMh: hasMakeHumanDisk,
       offlineOnly: Boolean(req.offlineOnly),
@@ -5772,6 +6197,8 @@ export class TornusCharacterCompiler {
     let hasDrapedSkirt = false;
     let hasLowCutShoes = false;
     let helmetToSkullWidthRatio: number | undefined;
+    let helmetBrowOffsetMeters: number | undefined;
+    let beardLipClearanceMeters: number | undefined;
     let sidearmAttachmentGapMeters: number | undefined;
     let clothBakedVertices = 0;
     let clothMaxDrapeMeters = 0;
@@ -5794,6 +6221,7 @@ export class TornusCharacterCompiler {
       const built = buildMakeHumanConformalCharacter(style, mhBody, {
         ...community,
         includeFacialMorphs: req.includeFacialMorphs !== false,
+        handGrip: req.handGrip ?? "none",
       });
       primitives = built.primitives;
       fittedCommunityAssets = built.fittedCommunityAssets;
@@ -5801,6 +6229,8 @@ export class TornusCharacterCompiler {
       hasDrapedSkirt = built.hasDrapedSkirt;
       hasLowCutShoes = built.hasLowCutShoes;
       helmetToSkullWidthRatio = built.helmetToSkullWidthRatio;
+      helmetBrowOffsetMeters = built.helmetBrowOffsetMeters;
+      beardLipClearanceMeters = built.beardLipClearanceMeters;
       sidearmAttachmentGapMeters = built.sidearmAttachmentGapMeters;
       clothBakedVertices = built.clothBakedVertices;
       clothMaxDrapeMeters = built.clothMaxDrapeMeters;
@@ -5834,6 +6264,8 @@ export class TornusCharacterCompiler {
       hasDrapedSkirt,
       hasLowCutShoes,
       helmetToSkullWidthRatio,
+      helmetBrowOffsetMeters,
+      beardLipClearanceMeters,
       sidearmAttachmentGapMeters,
       glbByteLength: glb.byteLength,
       targetGlbMaxBytes: textureBudget.targetGlbMaxBytes,
@@ -5908,6 +6340,8 @@ export function auditCompiledCharacterFidelity(params: {
   hasDrapedSkirt: boolean;
   hasLowCutShoes?: boolean;
   helmetToSkullWidthRatio?: number;
+  helmetBrowOffsetMeters?: number;
+  beardLipClearanceMeters?: number;
   sidearmAttachmentGapMeters?: number;
   glbByteLength?: number;
   targetGlbMaxBytes?: number;
@@ -5967,12 +6401,79 @@ export function auditCompiledCharacterFidelity(params: {
     issues.push(`Character footwear floats ${maxFootGroundGapMeters}m above ground plane y=0.`);
   }
 
-  // Deterministic proportion & contact invariants (catch oversized helmets, amputated ankles, floating sidearms, bloated VRAM!)
+  // Deterministic proportion & contact invariants (catch oversized/high helmets, floating wrists, see-through collars,
+  // mouth-gagging beards, amputated ankles, floating sidearms, and bloated VRAM!)
   const helmetToSkullWidthRatio = params.helmetToSkullWidthRatio;
-  if (helmetToSkullWidthRatio !== undefined && helmetToSkullWidthRatio > 1.32) {
+  if (helmetToSkullWidthRatio !== undefined && helmetToSkullWidthRatio > 1.26) {
     issues.push(
-      `Mounted helmet temple width ratio ${helmetToSkullWidthRatio}x exceeds snug cranial ceiling (1.32x — bobblehead inflation).`
+      `Mounted helmet temple width ratio ${helmetToSkullWidthRatio}x exceeds snug cranial ceiling (1.26x — bobblehead inflation).`
     );
+  }
+  const helmetBrowOffsetMeters = params.helmetBrowOffsetMeters;
+  if (helmetBrowOffsetMeters !== undefined && (helmetBrowOffsetMeters < 0.005 || helmetBrowOffsetMeters > 0.028)) {
+    issues.push(
+      `Mounted helmet brow offset (${helmetBrowOffsetMeters}m above eyes) falls outside anatomical brow-ridge band [0.005m, 0.028m].`
+    );
+  }
+  const beardLipClearanceMeters = params.beardLipClearanceMeters;
+  if (beardLipClearanceMeters !== undefined && beardLipClearanceMeters < -0.002) {
+    issues.push(
+      `Chin beard encroaches ${Math.abs(beardLipClearanceMeters)}m above lower lip (mouth-gag landmark bug).`
+    );
+  }
+
+  let wristContinuityGapMeters: number | undefined;
+  let collarContinuityGapMeters: number | undefined;
+  if (mhBody) {
+    const sH = mhBody.sH;
+    const neckY = mhBody.boneWorldPos.neck_01[1];
+    const wristX = Math.abs(mhBody.boneWorldPos.hand_l[0]);
+    const collarYs: number[] = [];
+    const wristXs: number[] = [];
+    for (const prim of primitives) {
+      if (/eye_|hair|headgear|helmet_|mounted_helmet|mounted_sidearm|sidearm_/i.test(prim.name)) continue;
+      for (let i = 0; i + 2 < prim.pos.length; i += 3) {
+        const px = prim.pos[i];
+        const py = prim.pos[i + 1];
+        if (Math.abs(px) < 0.11 * sH && py >= neckY - 0.075 * sH && py <= neckY + 0.03 * sH) {
+          collarYs.push(py);
+        }
+        if (px > wristX - 0.10 * sH && px < wristX + 0.06 * sH && py > mhBody.boneWorldPos.pelvis[1] - 0.12 * sH) {
+          wristXs.push(px);
+        }
+      }
+    }
+    if (collarYs.length >= 12) {
+      collarYs.sort((a, b) => a - b);
+      let maxCollarGap = 0;
+      for (let i = 1; i < collarYs.length; i++) {
+        const g = collarYs[i] - collarYs[i - 1];
+        if (g > maxCollarGap) maxCollarGap = g;
+      }
+      collarContinuityGapMeters = Number(maxCollarGap.toFixed(4));
+      if (collarContinuityGapMeters > 0.028) {
+        issues.push(
+          `Collar/neck seam discontinuity gap (${collarContinuityGapMeters}m) detected — risk of see-through neck/shoulder hole.`
+        );
+      }
+    } else {
+      collarContinuityGapMeters = Number((0.08 * sH).toFixed(4));
+      issues.push("Missing continuous collar/neck bridge geometry.");
+    }
+    if (wristXs.length >= 10) {
+      wristXs.sort((a, b) => a - b);
+      let maxWristGap = 0;
+      for (let i = 1; i < wristXs.length; i++) {
+        const g = wristXs[i] - wristXs[i - 1];
+        if (g > maxWristGap) maxWristGap = g;
+      }
+      wristContinuityGapMeters = Number(maxWristGap.toFixed(4));
+      if (wristContinuityGapMeters > 0.026) {
+        issues.push(
+          `Wrist-to-cuff discontinuity gap (${wristContinuityGapMeters}m) detected — risk of floating detached hands.`
+        );
+      }
+    }
   }
 
   let ankleContinuityGapMeters: number | undefined;
@@ -6047,7 +6548,11 @@ export function auditCompiledCharacterFidelity(params: {
     maxFootGroundGapMeters,
     maxAnkleRollRad: 0,
     ...(helmetToSkullWidthRatio !== undefined ? { helmetToSkullWidthRatio } : {}),
+    ...(helmetBrowOffsetMeters !== undefined ? { helmetBrowOffsetMeters } : {}),
     ...(ankleContinuityGapMeters !== undefined ? { ankleContinuityGapMeters } : {}),
+    ...(wristContinuityGapMeters !== undefined ? { wristContinuityGapMeters } : {}),
+    ...(collarContinuityGapMeters !== undefined ? { collarContinuityGapMeters } : {}),
+    ...(beardLipClearanceMeters !== undefined ? { beardLipClearanceMeters } : {}),
     ...(sidearmAttachmentGapMeters !== undefined ? { sidearmAttachmentGapMeters } : {}),
     ...(glbByteBudgetOk !== undefined ? { glbByteBudgetOk } : {}),
     ...(params.maxEmbeddedTexturePx !== undefined ? { maxEmbeddedTexturePx: params.maxEmbeddedTexturePx } : {}),

@@ -735,9 +735,14 @@ export interface HelmetMountTarget {
   headBoneIndex: number;
   skullMinX: number;
   skullMaxX: number;
+  /** Ear-free supra-auricular cranial temple bounds (preferred for snug helmet width; falls back to 84% of skullMinX..skullMaxX). */
+  cranialMinX?: number;
+  cranialMaxX?: number;
   skullMinZ: number;
   skullForeheadZ: number;
   skullEyeY: number;
+  /** Exact brow-ridge Y landmark above eye center (defaults to `skullEyeY + 0.016 * heightScale`). */
+  browRidgeY?: number;
   skullCrownY: number;
   skullChinY: number;
   heightScale: number;
@@ -747,8 +752,9 @@ export interface HelmetMountTarget {
 /**
  * Parse ANY artist-sculpted helmet `.glb` (Roman galea, centurion helmet, Greek Corinthian,
  * medieval helm, samurai kabuto, sci-fi helmet), auto-detect its left/right symmetry plane and
- * open-face `+Z` forward direction, scale precisely to cranial temple width (ignoring tall crests),
- * align its front brow rim cleanly ABOVE eye level, and rigid-mount 100% onto the `head` bone!
+ * open-face `+Z` forward direction, scale precisely to EAR-FREE cranial temple width (ignoring tall crests
+ * and sticking-out ears!), align its front brow rim directly onto the anatomical brow ridge,
+ * and rigid-mount 100% onto the `head` bone!
  */
 export function mountGlbHelmetToHead(
   glb: Buffer,
@@ -760,6 +766,7 @@ export function mountGlbHelmetToHead(
   yawAppliedDeg: number;
   scaleApplied: number;
   browRimY: number;
+  browOffsetAboveEyeMeters: number;
   helmetToSkullWidthRatio: number;
   crownClearanceMeters: number;
 } {
@@ -772,6 +779,7 @@ export function mountGlbHelmetToHead(
       yawAppliedDeg: 0,
       scaleApplied: 1,
       browRimY: 0,
+      browOffsetAboveEyeMeters: 0,
       helmetToSkullWidthRatio: 0,
       crownClearanceMeters: 0,
     };
@@ -902,19 +910,27 @@ export function mountGlbHelmetToHead(
   const rawDomeHeight = Math.max(1e-5, rawDomeTopY - rawBrowY);
 
   const sH = target.heightScale;
-  const skullRx = Math.max(0.074 * sH, (target.skullMaxX - target.skullMinX) * 0.5);
+  // Use TRUE ear-free cranial temple half-width (`cranialMinX..cranialMaxX`, ~0.075m on 1.78m male) instead of
+  // ear-tip-to-ear-tip width (~0.090m), eliminating the ~15% lateral helmet overhang & wide cheek-guard flare!
+  const rawSkullRx = (target.skullMaxX - target.skullMinX) * 0.5;
+  const cranialRx =
+    target.cranialMinX !== undefined && target.cranialMaxX !== undefined
+      ? Math.max(0.066 * sH, (target.cranialMaxX - target.cranialMinX) * 0.5)
+      : Math.max(0.068 * sH, rawSkullRx * 0.85);
   const skullDepth = Math.max(0.175 * sH, target.skullForeheadZ - target.skullMinZ);
   const skullCenterZ = (target.skullMinZ + target.skullForeheadZ) * 0.5;
-  const targetBrowY = target.skullEyeY + 0.028 * sH; // Cleanly ABOVE eyebrows so eyes & expression remain 100% unobstructed!
-  const requiredDomeH = Math.max(0.090 * sH, target.skullCrownY - targetBrowY + 0.015 * sH);
+  // Seat the helmet brow rim directly on the anatomical brow ridge (~1.6 cm above eye center, ~1.2 cm lower than before)
+  // so helmets rest naturally on the forehead instead of perching high on the upper skull!
+  const targetBrowY = target.browRidgeY ?? (target.skullEyeY + 0.016 * sH);
+  const requiredDomeH = Math.max(0.096 * sH, target.skullCrownY - targetBrowY + 0.014 * sH);
 
-  // Tailored cranial sizing: size horizontal temple width snugly (~1.16x skullRx — eliminates "bobblehead" bloat!)
-  // and allow slight independent vertical height scaling so shallow bowls clear the skull crown without inflating width!
-  const scaleByWidth = (skullRx * 1.16) / Math.max(1e-5, rawBowlRx);
-  const scaleByDepth = (skullDepth * 1.10) / rawBowlDepth;
-  const scaleXZ = Math.min(scaleByWidth * 1.06, Math.max(scaleByWidth, scaleByDepth * 0.94));
+  // Tailored cranial sizing: size horizontal temple width snugly (~1.15x ear-free cranialRx) with independent
+  // vertical dome height so shallow bowls clear the scalp crown without inflating lateral width!
+  const scaleByWidth = (cranialRx * 1.15) / Math.max(1e-5, rawBowlRx);
+  const scaleByDepth = (skullDepth * 1.04) / rawBowlDepth;
+  const scaleXZ = Math.min(scaleByWidth * 1.05, Math.max(scaleByWidth * 0.96, scaleByDepth * 0.94));
   const rawScaleY = requiredDomeH / rawDomeHeight;
-  const scaleY = Math.max(scaleXZ * 0.94, Math.min(scaleXZ * 1.14, rawScaleY));
+  const scaleY = Math.max(scaleXZ * 0.92, Math.min(scaleXZ * 1.18, rawScaleY));
 
   // Transform all primitives cleanly onto MakeHuman's skull frame
   const dstCenterX = 0;
@@ -931,7 +947,8 @@ export function mountGlbHelmetToHead(
 
   const finalBowlRx = rawBowlRx * scaleXZ;
   const finalDomeTopY = (rawDomeTopY - rawBrowY) * scaleY + targetBrowY;
-  const helmetToSkullWidthRatio = Number((finalBowlRx / Math.max(1e-5, skullRx)).toFixed(3));
+  const helmetToSkullWidthRatio = Number((finalBowlRx / Math.max(1e-5, cranialRx)).toFixed(3));
+  const browOffsetAboveEyeMeters = Number((targetBrowY - target.skullEyeY).toFixed(4));
   const crownClearanceMeters = Number((finalDomeTopY - target.skullCrownY).toFixed(4));
 
   return {
@@ -940,6 +957,7 @@ export function mountGlbHelmetToHead(
     yawAppliedDeg: yawDeg,
     scaleApplied: Number(scaleXZ.toFixed(5)),
     browRimY: Number(targetBrowY.toFixed(4)),
+    browOffsetAboveEyeMeters,
     helmetToSkullWidthRatio,
     crownClearanceMeters,
   };
@@ -1208,8 +1226,8 @@ export function mountGlbTorsoCuirass(
   const dstBotY = target.pelvisY + 0.018 * sH;
   const dstTopY = target.neckY - 0.018 * sH;
   const dstH = Math.max(0.36 * sH, dstTopY - dstBotY);
-  const dstHalfX = Math.min(target.armholeHalfX * 1.08, target.chestHalfWidthX + 0.032 * sH);
-  const dstHalfZ = target.chestHalfDepthZ + 0.038 * sH;
+  const dstHalfX = Math.min(target.armholeHalfX * 1.14, target.chestHalfWidthX + 0.044 * sH);
+  const dstHalfZ = target.chestHalfDepthZ + 0.052 * sH;
 
   const scaleX = (dstHalfX * 2) / Math.max(1e-5, b2.size[0]);
   const scaleY = dstH / Math.max(1e-5, b2.size[1]);

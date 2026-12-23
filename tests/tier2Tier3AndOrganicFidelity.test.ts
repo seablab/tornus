@@ -15,6 +15,7 @@ import {
 import {
   auditCompiledCharacterFidelity,
   encodeRgbaToPng,
+  erodeCoveredBodyVertices,
   fitMhcloCommunityAssetToBody,
   resolveCharacterStyleDefaults,
   TornusCharacterCompiler,
@@ -1093,7 +1094,14 @@ test("Zero-key Objaverse 798k GLB provider + universal GLB parser/bone-mounter +
     heightScale: 1.0,
   });
   assert.equal(mountedHelm.ok, true);
-  assert.ok(mountedHelm.browRimY >= 1.68, `Expected helmet brow rim cleanly above eyes (1.655), got ${mountedHelm.browRimY}`);
+  assert.ok(
+    mountedHelm.browRimY >= 1.665 && mountedHelm.browRimY <= 1.680,
+    `Expected helmet brow rim seated on anatomical brow ridge above eyes (1.655), got ${mountedHelm.browRimY}`
+  );
+  assert.ok(
+    mountedHelm.browOffsetAboveEyeMeters >= 0.010 && mountedHelm.browOffsetAboveEyeMeters <= 0.022,
+    `Expected browOffsetAboveEyeMeters in [0.010, 0.022], got ${mountedHelm.browOffsetAboveEyeMeters}`
+  );
   assert.equal(mountedHelm.primitives[0].joints[0], 6, "Expected helmet rigid-bound to head bone (6)");
 
   // 3. Offline Roman Legionary compiled GLB verifies body-conformal sandals + snug waist belt + valid GLB
@@ -1337,8 +1345,16 @@ test("Compiled GLB embeds 5 glTF 2.0 facial morph targets cleanly on hero and mi
     if (res.source === "makehuman-cc0" && hasExprTargets) {
       const skinMesh = val.json?.meshes?.[0];
       const targetNames: string[] = skinMesh?.extras?.targetNames ?? [];
-      assert.deepEqual(targetNames, ["mouth_open", "mouth_purse", "mouth_smile", "blink_l", "blink_r"]);
-      assert.equal(skinMesh.primitives[0].targets?.length, 5);
+      assert.deepEqual(targetNames, [
+        "mouth_open",
+        "mouth_purse",
+        "mouth_smile",
+        "blink_l",
+        "blink_r",
+        "hand_grip_r",
+        "hand_grip_l",
+      ]);
+      assert.equal(skinMesh.primitives[0].targets?.length, 7);
       // Gear primitives live on meshes[1] with zero morph target overhead
       const gearMesh = val.json?.meshes?.[1];
       assert.ok(gearMesh && !gearMesh.weights, "Expected non-skin gear mesh to have zero morph bloat");
@@ -1525,4 +1541,99 @@ test("LookDevRunner passes cached reference photos and auto-framed hero close-up
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Seam-safe topological erosion, canonical head landmarks, anatomical finger grip, and failing seam/landmark controls", async () => {
+  // 1. Topological 2-ring erosion preserves open seam boundaries in `shrinkPush`, culls deep interior & hard-culled soles
+  const lineNeighbors: Array<Set<number>> = Array.from({ length: 8 }, (_, i) => {
+    const s = new Set<number>();
+    if (i > 0) s.add(i - 1);
+    if (i < 7) s.add(i + 1);
+    return s;
+  });
+  // Covered verts = [1,2,3,4,5,6] (0 and 7 are exposed skin); hardCulled = [1] (e.g. sole)
+  const eroded = erodeCoveredBodyVertices(new Set([1, 2, 3, 4, 5, 6]), lineNeighbors, new Set([1]), 2);
+  assert.equal(eroded.culled.has(1), true, "Hard-culled under-sole vertex must stay culled");
+  assert.equal(eroded.culled.has(3), true, "Deep interior vertex must be culled");
+  assert.equal(eroded.culled.has(4), true, "Deep interior vertex must be culled");
+  assert.equal(eroded.culled.has(5), false, "2-ring boundary vertex near exposed skin must NOT be deleted");
+  assert.equal(eroded.culled.has(6), false, "1-ring boundary vertex near exposed skin must NOT be deleted");
+  assert.equal(eroded.shrinkPush.has(5), true, "Eroded boundary safety ring must receive shrink-push recess");
+  assert.equal(eroded.shrinkPush.has(6), true, "Eroded boundary safety ring must receive shrink-push recess");
+
+  // 2. Abraham Lincoln (19th_century, chin_beard, stovepipe, frock_coat) passes beard-below-lip, wrist, and collar continuity!
+  const compiler = new TornusCharacterCompiler(REPO_ROOT);
+  const lincoln = await compiler.compile({
+    name: "Abraham Lincoln Landmark Test",
+    role: "Abraham Lincoln 1860s statesman",
+    gender: "male",
+    heightMeters: 1.93,
+    garment: "frock_coat",
+    headgear: "stovepipe",
+    facialHair: "chin_beard",
+    offlineOnly: true,
+    animations: ["idle", "talk"],
+  });
+  assert.equal(lincoln.ok, true);
+  assert.equal(lincoln.fidelityAudit?.passed, true, `Lincoln audit failed: ${lincoln.fidelityAudit?.issues.join("; ")}`);
+  assert.ok(
+    (lincoln.fidelityAudit?.beardLipClearanceMeters ?? -1) >= 0,
+    `Expected chin beard strictly below lower lip (>= 0), got ${lincoln.fidelityAudit?.beardLipClearanceMeters}`
+  );
+  assert.ok(
+    (lincoln.fidelityAudit?.wristContinuityGapMeters ?? 9) <= 0.026,
+    `Expected seamless wrist continuity (<= 0.026m), got ${lincoln.fidelityAudit?.wristContinuityGapMeters}`
+  );
+  assert.ok(
+    (lincoln.fidelityAudit?.collarContinuityGapMeters ?? 9) <= 0.028,
+    `Expected seamless collar continuity (<= 0.028m), got ${lincoln.fidelityAudit?.collarContinuityGapMeters}`
+  );
+
+  // 3. Armed mid-LOD Roman Legionary with baked `handGrip: "right"` passes collar continuity & curls right hand fingers!
+  const openGuard = await compiler.compile({
+    name: "Guard Open Hand Test",
+    role: "Roman Legionary",
+    lod: "mid",
+    includeFacialMorphs: false,
+    handGrip: "none",
+    offlineOnly: true,
+    animations: ["idle"],
+  });
+  const gripGuard = await compiler.compile({
+    name: "Guard Fist Grip Test",
+    role: "Roman Legionary",
+    lod: "mid",
+    includeFacialMorphs: false,
+    handGrip: "right",
+    offlineOnly: true,
+    animations: ["idle"],
+  });
+  assert.equal(gripGuard.fidelityAudit?.passed, true, `Mid-LOD grip guard failed: ${gripGuard.fidelityAudit?.issues.join("; ")}`);
+  assert.ok(
+    (gripGuard.fidelityAudit?.collarContinuityGapMeters ?? 9) <= 0.028,
+    `Expected continuous mid-LOD armored collar (<= 0.028m), got ${gripGuard.fidelityAudit?.collarContinuityGapMeters}`
+  );
+  // Compare compiled GLB buffers: baked `handGrip: "right"` must genuinely deform hand vertices (not a no-op)!
+  const openGlb = fs.readFileSync(openGuard.diskPath);
+  const gripGlb = fs.readFileSync(gripGuard.diskPath);
+  assert.equal(validateGlb20(gripGlb).valid, true);
+  assert.notEqual(openGlb.compare(gripGlb), 0, "Expected handGrip:'right' to bake anatomical finger-curl vertex deltas into GLB");
+
+  // 4. Mandatory FAILING controls in auditCompiledCharacterFidelity: mouth-gag beard + perched-high helmet!
+  const style = resolveCharacterStyleDefaults({ name: "Failing Landmark Test", role: "Roman Legionary", gender: "male" });
+  const badLandmarks = auditCompiledCharacterFidelity({
+    style,
+    mhBody: null,
+    primitives: [{ name: "test", baseColor: [1, 1, 1, 1], metallic: 0, roughness: 0.5, pos: [0, 0, 0], norm: [0, 1, 0], uv: [0, 0], joints: [0, 0, 0, 0], weights: [1, 0, 0, 0], indices: [0] }],
+    hasRigidArmorGeometry: true,
+    hasDrapedSkirt: true,
+    helmetToSkullWidthRatio: 1.38,
+    helmetBrowOffsetMeters: 0.044,
+    beardLipClearanceMeters: -0.022,
+    anachronismBlocked: [],
+  });
+  assert.equal(badLandmarks.passed, false, "Failing landmark control MUST fail!");
+  assert.ok(badLandmarks.issues.some((i) => /brow offset/i.test(i)), "Expected high-perched helmet brow failure");
+  assert.ok(badLandmarks.issues.some((i) => /chin beard/i.test(i)), "Expected mouth-gag beard failure");
+  assert.ok(badLandmarks.issues.some((i) => /width ratio/i.test(i)), "Expected oversized helmet width ratio failure");
 });
