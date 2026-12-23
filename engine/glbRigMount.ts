@@ -944,6 +944,7 @@ export function mountGlbHelmetToHead(
   crownClearanceMeters: number;
   strippedLowResCrest: boolean;
   crownTopY: number;
+  crownCenterX: number;
   crownCenterZ: number;
   bowlRx: number;
 } {
@@ -961,6 +962,7 @@ export function mountGlbHelmetToHead(
       crownClearanceMeters: 0,
       strippedLowResCrest: false,
       crownTopY: 0,
+      crownCenterX: 0,
       crownCenterZ: 0,
       bowlRx: 0,
     };
@@ -1057,12 +1059,14 @@ export function mountGlbHelmetToHead(
   const sz2 = Math.max(1e-5, b2.size[2]);
 
   // Collect front-centerline vertices strictly on the ACTUAL frontmost brow rim/visor (NOT recessed interior lining!)
+  // AND signed cranial temple X samples so asymmetric ear-guards/rivets never pull the helmet dome off-center!
   let maxFrontCenterZ = -Infinity;
-  const templeAbsXs: number[] = [];
+  const templeSignedXs: number[] = [];
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
-      const dx = p.pos[v * 3] - b2.mid[0];
+      const x = p.pos[v * 3];
+      const dx = x - b2.mid[0];
       const y = p.pos[v * 3 + 1];
       const z = p.pos[v * 3 + 2];
       const dz = z - b2.mid[2];
@@ -1072,22 +1076,35 @@ export function mountGlbHelmetToHead(
       }
       // Cranial temple band (mid-height, excluding protruding rear neck-guard and narrow top crest)
       if (yFrac >= 0.34 && yFrac <= 0.66 && dz > -sz2 * 0.25) {
-        templeAbsXs.push(Math.abs(dx));
+        templeSignedXs.push(x);
       }
     }
   }
 
+  templeSignedXs.sort((a, b) => a - b);
+  const rawDomeMidX =
+    templeSignedXs.length >= 20
+      ? (templeSignedXs[Math.floor(templeSignedXs.length * 0.06)] +
+          templeSignedXs[Math.floor(templeSignedXs.length * 0.94)]) *
+        0.5
+      : b2.mid[0];
+
   const frontCenterYs: number[] = [];
+  const templeAbsXs: number[] = [];
   const frontBandMinZ = Number.isFinite(maxFrontCenterZ) ? maxFrontCenterZ - sz2 * 0.16 : b2.mid[2] + sz2 * 0.12;
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
-      const dx = p.pos[v * 3] - b2.mid[0];
+      const dx = p.pos[v * 3] - rawDomeMidX;
       const y = p.pos[v * 3 + 1];
       const z = p.pos[v * 3 + 2];
+      const dz = z - b2.mid[2];
       const yFrac = (y - b2.min[1]) / h2;
       if (Math.abs(dx) < sx2 * 0.16 && z >= frontBandMinZ && yFrac > 0.28) {
         frontCenterYs.push(y);
+      }
+      if (yFrac >= 0.34 && yFrac <= 0.66 && dz > -sz2 * 0.25) {
+        templeAbsXs.push(Math.abs(dx));
       }
     }
   }
@@ -1168,7 +1185,7 @@ export function mountGlbHelmetToHead(
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
-      p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scaleXZ + dstCenterX;
+      p.pos[v * 3] = (p.pos[v * 3] - rawDomeMidX) * scaleXZ + dstCenterX;
       p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - rawBrowY) * scaleY + targetBrowY;
       p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - rawBowlCenterZ) * scaleXZ + dstCenterZ;
     }
@@ -1207,6 +1224,28 @@ export function mountGlbHelmetToHead(
 
   const finalBowlRx = rawBowlRx * scaleXZ;
   const finalDomeTopY = (rawDomeTopY - rawBrowY) * scaleY + targetBrowY;
+
+  // Measure the EXACT geometric top-of-dome apex (`crownApexX`, `crownApexZ`) from the mounted cranial dome
+  // so any mounted crest sits dead-center on the actual metal dome apex (zero X or Z drift)!
+  let apexMinX = Infinity, apexMaxX = -Infinity;
+  let apexMinZ = Infinity, apexMaxZ = -Infinity;
+  for (const p of prims) {
+    const vCount = Math.floor(p.pos.length / 3);
+    for (let v = 0; v < vCount; v++) {
+      const x = p.pos[v * 3];
+      const y = p.pos[v * 3 + 1];
+      const z = p.pos[v * 3 + 2];
+      if (y >= finalDomeTopY - 0.025 * sH && Math.abs(x) <= finalBowlRx * 0.85) {
+        if (x < apexMinX) apexMinX = x;
+        if (x > apexMaxX) apexMaxX = x;
+        if (z < apexMinZ) apexMinZ = z;
+        if (z > apexMaxZ) apexMaxZ = z;
+      }
+    }
+  }
+  const crownCenterX = Number.isFinite(apexMinX) ? (apexMinX + apexMaxX) * 0.5 : 0;
+  const crownCenterZ = Number.isFinite(apexMinZ) ? (apexMinZ + apexMaxZ) * 0.5 : dstCenterZ;
+
   const helmetToSkullWidthRatio = Number((finalBowlRx / Math.max(1e-5, cranialRx)).toFixed(3));
   const browOffsetAboveEyeMeters = Number((targetBrowY - target.skullEyeY).toFixed(4));
   const crownClearanceMeters = Number((finalDomeTopY - target.skullCrownY).toFixed(4));
@@ -1222,7 +1261,8 @@ export function mountGlbHelmetToHead(
     crownClearanceMeters,
     strippedLowResCrest,
     crownTopY: Number(finalDomeTopY.toFixed(4)),
-    crownCenterZ: Number(dstCenterZ.toFixed(4)),
+    crownCenterX: Number(crownCenterX.toFixed(4)),
+    crownCenterZ: Number(crownCenterZ.toFixed(4)),
     bowlRx: Number(finalBowlRx.toFixed(4)),
   };
 }

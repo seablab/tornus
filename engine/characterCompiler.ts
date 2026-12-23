@@ -4082,6 +4082,7 @@ function appendVolumetricHorsehairCrest(
   plumePrim: PrimitiveBuilder,
   opts: {
     crownTopY: number;
+    crownCenterX?: number;
     crownCenterZ: number;
     bowlRx: number;
     bowlRz: number;
@@ -4091,21 +4092,22 @@ function appendVolumetricHorsehairCrest(
   }
 ): void {
   const { crownTopY, crownCenterZ, bowlRx, bowlRz, headIdx, sH, transverse } = opts;
+  const crestX = opts.crownCenterX ?? 0;
+  const crestZ = crownCenterZ;
   const [j, w] = normalizeWeights(headIdx, 1);
 
   // Arch pivot sits cleanly inside the helmet dome so the crest box hugs the helmet curvature seamlessly!
   const archR = (transverse ? Math.max(bowlRx, 0.092 * sH) : Math.max(bowlRz, 0.105 * sH)) * 1.04;
   const pivotY = crownTopY - archR + 0.016 * sH;
-  const crestZ = crownCenterZ - 0.004 * sH;
 
-  // 1. Central forged bronze twist-lock stem (`furca`) anchoring the crest trough directly into the helmet dome
+  // 1. Central forged bronze twist-lock stem (`furca`) anchoring the crest trough dead-center into the helmet dome apex
   appendLoftedTube(
     brassPrim,
     [
-      { center: [0, crownTopY - 0.014 * sH, crestZ], rx: 0.014 * sH, rz: 0.014 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [0, crownTopY + 0.002 * sH, crestZ], rx: 0.012 * sH, rz: 0.012 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [0, crownTopY + 0.014 * sH, crestZ], rx: 0.0085 * sH, rz: 0.0085 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [0, crownTopY + 0.025 * sH, crestZ], rx: 0.013 * sH, rz: 0.013 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY - 0.014 * sH, crestZ], rx: 0.014 * sH, rz: 0.014 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + 0.002 * sH, crestZ], rx: 0.012 * sH, rz: 0.012 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + 0.014 * sH, crestZ], rx: 0.0085 * sH, rz: 0.0085 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + 0.025 * sH, crestZ], rx: 0.013 * sH, rz: 0.013 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
     ],
     14,
     [0, 0, 1],
@@ -4140,7 +4142,7 @@ function appendVolumetricHorsehairCrest(
       const thick = pt.t * endTaper;
       const aCoord = sa * rad;
       const py = pivotY + ca * rad;
-      const px = transverse ? aCoord : thick;
+      const px = transverse ? crestX + aCoord : crestX + thick;
       const pz = transverse ? crestZ + thick : crestZ + aCoord;
       const nOut = r === 2 ? 1 : r === 5 ? -1 : 0;
       const nSide = pt.t > 0 ? 1 : pt.t < 0 ? -1 : 0;
@@ -4164,7 +4166,7 @@ function appendVolumetricHorsehairCrest(
   for (const endSign of [-1, 1] as const) {
     const ang = endSign * boxArcHalf;
     const midR = (boxInnerR + boxOuterR) * 0.5;
-    const ex = transverse ? Math.sin(ang) * midR : 0;
+    const ex = transverse ? crestX + Math.sin(ang) * midR : crestX;
     const ey = pivotY + Math.cos(ang) * midR;
     const ez = transverse ? crestZ : crestZ + Math.sin(ang) * midR;
     appendEllipsoid(brassPrim, [ex, ey, ez], 0.011 * sH, 0.011 * sH, 0.011 * sH, headIdx, headIdx, 1, 8, 6);
@@ -4227,7 +4229,7 @@ function appendVolumetricHorsehairCrest(
       const cascadeBack = transverse ? -Math.pow(hFrac, 1.55) * 0.010 * sH * archEnv : 0;
       const aCoord = sa * rad;
       const py = pivotY + ca * rad;
-      const px = transverse ? aCoord : sideCoord;
+      const px = transverse ? crestX + aCoord : crestX + sideCoord;
       const pz = transverse ? crestZ + sideCoord + cascadeBack : crestZ + aCoord;
 
       // U tiles cleanly along arch (3.2x for fine combed strand resolution); V runs strictly 0 (dark root) -> 1 (tips)!
@@ -6192,6 +6194,7 @@ function buildMakeHumanConformalCharacter(
       ) {
         appendVolumetricHorsehairCrest(crestBrassPrim, crestPlumePrim, {
           crownTopY: mountedHelmet.crownTopY,
+          crownCenterX: mountedHelmet.crownCenterX,
           crownCenterZ: mountedHelmet.crownCenterZ,
           bowlRx: Math.max(mountedHelmet.bowlRx, headRx * 1.12),
           bowlRz: headRz * 1.15,
@@ -7209,17 +7212,23 @@ export class TornusCharacterCompiler {
     if (helmetQueries.length === 0 && (hg.style === "flared_helmet" || hg.style === "domed_helmet")) {
       const roleWords = cleanRoleTerms.split(/\s+/).filter(Boolean);
       const specificRankWord = roleWords.length >= 2 ? roleWords[roleWords.length - 1] : "";
-      if (hg.crest !== "none" && cleanRoleTerms) {
+      const isRomanMilitary =
+        style.era === "ancient" &&
+        /\b(roman|centurion|legionary|legionnaire|optio|tribune|legate|praefect|prefect|segontium)\b/i.test(roleHint);
+      if (isRomanMilitary) {
+        // Historically, Roman Imperial centurions and legionaries wore the SAME Imperial Gallic / Imperial Italic
+        // combat helmet bowl & neck guard; centurions were distinguished by their transverse crest (`crista transversa`),
+        // mounted cleanly at the true dome apex of the symmetric Imperial Gallic bowl!
+        helmetQueries.push("roman legionnaire helmet", "roman galea helmet");
+        helmetPrefer = /\b(legionnaire|legionary|galea|imperial)\b/i;
+        helmetAvoid = /\b(centurion|leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
+      } else if (hg.crest !== "none" && cleanRoleTerms) {
         helmetQueries.push(`${cleanRoleTerms} helmet`);
         if (specificRankWord) helmetQueries.push(`${specificRankWord} helmet`);
-        helmetPrefer = /\b(centurion|crest|plume|commander|officer)\b/i;
+        helmetPrefer = /\b(crest|plume|commander|officer)\b/i;
       } else if (cleanRoleTerms) {
         helmetQueries.push(`${cleanRoleTerms} helmet`);
-        if (/\b(legionary|legionnaire)\b/i.test(cleanRoleTerms)) {
-          helmetQueries.push("roman legionnaire helmet", "roman galea helmet");
-          helmetPrefer = /\b(legionnaire|legionary|galea|imperial)\b/i;
-          helmetAvoid = /\b(centurion|leather|fantasy|sci[- ]?fi|lego|toy|cartoon)\b/i;
-        } else if (specificRankWord) {
+        if (specificRankWord) {
           helmetQueries.push(`${specificRankWord} helmet`);
         }
       }
@@ -7471,7 +7480,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 41,
+      v: 42,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
