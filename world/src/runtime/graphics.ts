@@ -172,6 +172,7 @@ export class TornusGraphicsRig {
   private bloomNode: ReturnType<typeof bloom> | null = null;
   private ssrNode: ReturnType<typeof ssr> | null = null;
   private aoNode: ReturnType<typeof ao> | null = null;
+  private aoBlurNode: ReturnType<typeof bilateralBlur> | null = null;
   private godraysNode: ReturnType<typeof godrays> | null = null;
   private godraysBlurNode: ReturnType<typeof bilateralBlur> | null = null;
   private activeEnvTarget: THREE.RenderTarget | null = null;
@@ -707,6 +708,11 @@ export class TornusGraphicsRig {
       // Ignore
     }
     try {
+      this.aoBlurNode?.dispose?.();
+    } catch {
+      // Ignore
+    }
+    try {
       this.aoNode?.dispose?.();
     } catch {
       // Ignore
@@ -742,6 +748,7 @@ export class TornusGraphicsRig {
       // Ignore
     }
     this.ssrNode = null;
+    this.aoBlurNode = null;
     this.aoNode = null;
     this.godraysBlurNode = null;
     this.godraysNode = null;
@@ -797,18 +804,22 @@ export class TornusGraphicsRig {
       const prePassDepth = prePass.getTextureNode("depth");
       const prePassNormal = sample((uvCoord) => unpackRGBToNormal(prePassNormalTex.sample(uvCoord)));
 
-      // 1. Ground-Truth Ambient Occlusion (GTAO) injected directly into the Three.js r188 material BRDF (`builtinAOContext`)
-      // Attenuates ambient/environment indirect diffuse light physically without darkening direct sunlight or speculars!
+      // 1. Ground-Truth Ambient Occlusion (GTAO) + edge-preserving Bilateral Blur denoiser injected into the
+      //    Three.js r188 material BRDF (`builtinAOContext`): smooths stochastic blue-noise horizon samples cleanly
+      //    so tight crevices (helmet cheek-guards, chin/neck, armor folds) render as soft contact shadows instead of speckled dots!
       const gtao = ao(prePassDepth, prePassNormal, camera);
       gtao.resolutionScale = this.quality === "ultra" ? 1.0 : 0.5;
-      gtao.radius.value = 0.58;
+      gtao.radius.value = 0.42;
       gtao.distanceExponent.value = 1.35;
-      gtao.thickness.value = 1.0;
-      gtao.samples.value = this.quality === "ultra" ? 16 : 12;
+      gtao.thickness.value = 0.85;
+      gtao.samples.value = this.quality === "ultra" ? 12 : 9;
       this.aoNode = gtao;
 
-      const rawAoSample = gtao.getTextureNode().sample(screenUV).r;
-      const brdfAoFactor = clamp(mix(float(1.0), rawAoSample, this.uAoStrength), 0.14, 1.0);
+      const aoBlur = bilateralBlur(gtao.getTextureNode(), undefined, 1.5, 0.36);
+      this.aoBlurNode = aoBlur;
+
+      const smoothAoSample = aoBlur.getTextureNode().sample(screenUV).r;
+      const brdfAoFactor = clamp(mix(float(1.0), smoothAoSample, this.uAoStrength), 0.16, 1.0);
 
       // 2. Clean Single-Target HDR Beauty Pass (allows transparent refractive water to use `viewportSharedTexture` cleanly!)
       const scenePass = pass(this.scene, camera);
@@ -1146,8 +1157,8 @@ export class TornusGraphicsRig {
       lightMargin: opts?.lightMargin ?? 130,
     });
     sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.bias = -0.00035;
-    sunLight.shadow.normalBias = 0.018;
+    sunLight.shadow.bias = -0.00050;
+    sunLight.shadow.normalBias = 0.022;
     (sunLight.shadow as THREE.DirectionalLightShadow & { shadowNode?: unknown }).shadowNode = csm;
 
     const cleanupGodrays =
