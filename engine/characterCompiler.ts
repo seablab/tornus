@@ -5321,24 +5321,69 @@ function appendRigidDeltoidPauldrons(
 }
 
 /**
- * Append a historically authentic Roman field officer's chainmail (`lorica hamata`) or scale (`lorica squamata`)
- * torso hauberk with:
- *   1. Smooth, convex masculine torso barrel tapering cleanly to a leather-bound mid-hip hem (`pelY - 5.5 cm`),
- *      cinched gently at the waist for the officer belt and clearing the ivory *focale* cleanly at a U-scoop collar.
- *   2. Short flexible shoulder/deltoid caps edged in stitched dark leather wrapping smoothly over the loose wool sleeves.
- *   3. Authentic Roman doubled shoulder-yoke (*humeralia*): a U-shaped second layer of mail/scale folding from the upper
- *      back over both shoulders onto the upper chest with dark leather binding and cast-bronze S-hooks + chest studs!
+ * Helper: emit a smooth, continuous, welded 3-vertex beveled leather piping/welt strip along a 3D curve
+ * `(p, n)` — completely eliminating jagged/protruding `appendOrientedBox` chopstick corners!
+ */
+function pushSmoothWeltStrip(
+  prim: PrimitiveBuilder,
+  samples: Array<{ p: Vec3; n: Vec3; boneA: number; weightA?: number; boneB?: number }>,
+  halfWidth: number,
+  heightOut: number,
+  closed = false
+): void {
+  if (samples.length < 2) return;
+  const pts = closed ? [...samples, samples[0]] : samples;
+  const start = prim.pos.length / 3;
+  let arc = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[i === 0 ? (closed ? samples.length - 1 : 0) : i - 1].p;
+    const next = pts[i === pts.length - 1 ? (closed ? 1 : pts.length - 1) : i + 1].p;
+    if (i > 0) {
+      arc += Math.hypot(pts[i].p[0] - pts[i - 1].p[0], pts[i].p[1] - pts[i - 1].p[1], pts[i].p[2] - pts[i - 1].p[2]);
+    }
+    const tan = v3Norm(v3Sub(next, prev));
+    const nrm = v3Norm(pts[i].n);
+    const side = v3Norm(v3Cross(tan, nrm));
+    const [j, w] = normalizeWeights(pts[i].boneA, pts[i].weightA ?? 1, pts[i].boneB ?? 0, 1 - (pts[i].weightA ?? 1));
+    const nL = v3Norm(v3Add(v3Scale(side, -0.55), v3Scale(nrm, 0.84)));
+    const nR = v3Norm(v3Add(v3Scale(side, 0.55), v3Scale(nrm, 0.84)));
+    pushVertex(prim, v3Add(pts[i].p, v3Scale(side, -halfWidth)), nL, arc * 14, 0, j, w);
+    pushVertex(prim, v3Add(pts[i].p, v3Scale(nrm, heightOut)), nrm, arc * 14, 0.5, j, w);
+    pushVertex(prim, v3Add(pts[i].p, v3Scale(side, halfWidth)), nR, arc * 14, 1, j, w);
+  }
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = start + i * 3;
+    const b = a + 3;
+    prim.indices.push(a, a + 1, b + 1, a, b + 1, b);
+    prim.indices.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+  }
+}
+
+/**
+ * Append a historically authentic Roman field officer's SLEEVELESS chainmail (`lorica hamata`) or scale
+ * (`lorica squamata`) hauberk with:
+ *   1. Clean sleeveless torso barrel (`hemY` -> `armpitY`) transitioning smoothly into carved front/back chest &
+ *      scapula plates bridged seamlessly over the trapezius shoulders — so the rounded crimson wool tunic sleeves
+ *      emerge naturally out of clean leather-piped armholes (ZERO detached floating bicep cylinders, ZERO back blobs!).
+ *   2. Flush, supple U-shaped doubled shoulder yoke (*humeralia*, `+3.5 mm` proud) with exact 1:1 arc-length
+ *      ring UV density (matching the main hauberk ring-for-ring!), smooth continuous welded leather piping (ZERO
+ *      chopstick boxes!), and upper-chest cast-bronze S-hook clasp.
  */
 function appendMailOrScaleArmor(
   mailPrim: PrimitiveBuilder,
   leatherPrim: PrimitiveBuilder,
   brassPrim: PrimitiveBuilder,
   body: MorphedMakeHumanBody,
-  isScale: boolean
+  isScale: boolean,
+  underLayers?: {
+    focale?: PrimitiveBuilder;
+    sleeves?: PrimitiveBuilder;
+  }
 ): {
   evalBarrelPt: (y: number, th: number, off: number) => { pos: Vec3; uRight: Vec3; uUp: Vec3; uOut: Vec3; r: number };
   hemY: number;
   backMinZ: number;
+  armholeOuterX: number;
 } {
   const { boneWorldPos: wp, torsoProfile: tp, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
@@ -5346,31 +5391,30 @@ function appendMailOrScaleArmor(
   const sp1Idx = bIdx("spine_01");
   const sp2Idx = bIdx("spine_02");
   const sp3Idx = bIdx("spine_03");
-  const uaL = bIdx("upperarm_l");
-  const uaR = bIdx("upperarm_r");
 
   const contour = sampleAnatomicalTorsoContour(body);
   const pelY = wp.pelvis[1];
   const sp2Y = wp.spine_02[1];
   const sp3Y = wp.spine_03[1];
   const neckY = wp.neck_01[1];
-  const hemY = pelY - 0.052 * sH;
-  const collarTopY = neckY - 0.018 * sH;
+  const hemY = pelY - 0.048 * sH;
+  const collarTopY = neckY - 0.016 * sH;
   const cz = contour.cz;
 
   const waistY = pelY + 0.045 * sH;
   const chestY = sp2Y + 0.040 * sH;
   const waistRx = Math.max(tp.waistRx, contour.sampleR(waistY, Math.PI * 0.5)) + 0.014 * sH;
   const waistFrontR = contour.sampleR(waistY, 0) + 0.015 * sH;
-  const waistBackR = contour.sampleR(waistY, Math.PI) + 0.015 * sH;
+  const waistBackR = contour.sampleR(waistY, Math.PI) + 0.017 * sH;
   const chestRx = Math.max(tp.chestRx, contour.sampleR(chestY, Math.PI * 0.5)) + 0.014 * sH;
   const chestFrontR = Math.max(contour.sampleR(chestY, 0), waistFrontR + 0.012 * sH) + 0.016 * sH;
-  const chestBackR = Math.max(contour.sampleR(chestY, Math.PI), waistBackR + 0.008 * sH) + 0.015 * sH;
+  const chestBackR = Math.max(contour.sampleR(chestY, Math.PI), waistBackR + 0.010 * sH) + 0.022 * sH;
   const hipRx = Math.max(tp.hipRx, contour.sampleR(hemY, Math.PI * 0.5)) + 0.022 * sH;
   const hipFrontR = contour.sampleR(hemY, 0) + 0.024 * sH;
-  const hipBackR = contour.sampleR(hemY, Math.PI) + 0.024 * sH;
-  const collarFrontR = contour.sampleR(collarTopY - 0.01 * sH, 0) + 0.014 * sH;
-  const collarBackR = contour.sampleR(collarTopY - 0.01 * sH, Math.PI) + 0.014 * sH;
+  const hipBackR = contour.sampleR(hemY, 0 + Math.PI) + 0.024 * sH;
+  const collarFrontR = contour.sampleR(collarTopY - 0.01 * sH, 0) + 0.016 * sH;
+  // Upper-back C7/scapula shelf stays realistically deep up to the nape so the tucked *focale* tail & trapezius never poke out!
+  const collarBackR = Math.max(contour.sampleR(collarTopY - 0.025 * sH, Math.PI) + 0.020 * sH, chestBackR * 0.86);
 
   const evalDims = (y: number) => {
     if (y < waistY) {
@@ -5390,11 +5434,122 @@ function appendMailOrScaleArmor(
     if (y > chestY) {
       const topT = clamp((y - chestY) / Math.max(0.06, collarTopY - chestY), 0, 1);
       const topS = topT * topT * (3 - 2 * topT);
-      rx = chestRx * (1 - topS * 0.08);
-      rF = chestFrontR + (collarFrontR - chestFrontR) * Math.pow(topS, 1.15);
-      rB = chestBackR + (collarBackR - chestBackR) * Math.pow(topS, 1.15);
+      rx = chestRx * (1 - topS * 0.05);
+      rF = chestFrontR + (collarFrontR - chestFrontR) * Math.pow(topS, 1.20);
+      rB = chestBackR + (collarBackR - chestBackR) * Math.pow(topS, 1.35);
     }
     return { rx, rF, rB };
+  };
+
+  const collarYAt = (th: number) => {
+    const ct = Math.cos(th);
+    const frontScoop = ct > 0 ? Math.pow(ct, 1.5) * 0.056 * sH : 0;
+    const backDip = ct < 0 ? Math.pow(-ct, 1.8) * 0.010 * sH : 0;
+    return collarTopY - frontScoop - backDip;
+  };
+
+  // Sleeveless armhole cutout above `armpitY`: carves clean concave armholes on left/right sides (`|x| > armholeMaxXAt(y)`)
+  // so the hauberk sits like a true Roman sleeveless mail vest over the rounded crimson wool tunic shoulders!
+  const armpitY = sp2Y + 0.048 * sH;
+  const armholeOuterX = Math.min(chestRx - 0.018 * sH, Math.abs(wp.upperarm_l[0]) - 0.010 * sH);
+  const armholeMaxXAt = (y: number): number => {
+    if (y <= armpitY) return 999;
+    const t = clamp((y - armpitY) / Math.max(0.05, collarTopY - armpitY), 0, 1);
+    const curve = Math.sin(Math.min(1, t * 1.35) * Math.PI * 0.5);
+    return chestRx + 0.004 * sH - (chestRx + 0.004 * sH - armholeOuterX) * curve;
+  };
+
+  const evalAnalyticBaseR = (y: number, th: number): number => {
+    const { rx, rF, rB } = evalDims(y);
+    const st = Math.sin(th);
+    const ct = Math.cos(th);
+    const rz = ct >= 0 ? rF : rB;
+    return 1 / Math.hypot(st / Math.max(0.05, rx), ct / Math.max(0.05, rz));
+  };
+
+  // Single-source-of-truth under-layer clearance:
+  // 1) Tucked inner sleeve funnel vertices (`|x| < armholeOuterX + 6 mm`) are hidden under the sleeveless mail vest;
+  //    if left weighted 76% to `upperarm`, adducting the arm from A-pose to idle levers the medial cap rearward through
+  //    the upper back! Smoothly blending medial tucked sleeve root vertices onto `spine_03` and tucking them 6 mm inside
+  //    `evalAnalyticBaseR` keeps the visible outer crimson deltoid cap untouched while eliminating back-blobs in ALL poses!
+  if (underLayers?.sleeves && underLayers.sleeves.pos.length >= 9) {
+    const sl = underLayers.sleeves;
+    const vCount = sl.pos.length / 3;
+    for (let vi = 0; vi < vCount; vi++) {
+      const px = sl.pos[vi * 3];
+      const py = sl.pos[vi * 3 + 1];
+      const pz = sl.pos[vi * 3 + 2];
+      const absX = Math.abs(px);
+      const maxArmX = armholeMaxXAt(py);
+      if (absX >= maxArmX + 0.006 * sH) continue;
+      // Blend skinning smoothly to spine_03 strictly inside the covered mail vest so medial cap never levers out!
+      const tuckFrac = smoothstep(maxArmX + 0.006 * sH, maxArmX - 0.022 * sH, absX);
+      if (tuckFrac > 0.01) {
+        const th = Math.atan2(px, pz - cz);
+        const limitR = evalAnalyticBaseR(py, th) - 0.0065 * sH;
+        const curR = Math.hypot(px, pz - cz);
+        if (curR > limitR && curR > 1e-4) {
+          const targetR = curR * (1 - tuckFrac) + Math.min(curR, limitR) * tuckFrac;
+          const scale = targetR / curR;
+          sl.pos[vi * 3] = px * scale;
+          sl.pos[vi * 3 + 2] = cz + (pz - cz) * scale;
+        }
+        if (tuckFrac > 0.45) {
+          const [jt, wt] = normalizeWeights(sp3Idx, tuckFrac, sl.joints[vi * 4], 1 - tuckFrac);
+          sl.joints[vi * 4] = jt[0];
+          sl.joints[vi * 4 + 1] = jt[1];
+          sl.joints[vi * 4 + 2] = jt[2];
+          sl.joints[vi * 4 + 3] = jt[3];
+          sl.weights[vi * 4] = wt[0];
+          sl.weights[vi * 4 + 1] = wt[1];
+          sl.weights[vi * 4 + 2] = wt[2];
+          sl.weights[vi * 4 + 3] = wt[3];
+        }
+      }
+    }
+  }
+
+  // 2) Measure tucked *focale* lower shawl tail below `collarYAt(th)` on a smooth 20×36 polar grid so neither
+  //    front nor rear upper-collar mail can ever be pierced by `#dfd5c0` *focale* triangles!
+  const uRows = 20;
+  const uCols = 36;
+  const underGrid = new Float32Array(uRows * uCols).fill(0);
+  if (underLayers?.focale && underLayers.focale.pos.length >= 9) {
+    const fp = underLayers.focale.pos;
+    for (let i = 0; i + 2 < fp.length; i += 3) {
+      const px = fp[i];
+      const py = fp[i + 1];
+      const pz = fp[i + 2];
+      if (py < hemY || py > collarTopY + 0.006 * sH) continue;
+      let ang = Math.atan2(px, pz - cz);
+      if (ang < 0) ang += Math.PI * 2;
+      if (py > collarYAt(ang) - 0.002 * sH) continue; // Above collar rim the plush *focale* roll is intentionally visible!
+      const rb = clamp(Math.round(((py - hemY) / Math.max(0.08, collarTopY - hemY)) * (uRows - 1)), 0, uRows - 1);
+      const cb = Math.floor((ang / (Math.PI * 2)) * uCols) % uCols;
+      const rReq = Math.hypot(px, pz - cz) + 0.0055 * sH;
+      for (let dr = -1; dr <= 1; dr++) {
+        const rbi = clamp(rb + dr, 0, uRows - 1);
+        for (let dc = -1; dc <= 1; dc++) {
+          const cbi = (cb + dc + uCols) % uCols;
+          if (rReq > underGrid[rbi * uCols + cbi]) underGrid[rbi * uCols + cbi] = rReq;
+        }
+      }
+    }
+  }
+  const sampleUnderClearR = (y: number, th: number): number => {
+    const rf = clamp((y - hemY) / Math.max(0.08, collarTopY - hemY), 0, 1) * (uRows - 1);
+    const r0 = Math.floor(rf);
+    const r1 = Math.min(uRows - 1, r0 + 1);
+    const rt = rf - r0;
+    let a = th % (Math.PI * 2);
+    if (a < 0) a += Math.PI * 2;
+    const cf = (a / (Math.PI * 2)) * uCols;
+    const c0 = Math.floor(cf) % uCols;
+    const c1 = (c0 + 1) % uCols;
+    const ct = cf - Math.floor(cf);
+    const v0 = underGrid[r0 * uCols + c0] * (1 - ct) + underGrid[r0 * uCols + c1] * ct;
+    const v1 = underGrid[r1 * uCols + c0] * (1 - ct) + underGrid[r1 * uCols + c1] * ct;
+    return v0 * (1 - rt) + v1 * rt;
   };
 
   const evalBarrelPt = (y: number, th: number, off: number) => {
@@ -5402,7 +5557,7 @@ function appendMailOrScaleArmor(
     const st = Math.sin(th);
     const ct = Math.cos(th);
     const rz = ct >= 0 ? rF : rB;
-    const baseR = 1 / Math.hypot(st / Math.max(0.05, rx), ct / Math.max(0.05, rz));
+    const baseR = Math.max(evalAnalyticBaseR(y, th), sampleUnderClearR(y, th));
     const r = baseR + off;
     const pos: Vec3 = [st * r, y, cz + ct * r];
     const uOut = v3Norm([st / Math.max(0.05, rx * rx), 0, ct / Math.max(0.05, rz * rz)]);
@@ -5418,21 +5573,14 @@ function appendMailOrScaleArmor(
     return normalizeWeights(sp3Idx, 1, 0, 0);
   };
 
-  // U-scoop collar neckline height as a function of azimuth `th` (0 = front sternum, PI = back nape)
-  const collarYAt = (th: number) => {
-    const ct = Math.cos(th);
-    const frontScoop = ct > 0 ? Math.pow(ct, 1.5) * 0.058 * sH : 0;
-    const backDip = ct < 0 ? Math.pow(-ct, 1.8) * 0.012 * sH : 0;
-    return collarTopY - frontScoop - backDip;
-  };
-
-  // 1. Main mail / scale torso shirt (`hemY` -> `collarYAt(th)`)
-  const rows = 18;
-  const cols = 40;
-  const uvTileU = isScale ? 4.4 : 5.2;
-  const uvTileV = isScale ? 4.4 : 5.2;
+  // Physical texture density: ~8.6 tiles/meter so riveted chainmail rings read crisp and fine at every zoom!
+  const tilesPerMeter = isScale ? 7.2 : 8.6;
+  const rows = 24;
+  const cols = 56;
   const startV = mailPrim.pos.length / 3;
   let backMinZ = Infinity;
+  const uvWrapU = Math.round(1.05 * sH * tilesPerMeter);
+  const vertOutsideArmhole = new Uint8Array((rows + 1) * (cols + 1));
 
   for (let r = 0; r <= rows; r++) {
     const tv = r / rows;
@@ -5441,92 +5589,144 @@ function appendMailOrScaleArmor(
       const th = tu * Math.PI * 2;
       const topYHere = collarYAt(th);
       const y = hemY + (topYHere - hemY) * tv;
-      // Slight gentle cinch at the waist belt height (`waistY`) so mail drapes naturally!
       const cinch = -Math.exp(-Math.pow((y - waistY) / (0.045 * sH), 2)) * 0.006 * sH;
-      const pf = evalBarrelPt(y, th, cinch);
+      let pf = evalBarrelPt(y, th, cinch);
+      const maxX = armholeMaxXAt(y);
+      if (y > armpitY && Math.abs(pf.pos[0]) > maxX) {
+        vertOutsideArmhole[r * (cols + 1) + c] = 1;
+        // Snap boundary vertices smoothly onto the curved armhole contour `x = ±maxX` so ZERO quad-staircase teeth appear!
+        const sgnX = pf.pos[0] >= 0 ? 1 : -1;
+        const clampedSin = clamp((sgnX * maxX) / Math.max(0.06, pf.r), -0.985, 0.985);
+        const thClamped = Math.cos(th) >= 0 ? Math.asin(clampedSin) : Math.PI - Math.asin(clampedSin);
+        pf = evalBarrelPt(y, thClamped, cinch);
+      }
       if (pf.pos[2] < backMinZ) backMinZ = pf.pos[2];
       const [j, w] = spineSkin(y);
-      pushVertex(mailPrim, pf.pos, pf.uOut, tu * uvTileU, ((y - hemY) / (0.55 * sH)) * uvTileV, j, w);
+      pushVertex(mailPrim, pf.pos, pf.uOut, tu * uvWrapU, (y - hemY) * tilesPerMeter, j, w);
     }
   }
   const stride = cols + 1;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const a = startV + r * stride + c;
+      const i0 = r * stride + c;
+      const i1 = i0 + 1;
+      const i2 = i0 + stride + 1;
+      const i3 = i0 + stride;
+      // Only discard quads where ALL 4 corners were outside the armhole (boundary quads are smoothly snapped onto maxX!)
+      if (vertOutsideArmhole[i0] && vertOutsideArmhole[i1] && vertOutsideArmhole[i2] && vertOutsideArmhole[i3]) {
+        continue;
+      }
+      const a = startV + i0;
       mailPrim.indices.push(a, a + 1, a + stride + 1, a, a + stride + 1, a + stride);
     }
   }
 
-  // 2. Dark stitched leather binding trim along BOTH the U-scoop collar neckline AND bottom hem!
-  const addRimBinding = (yAtFn: (th: number) => number, halfH: number, radialOff: number) => {
-    const bStart = leatherPrim.pos.length / 3;
-    for (const dy of [-halfH, halfH]) {
-      for (let c = 0; c <= cols; c++) {
-        const tu = c / cols;
-        const th = tu * Math.PI * 2;
-        const y = yAtFn(th) + dy;
-        const pf = evalBarrelPt(y, th, radialOff);
-        const [j, w] = spineSkin(y);
-        pushVertex(leatherPrim, pf.pos, pf.uOut, tu * 4.0, dy > 0 ? 1 : 0, j, w);
-      }
-    }
-    for (let c = 0; c < cols; c++) {
-      const a = bStart + c;
-      const b = a + cols + 1;
-      leatherPrim.indices.push(a, a + 1, b + 1, a, b + 1, b);
-    }
-  };
-  addRimBinding(collarYAt, 0.0075 * sH, 0.0045 * sH);
-  addRimBinding(() => hemY + 0.005 * sH, 0.0075 * sH, 0.0055 * sH);
-
-  // 3. Authentic Roman Doubled Shoulder Yoke (`humeralia`):
-  //    U-shaped second layer of mail/scale (+7.5 mm proud) over upper back, curving seamlessly over BOTH shoulders
-  //    into twin broad squared chest flaps that taper flush onto the chest/back (ZERO protruding sticks under armpits!),
-  //    edged in stitched dark leather binding + cast-bronze S-hooks & chest studs sitting cleanly ABOVE the phalerae!
-  const shTopY = collarTopY + 0.008 * sH;
-  const frontFlapBotY = sp3Y - 0.004 * sH;
-  const backYokeBotY = sp2Y + 0.065 * sH;
+  // Smooth continuous front & rear collar bindings + curved sleeveless armhole bindings
+  const frontCollar: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+  const backCollar: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+  for (let k = 0; k <= 16; k++) {
+    const thF = -0.74 + (k / 16) * 1.48;
+    const pfF = evalBarrelPt(collarYAt(thF), thF, 0.0025 * sH);
+    frontCollar.push({ p: pfF.pos, n: pfF.uOut, boneA: sp3Idx });
+    const thB = Math.PI - 0.74 + (k / 16) * 1.48;
+    const pfB = evalBarrelPt(collarYAt(thB), thB, 0.0025 * sH);
+    backCollar.push({ p: pfB.pos, n: pfB.uOut, boneA: sp3Idx });
+  }
+  pushSmoothWeltStrip(leatherPrim, frontCollar, 0.0065 * sH, 0.0038 * sH, false);
+  pushSmoothWeltStrip(leatherPrim, backCollar, 0.0065 * sH, 0.0038 * sH, false);
 
   for (const sideSign of [-1, 1] as const) {
-    const innerX = 0.064 * sH;
-    const shoulderOuterX = Math.max(chestRx + 0.010 * sH, Math.abs(wp.upperarm_l[0]) - 0.006 * sH);
-    const chestOuterX = Math.min(chestRx - 0.014 * sH, 0.142 * sH);
-    const backOuterX = Math.min(chestRx - 0.010 * sH, 0.148 * sH);
-    const nU = 22;
+    const armWelt: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+    const nArm = 18;
+    for (let k = 0; k <= nArm; k++) {
+      const f = k / nArm; // 0 = front armpit -> 0.5 = shoulder top -> 1 = rear armpit
+      const arch = Math.sin(f * Math.PI);
+      const y = armpitY + (collarTopY - 0.010 * sH - armpitY) * Math.pow(arch, 0.78);
+      const xTarget = sideSign * Math.min(armholeMaxXAt(y), evalDims(y).rx * 0.96);
+      const rApprox = evalDims(y).rx;
+      const sClamped = clamp(xTarget / Math.max(0.06, rApprox), -0.98, 0.98);
+      const th = f <= 0.5 ? Math.asin(sClamped) : Math.PI - Math.asin(sClamped);
+      const pf = evalBarrelPt(y, th, 0.0018 * sH);
+      armWelt.push({ p: pf.pos, n: pf.uOut, boneA: y > sp3Y - 0.01 * sH ? sp3Idx : sp2Idx });
+    }
+    pushSmoothWeltStrip(leatherPrim, armWelt, 0.0046 * sH, 0.0032 * sH, false);
+  }
+
+  // Solid, unbroken 1.8 cm wide dark-leather waist-hem binding around the bottom of the hauberk (`hemY`),
+  // projecting `+11.5 mm` proud so it cleanly encloses the tucked top roots of ALL waist *pteruges* with ZERO sawtooth notches!
+  const hemStart = leatherPrim.pos.length / 3;
+  const hemTopY = hemY + 0.012 * sH;
+  const hemBotY = hemY - 0.006 * sH;
+  for (const [hy, off] of [[hemBotY, -0.002 * sH], [hemBotY, 0.0115 * sH], [hemTopY, 0.0115 * sH], [hemTopY, 0.001 * sH]] as Array<[number, number]>) {
+    for (let c = 0; c <= cols; c++) {
+      const tu = c / cols;
+      const th = tu * Math.PI * 2;
+      const pf = evalBarrelPt(hy, th, off);
+      const [j, w] = spineSkin(hy);
+      pushVertex(leatherPrim, pf.pos, pf.uOut, tu * 4.0, hy > hemY ? 1 : 0, j, w);
+    }
+  }
+  for (let r = 0; r < 3; r++) {
+    const a0 = hemStart + r * (cols + 1);
+    const b0 = a0 + cols + 1;
+    for (let c = 0; c < cols; c++) {
+      leatherPrim.indices.push(a0 + c, a0 + c + 1, b0 + c + 1, a0 + c, b0 + c + 1, b0 + c);
+    }
+  }
+
+  // 3. Supple U-Shaped Doubled Mail Shoulder Yoke (`humeralia`, `+4.2 mm` proud):
+  //    Stays cleanly medial to the rounded crimson wool deltoid cap (zero sleeve-through-yoke intersection on front or back!)
+  //    while overlapping the curved sleeveless armhole seam cleanly!
+  const shTopY = collarTopY + 0.006 * sH;
+  const frontFlapBotY = sp3Y + 0.002 * sH;
+  const backYokeBotY = sp2Y + 0.070 * sH;
+
+  for (const sideSign of [-1, 1] as const) {
+    const innerX = 0.070 * sH;
+    const baseOuterX = armholeOuterX + 0.003 * sH;
+    const nU = 26;
     const nV = 8;
     const yStart = mailPrim.pos.length / 3;
-    const [jSh, wSh] = normalizeWeights(sp3Idx, 0.90, sideSign > 0 ? uaL : uaR, 0.10);
+    const [jSh, wSh] = normalizeWeights(sp3Idx, 1, 0, 0);
 
     const evalYokePt = (tu: number, tv: number, extraOff: number): { pos: Vec3; n: Vec3 } => {
-      // tu = 0 (front flap bottom) -> 0.50 (shoulder crest) -> 1.0 (upper back yoke bottom)
       const overArch = Math.sin(tu * Math.PI);
       const isFront = tu < 0.5;
-      const endOuterX = isFront ? chestOuterX : backOuterX;
-      // Smoothly widen onto shoulder cap near crest (`overArch -> 1`), tuck flush onto chest/back at ends!
-      const outerXHere = endOuterX + (shoulderOuterX - endOuterX) * Math.pow(overArch, 1.35);
+      const outerXHere = baseOuterX + Math.pow(overArch, 1.2) * 0.010 * sH;
       const xMag = innerX + (outerXHere - innerX) * tv;
       const x = sideSign * xMag;
       const endY = isFront ? frontFlapBotY : backYokeBotY;
-      const outerDroop = tv * tv * 0.026 * sH * overArch;
-      const y = endY + (shTopY - outerDroop - endY) * Math.pow(overArch, 0.72);
-      const { rx, rF, rB } = evalDims(Math.min(collarTopY, y));
-      const xn = clamp(xMag / Math.max(0.06, rx), 0, 0.95);
-      const barrelZSpan = Math.sqrt(Math.max(0.06, 1 - xn * xn)) * (isFront ? rF : rB);
+      const outerDrop = tv * 0.016 * sH * Math.pow(overArch, 0.9);
+      const yBase = endY + (shTopY - outerDrop - endY) * Math.pow(overArch, 0.76);
+      const rApprox = Math.max(evalDims(Math.min(collarTopY, yBase)).rx, xMag + 0.012 * sH);
+      const sClamped = clamp(x / rApprox, -0.97, 0.97);
+      const thBase = isFront ? Math.asin(sClamped) : Math.PI - Math.asin(sClamped);
+      const baseSample = evalBarrelPt(Math.min(collarTopY - 0.004 * sH, yBase), thBase, 0);
+      const barrelZSpan = Math.abs(baseSample.pos[2] - cz);
       const zAngle = (0.5 - tu) * Math.PI;
-      const zSigned = Math.sin(zAngle) * (barrelZSpan + 0.0085 * sH + extraOff);
+      const zSigned = Math.sin(zAngle) * (barrelZSpan + 0.0042 * sH + extraOff);
       const z = cz + zSigned;
-      const yLift = Math.pow(Math.max(0, Math.cos(zAngle)), 1.2) * (0.010 * sH + extraOff);
-      const n = v3Norm([sideSign * (0.24 + tv * 0.48), Math.max(0, Math.cos(zAngle)) * 0.85, Math.sin(zAngle) * 0.92]);
-      return { pos: [x, y + yLift, z], n };
+      const yLift = Math.pow(Math.max(0, Math.cos(zAngle)), 1.25) * (0.007 * sH + extraOff);
+      if (z < backMinZ) backMinZ = z;
+      const n = v3Norm([sideSign * 0.20 * tv, Math.max(0, Math.cos(zAngle)) * 0.88, Math.sin(zAngle) * 0.95]);
+      return { pos: [x, yBase + yLift, z], n };
     };
+
+    const arcU = new Float32Array(nU + 1);
+    let prevMid = evalYokePt(0, 0.5, 0).pos;
+    for (let iu = 1; iu <= nU; iu++) {
+      const curMid = evalYokePt(iu / nU, 0.5, 0).pos;
+      arcU[iu] = arcU[iu - 1] + Math.hypot(curMid[0] - prevMid[0], curMid[1] - prevMid[1], curMid[2] - prevMid[2]);
+      prevMid = curMid;
+    }
+    const avgWidthMeters = baseOuterX + 0.010 * sH - innerX;
 
     for (let iu = 0; iu <= nU; iu++) {
       const tu = iu / nU;
       for (let iv = 0; iv <= nV; iv++) {
         const tv = iv / nV;
         const pt = evalYokePt(tu, tv, 0);
-        // Exact physical UV scale matched to main mail shirt (~5.0 tiles/m U, ~9.4 tiles/m V) -> identical ring size!
-        pushVertex(mailPrim, pt.pos, pt.n, tv * 0.45, tu * 5.6, jSh, wSh);
+        pushVertex(mailPrim, pt.pos, pt.n, tv * avgWidthMeters * tilesPerMeter, arcU[iu] * tilesPerMeter, jSh, wSh);
       }
     }
     const yStride = nV + 1;
@@ -5538,104 +5738,65 @@ function appendMailOrScaleArmor(
       }
     }
 
-    // Stitched dark-leather edge piping strictly flush along the front, inner & outer borders of each shoulder flap!
-    const addYokeEdge = (pts: Vec3[], halfW: number) => {
-      for (let k = 0; k < pts.length - 1; k++) {
-        const p0 = pts[k];
-        const p1 = pts[k + 1];
-        const mid: Vec3 = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, (p0[2] + p1[2]) * 0.5];
-        const dir = v3Sub(p1, p0);
-        const segLen = Math.hypot(dir[0], dir[1], dir[2]);
-        if (segLen < 0.002) continue;
-        const uT = v3Norm(dir);
-        const uOut = v3Norm([mid[0], Math.max(0.2, mid[1] - sp2Y), mid[2] - cz]);
-        const uSide = v3Norm(v3Cross(uOut, uT));
-        appendOrientedBox(leatherPrim, mid, uSide, uT, uOut, halfW * 2, segLen + 0.003 * sH, 0.0052 * sH, sp3Idx);
-      }
-    };
-    const innerPts: Vec3[] = [];
-    const outerPts: Vec3[] = [];
-    for (let iu = 0; iu <= 14; iu++) {
-      innerPts.push(evalYokePt(iu / 14, 0.02, 0.0015 * sH).pos);
-      outerPts.push(evalYokePt(iu / 14, 0.98, 0.0015 * sH).pos);
+    // Continuous smooth welded leather edge piping around the shoulder yoke perimeter (ZERO chopstick boxes!)
+    const innerEdge: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+    const outerEdge: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+    for (let iu = 0; iu <= nU; iu++) {
+      const pIn = evalYokePt(iu / nU, 0.0, 0.0008 * sH);
+      innerEdge.push({ p: pIn.pos, n: pIn.n, boneA: sp3Idx });
+      const pOut = evalYokePt(iu / nU, 1.0, 0.0008 * sH);
+      outerEdge.push({ p: pOut.pos, n: pOut.n, boneA: sp3Idx });
     }
-    const frontBotPts: Vec3[] = [];
-    for (let iv = 0; iv <= 6; iv++) frontBotPts.push(evalYokePt(0, iv / 6, 0.0015 * sH).pos);
-    addYokeEdge(innerPts, 0.0046 * sH);
-    addYokeEdge(outerPts, 0.0048 * sH);
-    addYokeEdge(frontBotPts, 0.0052 * sH);
+    const frontBotEdge: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+    const backBotEdge: Array<{ p: Vec3; n: Vec3; boneA: number }> = [];
+    for (let iv = 0; iv <= nV; iv++) {
+      const pF = evalYokePt(0, iv / nV, 0.0008 * sH);
+      frontBotEdge.push({ p: pF.pos, n: pF.n, boneA: sp3Idx });
+      const pB = evalYokePt(1, iv / nV, 0.0008 * sH);
+      backBotEdge.push({ p: pB.pos, n: pB.n, boneA: sp3Idx });
+    }
+    pushSmoothWeltStrip(leatherPrim, innerEdge, 0.0038 * sH, 0.0026 * sH, false);
+    pushSmoothWeltStrip(leatherPrim, outerEdge, 0.0044 * sH, 0.0028 * sH, false);
+    pushSmoothWeltStrip(leatherPrim, frontBotEdge, 0.0040 * sH, 0.0026 * sH, false);
+    pushSmoothWeltStrip(leatherPrim, backBotEdge, 0.0040 * sH, 0.0026 * sH, false);
 
-    // Classic Roman cast-bronze chest boss stud anchoring each front shoulder flap cleanly above the phalerae!
-    const hookPt = evalYokePt(0.05, 0.22, 0.0045 * sH);
-    appendEllipsoid(brassPrim, hookPt.pos, 0.0105 * sH, 0.0105 * sH, 0.0050 * sH, sp3Idx);
-
-    // Short flexible mail shoulder sleeve caps draping 8.5 cm cleanly OVER the upper deltoid & wool sleeve root
-    // (radius 8.4..8.8 cm clears the loose crimson sleeve smoothly with ZERO red puffing above the mail cap!)
-    const uaIdx = sideSign > 0 ? uaL : uaR;
-    const shP = sideSign > 0 ? wp.upperarm_l : wp.upperarm_r;
-    const elP = sideSign > 0 ? wp.lowerarm_l : wp.lowerarm_r;
-    const armDir = v3Norm(v3Sub(elP, shP));
-    const armFwd: Vec3 = [0, 0, 1];
-    const armSide = v3Norm(v3Cross(armDir, armFwd));
-    const capStart = mailPrim.pos.length / 3;
-    const cRows = 6;
-    const cCols = 18;
-    const [jCap, wCap] = normalizeWeights(uaIdx, 0.52, sp3Idx, 0.48);
-    for (let cr = 0; cr <= cRows; cr++) {
-      const tr = cr / cRows;
-      const dist = (-0.036 + tr * 0.118) * sH;
-      const rRad = (0.082 + Math.sin(tr * Math.PI * 0.7) * 0.008) * sH;
-      const center = v3Add(shP, v3Scale(armDir, dist));
-      for (let cc = 0; cc <= cCols; cc++) {
-        const tu = cc / cCols;
-        const ang = tu * Math.PI * 2;
-        const outDir = v3Norm(v3Add(v3Scale(armSide, Math.cos(ang)), v3Scale(armFwd, Math.sin(ang))));
-        // Blend inner shoulder root smoothly into upper chest/back so zero seam gap appears at top of shoulder!
-        const p = v3Add(center, v3Scale(outDir, rRad));
-        pushVertex(mailPrim, p, outDir, tu * 2.6, tr * 1.15, jCap, wCap);
-      }
-    }
-    const cStride = cCols + 1;
-    for (let cr = 0; cr < cRows; cr++) {
-      for (let cc = 0; cc < cCols; cc++) {
-        const a = capStart + cr * cStride + cc;
-        mailPrim.indices.push(a, a + cStride, a + cStride + 1, a, a + cStride + 1, a + 1);
-      }
-    }
+    // Cast-bronze chest boss stud anchoring each front shoulder flap
+    const hookPt = evalYokePt(0.06, 0.24, 0.0035 * sH);
+    appendEllipsoid(brassPrim, hookPt.pos, 0.0095 * sH, 0.0095 * sH, 0.0045 * sH, sp3Idx);
   }
-  // Twin curved bronze S-hooks bridging the two upper-chest flaps cleanly ABOVE the phalerae harness!
-  const hookCenterY = frontFlapBotY + 0.014 * sH;
-  const hookCenterFrame = evalBarrelPt(hookCenterY, 0, 0.012 * sH);
-  appendEllipsoid(brassPrim, hookCenterFrame.pos, 0.0095 * sH, 0.0095 * sH, 0.0048 * sH, sp3Idx);
+
+  // Twin curved bronze S-hooks bridging the two upper-chest flaps cleanly below the collar!
+  const hookCenterY = frontFlapBotY + 0.015 * sH;
+  const hookCenterFrame = evalBarrelPt(hookCenterY, 0, 0.009 * sH);
+  appendEllipsoid(brassPrim, hookCenterFrame.pos, 0.0085 * sH, 0.0085 * sH, 0.0045 * sH, sp3Idx);
   for (const sgn of [-1, 1] as const) {
-    const pMid = evalBarrelPt(hookCenterY, sgn * 0.23, 0.012 * sH);
-    appendOrientedBox(
-      brassPrim,
-      pMid.pos,
-      pMid.uRight,
-      pMid.uUp,
-      pMid.uOut,
-      0.056 * sH,
-      0.0068 * sH,
-      0.0048 * sH,
-      sp3Idx
-    );
+    const pMid = evalBarrelPt(hookCenterY, sgn * 0.22, 0.009 * sH);
+    appendOrientedBox(brassPrim, pMid.pos, pMid.uRight, pMid.uUp, pMid.uOut, 0.052 * sH, 0.0060 * sH, 0.0042 * sH, sp3Idx);
   }
 
-  return { evalBarrelPt, hemY, backMinZ };
+  return { evalBarrelPt, hemY, backMinZ, armholeOuterX };
 }
 
 /**
- * Append historically authentic Roman officer double-tier *pteruges* (broad stiffened buff/tan leather/linen
- * protective lappets emerging seamlessly from underneath the lower armor hem all around the waist + matching
- * solid outward-lit shoulder lappets emerging cleanly beneath the mail/cuirass shoulder rim!).
+ * Append historically authentic Roman officer double-tier *pteruges*:
+ *   1. Waist *pteruges*: 14 outer warm-buff leather lappets (`pterugesOuterPrim`) + 14 staggered darker saddle-leather
+ *      inner-tier lappets (`pterugesInnerPrim`) evaluated strictly OUTSIDE the measured post-XPBD crimson tunic skirt
+ *      envelope (`sampleSkirtOuterR(y, th) + clearance`) with `8 mm` radial separation between inner & outer tiers ->
+ *      mathematically ZERO crimson tunic pleat poke-through, ZERO strap-on-strap Z-fighting/blending, and tucked cleanly
+ *      inside the unbroken leather mail hem!
+ *   2. Shoulder *pteruges*: 5 neat buff-leather lappets emerging smoothly from underneath the sleeveless armhole edge
+ *      (`armholeOuterX`) and resting flush (`+3.5 mm`) along the rounded crimson wool deltoid sleeve!
  */
 function appendOfficerPteruges(
-  pterugesPrim: PrimitiveBuilder,
+  pterugesOuterPrim: PrimitiveBuilder,
+  pterugesInnerPrim: PrimitiveBuilder,
   brassPrim: PrimitiveBuilder,
   body: MorphedMakeHumanBody,
   evalBarrelPt: (y: number, th: number, off: number) => { pos: Vec3; uRight: Vec3; uUp: Vec3; uOut: Vec3; r: number },
-  hemY: number
+  hemY: number,
+  armholeOuterX: number,
+  skirtPrim?: PrimitiveBuilder,
+  sleevePrim?: PrimitiveBuilder
 ): void {
   const { boneWorldPos: wp, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
@@ -5643,34 +5804,116 @@ function appendOfficerPteruges(
   const sp3Idx = bIdx("spine_03");
   const uaL = bIdx("upperarm_l");
   const uaR = bIdx("upperarm_r");
+  const contour = sampleAnatomicalTorsoContour(body);
+  const cz = contour.cz;
 
-  // 1. Full-360° Double-Tier Waist *Pteruges* tucked seamlessly INSIDE the mail/cuirass lower hem (`hemY + 2.2 cm`)
-  const count = 16;
+  // Build exact 24×36 polar outer-radius grid directly from the post-XPBD crimson tunic skirt vertices
+  // so NOT A SINGLE crimson tunic pleat can ever poke through either tier of *pteruges*!
+  const yBins = 24;
+  const aBins = 36;
+  const skirtGrid = new Float32Array(yBins * aBins).fill(0);
+  const yGridMin = hemY - 0.28 * sH;
+  const yGridSpan = 0.32 * sH;
+  if (skirtPrim && skirtPrim.pos.length >= 9) {
+    for (let i = 0; i + 2 < skirtPrim.pos.length; i += 3) {
+      const px = skirtPrim.pos[i];
+      const py = skirtPrim.pos[i + 1];
+      const pz = skirtPrim.pos[i + 2];
+      if (py < yGridMin || py > hemY + 0.04 * sH) continue;
+      const yb = clamp(Math.floor(((py - yGridMin) / yGridSpan) * yBins), 0, yBins - 1);
+      let ang = Math.atan2(px, pz - cz);
+      if (ang < 0) ang += Math.PI * 2;
+      const ab = Math.floor((ang / (Math.PI * 2)) * aBins) % aBins;
+      const r = Math.hypot(px, pz - cz);
+      if (r > skirtGrid[yb * aBins + ab]) skirtGrid[yb * aBins + ab] = r;
+    }
+  }
+  const sampleSkirtMaxR = (y: number, th: number): number => {
+    let ang = th % (Math.PI * 2);
+    if (ang < 0) ang += Math.PI * 2;
+    const yb = clamp(Math.floor(((y - yGridMin) / yGridSpan) * yBins), 0, yBins - 1);
+    const ab = Math.floor((ang / (Math.PI * 2)) * aBins) % aBins;
+    let best = 0;
+    // Check 3x3 neighborhood in (y, angle) so wide strap edges clear adjacent pleat crests too!
+    for (let dy = -1; dy <= 1; dy++) {
+      const ybi = clamp(yb + dy, 0, yBins - 1);
+      for (let da = -1; da <= 1; da++) {
+        const abi = (ab + da + aBins) % aBins;
+        const val = skirtGrid[ybi * aBins + abi];
+        if (val > best) best = val;
+      }
+    }
+    return best;
+  };
+
+  // Equal arc-length angular spacing around the elliptical waist so front straps NEVER bunch or smear together!
+  const count = 14;
+  const arcSamples = 280;
+  const cumArc = new Float32Array(arcSamples + 1);
+  let prevP = evalBarrelPt(hemY, 0, 0).pos;
+  for (let s = 1; s <= arcSamples; s++) {
+    const curP = evalBarrelPt(hemY, (s / arcSamples) * Math.PI * 2, 0).pos;
+    cumArc[s] = cumArc[s - 1] + Math.hypot(curP[0] - prevP[0], curP[2] - prevP[2]);
+    prevP = curP;
+  }
+  const totalWaistArc = cumArc[arcSamples];
+  const angleAtArcFrac = (frac: number): number => {
+    const target = (((frac % 1) + 1) % 1) * totalWaistArc;
+    let lo = 0, hi = arcSamples;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumArc[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return (lo / arcSamples) * Math.PI * 2;
+  };
+
   const [jp, wp1] = normalizeWeights(pelIdx, 1, 0, 0);
 
   for (const tier of [0, 1] as const) {
     const isOuter = tier === 1;
-    const baseOff = isOuter ? -0.004 * sH : -0.008 * sH;
-    const len = (isOuter ? 0.185 : 0.220) * sH;
-    const halfW = (isOuter ? 0.020 : 0.019) * sH;
-    const thickHalf = 0.0022 * sH;
-    const topY = hemY + 0.010 * sH;
+    const targetPrim = isOuter ? pterugesOuterPrim : pterugesInnerPrim;
+    const len = (isOuter ? 0.190 : 0.225) * sH;
+    // 14 straps × 3.1 cm = 43.4 cm out of ~105 cm circumference -> clear ~2.2 cm spacing between every outer lappet!
+    const halfW = (isOuter ? 0.0155 : 0.0150) * sH;
+    const thickHalf = 0.0018 * sH;
+    const topY = hemY + 0.006 * sH;
+    const tStations = [0.0, 0.062, 0.17, 0.31, 0.46, 0.61, 0.76, 0.89, 1.0];
 
     for (let i = 0; i < count; i++) {
-      const ang = ((i + (isOuter ? 0 : 0.5)) / count) * Math.PI * 2;
-      const topF = evalBarrelPt(hemY, ang, baseOff);
-      const uR = topF.uRight;
-      const uOutH = v3Norm([topF.uOut[0], 0, topF.uOut[2]]);
-      const segsY = 6;
-      const lStart = pterugesPrim.pos.length / 3;
+      const ang = angleAtArcFrac((i + (isOuter ? 0 : 0.5)) / count);
+      const hemFrame = evalBarrelPt(hemY, ang, 0);
+      const uR = hemFrame.uRight;
+      const uOutH = v3Norm([Math.sin(ang), 0, Math.cos(ang)]);
+      const segsY = tStations.length - 1;
+      const lStart = targetPrim.pos.length / 3;
+
+      // Keep ri=0..1 (`py >= hemY - 6 mm`) strictly tucked INSIDE the `+11.5 mm` dark-leather mail hem binding so ZERO
+      // tan sawtooth notches ever slice across the leather hem, then glide smoothly outside every crimson tunic pleat!
+      let runningR = hemFrame.r + (isOuter ? 0.0010 : -0.0040) * sH;
+      const rowCenters: Vec3[] = [];
+      for (let ri = 0; ri <= segsY; ri++) {
+        const tf = tStations[ri];
+        const py = topY - tf * len;
+        let desiredR: number;
+        if (ri <= 1) {
+          desiredR = hemFrame.r + (isOuter ? 0.0015 : -0.0035) * sH;
+        } else {
+          const emerge = smoothstep(0.062, 0.34, tf);
+          const skirtR = sampleSkirtMaxR(py, ang);
+          const clearOverSkirt = (isOuter ? 0.0150 : 0.0070) * sH;
+          const naturalDrapeR = hemFrame.r + Math.pow(tf, 0.90) * (isOuter ? 0.033 : 0.025) * sH;
+          const targetClearR = Math.max(naturalDrapeR, skirtR + clearOverSkirt);
+          desiredR = runningR * (1 - emerge) + Math.max(runningR, targetClearR) * emerge;
+        }
+        runningR = Math.max(runningR, desiredR);
+        rowCenters.push([Math.sin(ang) * runningR, py, cz + Math.cos(ang) * runningR]);
+      }
 
       for (let ri = 0; ri <= segsY; ri++) {
-        const tf = ri / segsY;
-        const py = topY - tf * len;
-        // Tuck cleanly under the leather hem binding at tf=0, then flare smoothly out over the pleated wool tunic skirt!
-        const flare = Math.pow(tf, 0.78) * (isOuter ? 0.044 : 0.039) * sH;
-        const c: Vec3 = [topF.pos[0] + uOutH[0] * flare, py, topF.pos[2] + uOutH[2] * flare];
-        const tipScale = tf > 0.82 ? Math.sqrt(Math.max(0.08, 1 - Math.pow((tf - 0.82) / 0.18, 2))) : 1.0;
+        const tf = tStations[ri];
+        const c = rowCenters[ri];
+        const tipScale = tf > 0.82 ? Math.sqrt(Math.max(0.10, 1 - Math.pow((tf - 0.82) / 0.18, 2))) : 1.0;
         const hw = halfW * tipScale;
         const pLB = v3Add(v3Add(c, v3Scale(uR, -hw)), v3Scale(uOutH, -thickHalf));
         const pLF = v3Add(v3Add(c, v3Scale(uR, -hw)), v3Scale(uOutH, thickHalf));
@@ -5678,55 +5921,89 @@ function appendOfficerPteruges(
         const pRB = v3Add(v3Add(c, v3Scale(uR, hw)), v3Scale(uOutH, -thickHalf));
         const nL = v3Norm(v3Add(v3Scale(uR, -0.7), v3Scale(uOutH, 0.7)));
         const nR = v3Norm(v3Add(v3Scale(uR, 0.7), v3Scale(uOutH, 0.7)));
-        pushVertex(pterugesPrim, pLB, nL, 0, tf * 2.2, jp, wp1);
-        pushVertex(pterugesPrim, pLF, uOutH, 0.25, tf * 2.2, jp, wp1);
-        pushVertex(pterugesPrim, pRF, uOutH, 0.75, tf * 2.2, jp, wp1);
-        pushVertex(pterugesPrim, pRB, nR, 1, tf * 2.2, jp, wp1);
+        pushVertex(targetPrim, pLB, nL, 0, tf * 2.2, jp, wp1);
+        pushVertex(targetPrim, pLF, uOutH, 0.25, tf * 2.2, jp, wp1);
+        pushVertex(targetPrim, pRF, uOutH, 0.75, tf * 2.2, jp, wp1);
+        pushVertex(targetPrim, pRB, nR, 1, tf * 2.2, jp, wp1);
       }
       for (let ri = 0; ri < segsY; ri++) {
         const a = lStart + ri * 4;
         const b = a + 4;
         for (let cc = 0; cc < 3; cc++) {
-          pterugesPrim.indices.push(a + cc, b + cc, b + cc + 1, a + cc, b + cc + 1, a + cc + 1);
+          targetPrim.indices.push(a + cc, b + cc, b + cc + 1, a + cc, b + cc + 1, a + cc + 1);
         }
       }
       if (isOuter) {
-        const studY = topY - len * 0.83;
-        const studFlare = Math.pow(0.83, 0.78) * 0.044 * sH + thickHalf + 0.0018 * sH;
-        const sp: Vec3 = [topF.pos[0] + uOutH[0] * studFlare, studY, topF.pos[2] + uOutH[2] * studFlare];
-        appendEllipsoid(brassPrim, sp, 0.0050 * sH, 0.0050 * sH, 0.0028 * sH, pelIdx, pelIdx, 1, 7, 5);
+        const studRow = rowCenters[segsY - 1];
+        const sp = v3Add(studRow, v3Scale(uOutH, thickHalf + 0.0018 * sH));
+        appendEllipsoid(brassPrim, sp, 0.0046 * sH, 0.0046 * sH, 0.0026 * sH, pelIdx, pelIdx, 1, 7, 5);
       }
     }
   }
 
-  // 2. Solid 3D Outward-Lit Fanned Shoulder *Pteruges* emerging cleanly beneath the mail shoulder cap rim!
+  // 2. Clean Fanned Shoulder *Pteruges* whose roots (`ri=0`) are solved directly to tuck `2 cm` UNDERNEATH the
+  //    curved mail shoulder yoke rim (`|x| = armholeOuterX - 2 mm`), emerging seamlessly out over the crimson sleeve!
   for (const sideSign of [-1, 1] as const) {
     const uaIdx = sideSign > 0 ? uaL : uaR;
     const shP = sideSign > 0 ? wp.upperarm_l : wp.upperarm_r;
     const elP = sideSign > 0 ? wp.lowerarm_l : wp.lowerarm_r;
     const armDir = v3Norm(v3Sub(elP, shP));
     const armFwd: Vec3 = [0, 0, 1];
-    // Guaranteed outward-upward deltoid axis on BOTH left (+1) and right (-1) arms!
     let armOutUp = v3Norm(v3Cross(armFwd, armDir));
     if (armOutUp[0] * sideSign + armOutUp[1] < 0) armOutUp = v3Scale(armOutUp, -1);
-    const [js, ws] = normalizeWeights(uaIdx, 0.58, sp3Idx, 0.42);
-    const nTabs = 6;
-    const thickHalf = 0.0020 * sH;
+
+    const sampleSleeveR = (alongMeters: number, radialDir: Vec3): number => {
+      if (!sleevePrim || sleevePrim.pos.length < 9) return 0.062 * sH;
+      let best = 0.054 * sH;
+      for (let i = 0; i + 2 < sleevePrim.pos.length; i += 3) {
+        const px = sleevePrim.pos[i];
+        if (px * sideSign < 0.05 * sH) continue;
+        const dx = px - shP[0];
+        const dy = sleevePrim.pos[i + 1] - shP[1];
+        const dz = sleevePrim.pos[i + 2] - shP[2];
+        const al = dx * armDir[0] + dy * armDir[1] + dz * armDir[2];
+        if (Math.abs(al - alongMeters) > 0.024 * sH) continue;
+        const rx = dx - al * armDir[0];
+        const ry = dy - al * armDir[1];
+        const rz = dz - al * armDir[2];
+        const r = Math.hypot(rx, ry, rz);
+        const dirAlign = (rx * radialDir[0] + ry * radialDir[1] + rz * radialDir[2]) / Math.max(1e-4, r);
+        if (dirAlign > 0.70 && r > best) best = r;
+      }
+      return best;
+    };
+
+    const nTabs = 5;
+    const thickHalf = 0.0018 * sH;
+    const tabLen = 0.084 * sH;
+    const tabHalfW = 0.0128 * sH;
+    // Seat shoulder *pteruges* roots down along the curved upper-lateral deltoid (`y <= neck_01.y - 5.4 cm`) so they
+    // follow the rounded sleeve slope below the shoulder line rather than sticking upward like flat shoulder pads!
+    const yokeRimMaxRootY = wp.neck_01[1] - 0.054 * sH;
+
     for (let ti = 0; ti < nTabs; ti++) {
       const frac = (ti / (nTabs - 1) - 0.5) * 2; // -1 (back) .. +1 (front)
-      const tabAng = frac * 1.15;
+      const tabAng = frac * 0.78;
       const radialDir = v3Norm(v3Add(v3Scale(armOutUp, Math.cos(tabAng)), v3Scale(armFwd, Math.sin(tabAng))));
-      // Ensure right-handed outward triangle winding on BOTH left (+1) and right (-1) arms so back faces light cleanly!
       let tanDir = v3Norm(v3Cross(armDir, radialDir));
       if (v3Dot(v3Cross(tanDir, armDir), radialDir) < 0) tanDir = v3Scale(tanDir, -1);
-      const rootP = v3Add(v3Add(shP, v3Scale(armDir, 0.068 * sH)), v3Scale(radialDir, 0.079 * sH));
-      const tabLen = 0.072 * sH;
-      const tabHalfW = 0.0150 * sH;
-      const sBase = pterugesPrim.pos.length / 3;
-      for (let ri = 0; ri <= 4; ri++) {
-        const tf = ri / 4;
-        const c = v3Add(v3Add(rootP, v3Scale(armDir, tf * tabLen)), v3Scale(radialDir, tf * 0.006 * sH));
-        const tipScale = tf > 0.72 ? Math.sqrt(Math.max(0.15, 1 - Math.pow((tf - 0.72) / 0.28, 2))) : 1;
+
+      const rRootEst = sampleSleeveR(0.015 * sH, radialDir);
+      const targetRootAbsX = armholeOuterX + 0.008 * sH;
+      const alongForX = (targetRootAbsX - Math.abs(shP[0]) - sideSign * radialDir[0] * rRootEst) / Math.max(0.32, sideSign * armDir[0]);
+      const alongForY = (shP[1] + radialDir[1] * rRootEst - yokeRimMaxRootY) / Math.max(0.35, -armDir[1]);
+      const rootAlong = clamp(Math.max(alongForX, alongForY), -0.020 * sH, 0.052 * sH);
+
+      const sBase = pterugesOuterPrim.pos.length / 3;
+      let prevR = 0;
+      for (let ri = 0; ri <= 5; ri++) {
+        const tf = ri / 5;
+        const al = rootAlong + tf * tabLen;
+        const slR = sampleSleeveR(al, radialDir);
+        const rHere = ri === 0 ? slR - 0.0025 * sH : Math.max(prevR - 0.003 * sH, slR + 0.0036 * sH);
+        prevR = rHere;
+        const c = v3Add(v3Add(shP, v3Scale(armDir, al)), v3Scale(radialDir, rHere));
+        const tipScale = tf > 0.74 ? Math.sqrt(Math.max(0.15, 1 - Math.pow((tf - 0.74) / 0.26, 2))) : 1;
         const hw = tabHalfW * tipScale;
         const pLB = v3Add(v3Add(c, v3Scale(tanDir, -hw)), v3Scale(radialDir, -thickHalf));
         const pLF = v3Add(v3Add(c, v3Scale(tanDir, -hw)), v3Scale(radialDir, thickHalf));
@@ -5734,17 +6011,18 @@ function appendOfficerPteruges(
         const pRB = v3Add(v3Add(c, v3Scale(tanDir, hw)), v3Scale(radialDir, -thickHalf));
         const nL = v3Norm(v3Add(v3Scale(tanDir, -0.55), v3Scale(radialDir, 0.84)));
         const nR = v3Norm(v3Add(v3Scale(tanDir, 0.55), v3Scale(radialDir, 0.84)));
-        pushVertex(pterugesPrim, pLB, nL, 0, tf, js, ws);
-        pushVertex(pterugesPrim, pLF, radialDir, 0.25, tf, js, ws);
-        pushVertex(pterugesPrim, pRF, radialDir, 0.75, tf, js, ws);
-        pushVertex(pterugesPrim, pRB, nR, 1, tf, js, ws);
+        const spBlend = ri === 0 ? 0.55 : ri === 1 ? 0.30 : 0.14;
+        const [js, ws] = normalizeWeights(uaIdx, 1 - spBlend, sp3Idx, spBlend);
+        pushVertex(pterugesOuterPrim, pLB, nL, 0, tf, js, ws);
+        pushVertex(pterugesOuterPrim, pLF, radialDir, 0.25, tf, js, ws);
+        pushVertex(pterugesOuterPrim, pRF, radialDir, 0.75, tf, js, ws);
+        pushVertex(pterugesOuterPrim, pRB, nR, 1, tf, js, ws);
       }
-      for (let ri = 0; ri < 4; ri++) {
+      for (let ri = 0; ri < 5; ri++) {
         const a = sBase + ri * 4;
         const b = a + 4;
         for (let cc = 0; cc < 3; cc++) {
-          // Outward CCW winding: (pLF -> pLB -> next) matches radialDir!
-          pterugesPrim.indices.push(a + cc, a + cc + 1, b + cc + 1, a + cc, b + cc + 1, b + cc);
+          pterugesOuterPrim.indices.push(a + cc, a + cc + 1, b + cc + 1, a + cc, b + cc + 1, b + cc);
         }
       }
     }
@@ -5850,9 +6128,10 @@ function appendPhaleraeHarness(
 }
 
 /**
- * Append a contour-hugging diagonal leather officer sword baldric (`balteus`) sweeping smoothly OVER the
- * right shoulder down across chest & back to the left-hip *gladius* frog (seated strictly at `+7.0 mm`
- * underneath the `+15.5 mm` *phalerae* chest harness so it NEVER clips or overlaps the medallions!).
+ * Append ONE continuous, smooth, welded 48-station diagonal leather officer sword baldric (`balteus`)
+ * arching cleanly over the outer right shoulder yoke (`|x| = ~11 cm`, completely clear of the white *focale*!),
+ * sweeping smoothly across the front chest (tucked underneath any raised `+16 mm` *phalerae* harness!) and
+ * across the back (`+8 mm` proud of the rear mail yoke, strictly in front of the rear cloak!) to the left-hip scabbard!
  */
 function appendDiagonalBaldric(
   strapPrim: PrimitiveBuilder,
@@ -5869,49 +6148,80 @@ function appendDiagonalBaldric(
   const sp2Idx = bIdx("spine_02");
   const sp3Idx = bIdx("spine_03");
 
-  const shTopY = wp.neck_01[1] - 0.020 * sH;
+  // Seat shoulder crest flush on the middle of the outer shoulder yoke (`|th| = 1.04`, `|x| ≈ 11.5 cm` — 100% clear of
+  // the white *focale* and hugging the mail shoulder yoke taut with zero floating gap!)
+  const shPeakY = wp.neck_01[1] - 0.017 * sH;
   const hipSign = sidearmSide === "left" ? 1 : -1;
-  const shSign = -hipSign; // opposite shoulder carries the baldric!
-  const strapOff = 0.0068 * sH;
+  const shSign = -hipSign;
+  const shAngle = 1.04;
+  const halfW = 0.0150 * sH;
+  const thick = 0.0036 * sH;
+  const nStations = 44;
 
-  // Front run: from outer right shoulder (`shSign * 0.82`) cleanly down across chest to left hip (`hipSign * PI/2`)
-  // Back run: from left hip (`hipSign * PI/2`) cleanly up across back to outer right shoulder (`shSign * (PI - 0.82)`)
-  const runs: Array<{ th0: number; th1: number; y0: number; y1: number }> = [
-    { th0: shSign * 0.82, th1: hipSign * Math.PI * 0.50, y0: shTopY - 0.012 * sH, y1: beltCenterY },
-    { th0: hipSign * Math.PI * 0.50, th1: hipSign * Math.PI - shSign * 0.82, y0: beltCenterY, y1: shTopY - 0.012 * sH },
-  ];
+  // Evaluate closed smooth 3D loop: u=0 (sword hip) -> u=0.5 (opposite outer shoulder yoke center) -> u=1.0 (sword hip)
+  const samples: Array<{ c: Vec3; n: Vec3; bone: number }> = [];
+  for (let k = 0; k <= nStations; k++) {
+    const u = k / nStations;
+    const arch = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);
+    const y = beltCenterY + (shPeakY - beltCenterY) * Math.pow(arch, 0.88);
 
-  for (const run of runs) {
-    const nSeg = 14;
-    for (let k = 0; k < nSeg; k++) {
-      const t0 = k / nSeg;
-      const t1 = (k + 1) / nSeg;
-      const y0 = run.y0 + (run.y1 - run.y0) * t0;
-      const y1 = run.y0 + (run.y1 - run.y0) * t1;
-      const ym = (y0 + y1) * 0.5;
-      const th0 = run.th0 + (run.th1 - run.th0) * t0;
-      const th1 = run.th0 + (run.th1 - run.th0) * t1;
-      const thm = (th0 + th1) * 0.5;
-      const p0 = evalBarrelPt(y0, th0, strapOff);
-      const p1 = evalBarrelPt(y1, th1, strapOff);
-      const pm = evalBarrelPt(ym, thm, strapOff);
-      const dir = v3Sub(p1.pos, p0.pos);
-      const segLen = Math.hypot(dir[0], dir[1], dir[2]);
-      if (segLen < 0.003) continue;
-      const uT = v3Norm(dir);
-      const uSide = v3Norm(v3Cross(pm.uOut, uT));
-      const bone = ym < wp.pelvis[1] + 0.05 * sH ? pelIdx : ym < wp.spine_02[1] - 0.02 * sH ? sp1Idx : ym < wp.spine_03[1] - 0.02 * sH ? sp2Idx : sp3Idx;
-      appendOrientedBox(strapPrim, pm.pos, uSide, uT, pm.uOut, 0.032 * sH, segLen + 0.004 * sH, 0.0046 * sH, bone);
-      if (k % 3 === 1 && k > 2 && k < nSeg - 2) {
-        appendEllipsoid(brassPrim, v3Add(pm.pos, v3Scale(pm.uOut, 0.0026 * sH)), 0.0040 * sH, 0.0040 * sH, 0.0020 * sH, bone, bone, 1, 6, 4);
-      }
+    let c: Vec3;
+    let n: Vec3;
+    if (u <= 0.43) {
+      const f = u / 0.43;
+      const th = hipSign * Math.PI * 0.50 + (shSign * shAngle - hipSign * Math.PI * 0.50) * f;
+      const pf = evalBarrelPt(Math.min(wp.neck_01[1] - 0.022 * sH, y), th, 0.0078 * sH);
+      c = [pf.pos[0], y, pf.pos[2]];
+      n = pf.uOut;
+    } else if (u >= 0.57) {
+      const f = (u - 0.57) / 0.43;
+      const thStart = hipSign * Math.PI - shSign * shAngle;
+      const thEnd = hipSign * Math.PI * 0.50;
+      const th = thStart + (thEnd - thStart) * f;
+      const pf = evalBarrelPt(Math.min(wp.neck_01[1] - 0.022 * sH, y), th, 0.0085 * sH);
+      c = [pf.pos[0], y, pf.pos[2]];
+      n = pf.uOut;
+    } else {
+      // Flush over-the-shoulder saddle arch (`u ∈ [0.43 .. 0.57]`) hugging the mail shoulder yoke directly (`+3.5 mm`)!
+      const f = (u - 0.43) / 0.14;
+      const pF = evalBarrelPt(wp.neck_01[1] - 0.022 * sH, shSign * shAngle, 0.0078 * sH);
+      const pB = evalBarrelPt(wp.neck_01[1] - 0.022 * sH, hipSign * Math.PI - shSign * shAngle, 0.0085 * sH);
+      const sF = f * f * (3 - 2 * f);
+      const z = pF.pos[2] * (1 - sF) + pB.pos[2] * sF;
+      const x = pF.pos[0] * (1 - sF) + pB.pos[0] * sF;
+      const overLift = Math.sin(f * Math.PI) * 0.0035 * sH;
+      c = [x, y + overLift, z];
+      n = v3Norm([shSign * 0.22, Math.sin(f * Math.PI) * 0.94, Math.cos(f * Math.PI) * 0.85]);
+    }
+    const bone = y < wp.pelvis[1] + 0.05 * sH ? pelIdx : y < wp.spine_02[1] - 0.02 * sH ? sp1Idx : y < wp.spine_03[1] - 0.02 * sH ? sp2Idx : sp3Idx;
+    samples.push({ c, n, bone });
+  }
+
+  const start = strapPrim.pos.length / 3;
+  for (let i = 0; i <= nStations; i++) {
+    const prev = samples[(i - 1 + nStations) % nStations].c;
+    const next = samples[(i + 1) % nStations].c;
+    const tan = v3Norm(v3Sub(next, prev));
+    const nrm = samples[i].n;
+    const side = v3Norm(v3Cross(tan, nrm));
+    const [j, w] = normalizeWeights(samples[i].bone, 1, 0, 0);
+    const pIn = samples[i].c;
+    const pOut = v3Add(pIn, v3Scale(nrm, thick));
+    pushVertex(strapPrim, v3Add(pIn, v3Scale(side, -halfW)), v3Scale(side, -1), 0, i * 0.25, j, w);
+    pushVertex(strapPrim, v3Add(pOut, v3Scale(side, -halfW)), nrm, 0.2, i * 0.25, j, w);
+    pushVertex(strapPrim, v3Add(pOut, v3Scale(side, halfW)), nrm, 0.8, i * 0.25, j, w);
+    pushVertex(strapPrim, v3Add(pIn, v3Scale(side, halfW)), side, 1, i * 0.25, j, w);
+    if (i % 5 === 2 && i < nStations - 2) {
+      appendEllipsoid(brassPrim, v3Add(pOut, v3Scale(nrm, 0.0012 * sH)), 0.0038 * sH, 0.0038 * sH, 0.0020 * sH, samples[i].bone, samples[i].bone, 1, 6, 4);
     }
   }
-  // Over-the-shoulder leather saddle seamlessly connecting front & rear baldric runs flush on the right shoulder ridge!
-  const pF = evalBarrelPt(shTopY - 0.012 * sH, shSign * 0.82, strapOff).pos;
-  const pB = evalBarrelPt(shTopY - 0.012 * sH, hipSign * Math.PI - shSign * 0.82, strapOff).pos;
-  const shMid: Vec3 = [(pF[0] + pB[0]) * 0.5, shTopY + 0.008 * sH, (pF[2] + pB[2]) * 0.5];
-  appendOrientedBox(strapPrim, shMid, [1, 0, 0], [0, 0, 1], [0, 1, 0], 0.032 * sH, Math.abs(pF[2] - pB[2]) + 0.010 * sH, 0.0055 * sH, sp3Idx);
+  for (let i = 0; i < nStations; i++) {
+    const a = start + i * 4;
+    const b = a + 4;
+    for (let cc = 0; cc < 3; cc++) {
+      strapPrim.indices.push(a + cc, b + cc, b + cc + 1, a + cc, b + cc + 1, a + cc + 1);
+    }
+  }
 }
 
 /**
@@ -5966,12 +6276,9 @@ function appendHipPugio(
 }
 
 /**
- * Append a realistic shoulder-draped pleated fabric cloak (sagum / paludamentum / mantle):
- * - When `asymmetricRightShoulder` is true (authentic Roman military *sagum*!): pinned by ONE cast-bronze
- *   *fibula* brooch on the right shoulder (`-X`), sweeping a folded wool shoulder-mantle across the upper collar
- *   onto the left shoulder (`+X`), and cascading asymmetrically down the left side & full back in XPBD cloth folds
- *   while leaving the right sword/vitis arm and chest *phalerae* completely unobstructed!
- * - Otherwise drapes symmetrically behind both shoulders.
+ * Append ONE single continuous, smooth, XPBD-draped Roman military cloak (*sagum* / *paludamentum*)
+ * anchored cleanly behind the back armor & diagonal baldric (`outerBackMinZ - 16 mm`) with zero detached
+ * shoulder-pad bricks or focale/nape intersections, and clean cast-bronze shoulder fibulae!
  */
 function appendDrapedCloak(
   cloakPrim: PrimitiveBuilder,
@@ -5989,40 +6296,41 @@ function appendDrapedCloak(
   const pelIdx = bIdx("pelvis");
 
   const contour = sampleAnatomicalTorsoContour(body);
-  const topY = wp.neck_01[1] - 0.036 * sH;
+  const topY = wp.neck_01[1] - 0.032 * sH;
   const botY = wp.calf_l[1] + 0.02 * sH;
-  const rows = 14;
-  const cols = 18;
+  const rows = 16;
+  const cols = 20;
   const start = cloakPrim.pos.length / 3;
 
-  // Measure actual upper-back cuirass/body surface Z at topY so the cape pins FLUSH behind the backplate with ZERO clipping!
+  // Strictly clear BOTH the rear mail/cuirass backplate AND any rear diagonal baldric (`-16 mm` clearance)!
   const backShoulderR = contour.sampleR(topY, Math.PI);
-  const bareBackAnchorZ = contour.cz - (backShoulderR + 0.026 * sH);
+  const bareBackAnchorZ = contour.cz - (backShoulderR + 0.032 * sH);
   const backAnchorZ =
     outerBackMinZ !== undefined
-      ? Math.min(bareBackAnchorZ, outerBackMinZ - 0.010 * sH)
+      ? Math.min(bareBackAnchorZ, outerBackMinZ - 0.016 * sH)
       : bareBackAnchorZ;
 
   for (let r = 0; r <= rows; r++) {
     const tv = r / rows;
     const baseY = topY + (botY - topY) * tv;
-    // Asymmetric Roman sagum biases slightly heavier over the left shoulder (+X) while clearing the right sword arm (-X)!
-    const leftEdgeX = tp.shldRx * (asymmetricRightShoulder ? 0.90 : 0.64) + Math.pow(tv, 0.85) * 0.11 * sH;
-    const rightEdgeX = -tp.shldRx * (asymmetricRightShoulder ? 0.56 : 0.64) - Math.pow(tv, 0.92) * 0.07 * sH;
-    const backDrapeZ = backAnchorZ - Math.pow(tv, 1.1) * 0.058 * sH;
+    // Asymmetric Roman *sagum* drapes slightly broader behind the left shoulder (+X) while leaving right sword arm free (-X)
+    const leftEdgeX = tp.shldRx * (asymmetricRightShoulder ? 0.76 : 0.66) + Math.pow(tv, 0.85) * 0.11 * sH;
+    const rightEdgeX = -tp.shldRx * (asymmetricRightShoulder ? 0.58 : 0.66) - Math.pow(tv, 0.90) * 0.08 * sH;
+    const backDrapeZ = backAnchorZ - Math.pow(tv, 1.08) * 0.056 * sH;
     const boneA = tv < 0.28 ? sp3Idx : tv < 0.56 ? sp2Idx : tv < 0.80 ? sp1Idx : pelIdx;
     const boneB = tv < 0.28 ? sp2Idx : tv < 0.56 ? sp1Idx : pelIdx;
     const [j, w] = normalizeWeights(boneA, 0.75, boneB, 0.25);
 
     for (let c = 0; c <= cols; c++) {
       const tu = c / cols;
-      const s = (tu - 0.5) * 2; // -1 (right) .. +1 (left)
+      const s = (tu - 0.5) * 2;
       const x = rightEdgeX + (leftEdgeX - rightEdgeX) * tu;
-      const y = baseY - Math.pow(1 - tv, 2.0) * (s * s) * 0.016 * sH;
-      const shoulderWrap = Math.pow(1 - tv, 2.0) * (s * s) * (asymmetricRightShoulder && s > 0 ? 0.024 : 0.012) * sH;
-      const pleat = Math.cos(tu * Math.PI * 8) * (0.005 + tv * 0.015) * sH;
-      const z = backDrapeZ + shoulderWrap + pleat;
-      const nx = s * 0.26;
+      const y = baseY - Math.pow(1 - tv, 2.0) * (s * s) * 0.014 * sH;
+      // Smoothly curve outer top corners forward slightly around the rear deltoid WITHOUT crossing into the baldric or focale!
+      const shoulderCurve = Math.pow(1 - tv, 2.2) * (s * s) * 0.014 * sH;
+      const pleat = Math.cos(tu * Math.PI * 8) * (0.004 + tv * 0.015) * sH;
+      const z = backDrapeZ + shoulderCurve + pleat;
+      const nx = s * 0.24;
       const nz = -0.96;
       const nl = Math.hypot(nx, 0.1, nz) || 1;
       pushVertex(cloakPrim, [x, y, z], [nx / nl, 0.1 / nl, nz / nl], tu * 2.5, tv * 3.2, j, w);
@@ -6036,74 +6344,18 @@ function appendDrapedCloak(
     }
   }
 
-  if (asymmetricRightShoulder) {
-    // Authentic folded wool shoulder-roll crossing cleanly over the LEFT shoulder (+X) and fastened on the
-    // RIGHT shoulder ridge (-X) by ONE ornate cast-bronze circular Roman *fibula* brooch!
-    const collarY = wp.neck_01[1] - 0.018 * sH;
-    const [j3, w3] = normalizeWeights(sp3Idx, 1, 0, 0);
-    // 1. Draped crimson wool mantle arching generously over the LEFT shoulder (+X) from back cloak onto upper-left trapezius
-    const mStart = cloakPrim.pos.length / 3;
-    const mU = 12;
-    const mV = 6;
-    for (let iu = 0; iu <= mU; iu++) {
-      const tu = iu / mU; // 0 = front left collarbone fold -> 0.45 = shoulder crest -> 1.0 = blends into rear cape top!
-      const ang = (0.45 - tu) * Math.PI * 0.96;
-      for (let iv = 0; iv <= mV; iv++) {
-        const tv = iv / mV; // 0 = inner neck edge -> 1 = outer left deltoid drape
-        const x = (0.088 + tv * 0.105) * sH;
-        const y = collarY + Math.cos(ang) * 0.024 * sH - tv * 0.026 * sH - Math.max(0, 0.45 - tu) * 0.068 * sH;
-        const zSpan = (0.112 + tv * 0.012) * sH;
-        const z = contour.cz + Math.sin(ang) * zSpan;
-        const n = v3Norm([0.32 + tv * 0.48, Math.max(0.1, Math.cos(ang)), Math.sin(ang)]);
-        pushVertex(cloakPrim, [x, y, z], n, tv * 1.3, tu * 1.7, j3, w3);
-      }
-    }
-    for (let iu = 0; iu < mU; iu++) {
-      for (let iv = 0; iv < mV; iv++) {
-        const a = mStart + iu * (mV + 1) + iv;
-        cloakPrim.indices.push(a, a + 1, a + mV + 2, a, a + mV + 2, a + mV + 1);
-      }
-    }
-    // 2. Smooth crimson wool gather wrapping over the RIGHT shoulder (-X) from rear cloak directly to the bronze *fibula*!
-    const rStart = cloakPrim.pos.length / 3;
-    for (let iu = 0; iu <= 8; iu++) {
-      const tu = iu / 8; // 0 = right brooch front -> 0.5 = right shoulder crest -> 1 = rear cape upper-right
-      const ang = (0.42 - tu) * Math.PI * 0.82;
-      for (let iv = 0; iv <= 4; iv++) {
-        const tv = iv / 4;
-        const x = -(0.088 + tv * 0.056) * sH;
-        const y = collarY + Math.cos(ang) * 0.018 * sH - tv * 0.014 * sH - Math.max(0, 0.42 - tu) * 0.022 * sH;
-        const z = contour.cz + Math.sin(ang) * 0.094 * sH;
-        const n = v3Norm([-0.35, Math.max(0.18, Math.cos(ang)), Math.sin(ang)]);
-        pushVertex(cloakPrim, [x, y, z], n, tv * 0.8, tu * 1.2, j3, w3);
-      }
-    }
-    for (let iu = 0; iu < 8; iu++) {
-      for (let iv = 0; iv < 4; iv++) {
-        const a = rStart + iu * 5 + iv;
-        cloakPrim.indices.push(a, a + 6, a + 1, a, a + 5, a + 6);
-      }
-    }
-    // Single sculpted cast-bronze circular Roman *fibula* brooch seated FLUSH on the right-shoulder wool gather!
-    const rBroochX = -0.114 * sH;
-    const rBroochY = collarY + 0.005 * sH;
-    const rBroochZ = contour.cz + 0.068 * sH;
-    appendEllipsoid(trimPrim, [rBroochX, rBroochY, rBroochZ], 0.014 * sH, 0.014 * sH, 0.0055 * sH, sp3Idx);
-    appendEllipsoid(trimPrim, [rBroochX, rBroochY, rBroochZ + 0.004 * sH], 0.0070 * sH, 0.0070 * sH, 0.0042 * sH, sp3Idx);
-  } else if (!skipFrontBrooches) {
-    // Symmetric cloak clasps placed on actual shoulder straps (`±0.78 rad`) when no sculpted cuirass clasps exist
-    const broochY = topY - 0.024 * sH;
-    for (const sign of [-1, 1] as const) {
-      const th = sign * 0.78;
-      const rChest = contour.sampleR(broochY, th) + 0.018 * sH;
-      appendEllipsoid(
-        trimPrim,
-        [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest],
-        0.013 * sH,
-        0.013 * sH,
-        0.006 * sH,
-        sp3Idx
-      );
+  if (!skipFrontBrooches) {
+    // Authentic Roman circular cast-bronze *fibula* cloak brooch(es):
+    // For asymmetric *sagum* (`asymmetricRightShoulder`), pin cleanly on the outer-left shoulder yoke (`+1.06 rad`,
+    // balancing the right-shoulder sword baldric and 100% clear of the white *focale*!).
+    const broochY = topY - 0.022 * sH;
+    const signs: ReadonlyArray<-1 | 1> = asymmetricRightShoulder ? [1] : [-1, 1];
+    for (const sign of signs) {
+      const th = sign * 1.06;
+      const rChest = contour.sampleR(broochY, th) + 0.028 * sH;
+      const bp: Vec3 = [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest];
+      appendEllipsoid(trimPrim, bp, 0.014 * sH, 0.014 * sH, 0.0055 * sH, sp3Idx);
+      appendEllipsoid(trimPrim, [bp[0], bp[1], bp[2] + 0.004 * sH], 0.007 * sH, 0.007 * sH, 0.004 * sH, sp3Idx);
     }
   }
 }
@@ -7175,111 +7427,213 @@ function appendFootwear(
       const { segs: soleSegs, radialBins } = buildHobnailedFootprintSole(soleThick);
       const laceTarget = lacePrim ?? bootPrim;
 
-      // 2. Smooth, Tailored, Closed-Toe Roman Military Officer *Calceus* Half-Boot:
-      //    Sculpted continuous leather boot upper lofted cleanly from the exact footprint welt up over a smooth
-      //    rounded closed toebox (ZERO individual toe-glove outlines!), arching seamlessly over the instep into
-      //    a snug ankle cuff (`footP[1] + 0.045 * sH`) tucked right beneath Marcus's bronze shin greaves!
+      // 2. Sleek, Tailored, Closed-Toe Roman Military Officer *Calceus* Half-Boot:
+      //    Evaluates MakeHuman's ACTUAL per-height, per-angle foot & heel contour (`sampleFootPolarR`) so:
+      //      (a) the upper sits 7 mm inside the heavy hobnailed sole welt (authentic stepped Roman leather welt, ZERO bulbous clown-shoe width!),
+      //      (b) toe clefts are bridged smoothly into a sleek closed toebox (ZERO toe-glove outlines!), and
+      //      (c) heel & malleolus ankle bones are 100% enclosed at every height (ZERO side-heel skin wedge!).
       const cuffTopY = footP[1] + 0.045 * sH;
-      const ankleAc = (() => {
-        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const uSegs = 28;
+      const layerYs = [
+        soleThick - 0.001 * sH,
+        soleThick + 0.012 * sH,
+        soleThick + 0.026 * sH,
+        soleThick + 0.041 * sH,
+        soleThick + 0.058 * sH,
+        footP[1] + 0.016 * sH,
+        cuffTopY,
+      ];
+
+      // Measure actual ankle cuff bounding-box at `cuffTopY` so the top of the boot hugs the real ankle/greave join!
+      let aMinX = Infinity, aMaxX = -Infinity, aMinZ = Infinity, aMaxZ = -Infinity;
+      for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+        const vx = vertsMeters[v * 3];
+        const vy = vertsMeters[v * 3 + 1];
+        const vz = vertsMeters[v * 3 + 2];
+        if (vx * sideSign < 0.003 || Math.abs(vy - (footP[1] + 0.028 * sH)) > 0.016 * sH) continue;
+        if (body.vertBoneWeight(v, foIdx) + body.vertBoneWeight(v, caIdx) < 0.32) continue;
+        if (vx < aMinX) aMinX = vx;
+        if (vx > aMaxX) aMaxX = vx;
+        if (vz < aMinZ) aMinZ = vz;
+        if (vz > aMaxZ) aMaxZ = vz;
+      }
+      const ankleCx = Number.isFinite(aMinX) ? (aMinX + aMaxX) * 0.5 : cx;
+      const ankleCz = Number.isFinite(aMinZ) ? (aMinZ + aMaxZ) * 0.5 : footP[2] + 0.003 * sH;
+      // Sleek +2.8 mm ankle cuff tucks cleanly INSIDE bronze shin greaves (`+6.2 mm`) with zero dark notches at the greave rim!
+      const ankleRx = Number.isFinite(aMinX) ? Math.max(0.030 * sH, (aMaxX - aMinX) * 0.5 + 0.0028 * sH) : 0.034 * sH;
+      const ankleRz = Number.isFinite(aMinZ) ? Math.max(0.036 * sH, (aMaxZ - aMinZ) * 0.5 + 0.0028 * sH) : 0.040 * sH;
+
+      const bStarts: number[] = [];
+      const upperVertStart = bootPrim.pos.length / 3;
+      const upperIndexStart = bootPrim.indices.length;
+      const frontLaceZ = new Float32Array(layerYs.length);
+      const frontLaceX = new Float32Array(layerYs.length);
+
+      for (let li = 0; li < layerYs.length; li++) {
+        const ly = layerYs[li];
+        const hFrac = li / (layerYs.length - 1);
+        // Directly interpolate the 3D cross-section ring `(ptX, ptZ)` in world coordinates between the stepped sole welt
+        // (`radialBins - 7.5 mm` around `(cx, zMid)`) and the snug ankle cuff (`(ankleCx, ankleCz)`) using a C-infinity
+        // smooth `zExp(ct)` — ZERO discontinuity at `ct = 0` (`th = ±PI/2`) so side triangles NEVER fold over themselves!
+        const blend = Math.pow(hFrac, 0.84);
+        const ringX = new Float32Array(uSegs);
+        const ringZ = new Float32Array(uSegs);
+        for (let k = 0; k < uSegs; k++) {
+          const u = k / uSegs;
+          const th = u * Math.PI * 2;
+          const st = Math.sin(th);
+          const ct = Math.cos(th);
+          const sBin = Math.floor(u * soleSegs) % soleSegs;
+          const rWelt = Math.max(0.026 * sH, radialBins[sBin] - 0.0072 * sH);
+          const soleX = cx + st * rWelt;
+          const soleZ = zMid + ct * rWelt;
+          const ankX = ankleCx + st * ankleRx;
+          const ankZ = ankleCz + ct * ankleRz;
+          // Smooth continuous front-to-back exponent (`0.72` at toe `ct=+1` -> `1.14` at heel `ct=-1`, continuous across `ct=0`!)
+          const frontness = 0.5 + 0.5 * ct;
+          const zExp = 1.14 - 0.42 * frontness;
+          const zBlend = Math.pow(hFrac, zExp);
+          ringX[k] = soleX * (1 - blend) + ankX * blend;
+          ringZ[k] = soleZ * (1 - zBlend) + ankZ * zBlend;
+        }
+
+        // Smoothly expand ONLY any angular bin where a real foot/instep/heel vertex at height `ly` sits close to the last
+        const lCx = cx * (1 - blend) + ankleCx * blend;
+        const lCz = zMid * (1 - blend) + ankleCz * blend;
+        const reqR = new Float32Array(uSegs).fill(0);
         for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
           const vx = vertsMeters[v * 3];
           const vy = vertsMeters[v * 3 + 1];
           const vz = vertsMeters[v * 3 + 2];
-          if (vx * sideSign < 0.004 || Math.abs(vy - cuffTopY) > 0.016 * sH) continue;
-          if (body.vertBoneWeight(v, foIdx) + body.vertBoneWeight(v, caIdx) < 0.35) continue;
-          if (vx < minX) minX = vx;
-          if (vx > maxX) maxX = vx;
-          if (vz < minZ) minZ = vz;
-          if (vz > maxZ) maxZ = vz;
+          if (vx * sideSign < 0.003 || Math.abs(vy - ly) > 0.013 * sH) continue;
+          if (body.vertBoneWeight(v, foIdx) + body.vertBoneWeight(v, baIdx) + body.vertBoneWeight(v, caIdx) < 0.32) continue;
+          let ang = Math.atan2(vx - lCx, vz - lCz);
+          if (ang < 0) ang += Math.PI * 2;
+          const bi = Math.floor((ang / (Math.PI * 2)) * uSegs) % uSegs;
+          const r = Math.hypot(vx - lCx, vz - lCz) + (hFrac > 0.72 ? 0.0024 : 0.0040) * sH;
+          if (r > reqR[bi]) reqR[bi] = r;
         }
-        return {
-          ax: Number.isFinite(minX) ? (minX + maxX) * 0.5 : cx,
-          az: Number.isFinite(minZ) ? (minZ + maxZ) * 0.5 : footP[2] + 0.004 * sH,
-          rx: Number.isFinite(minX) ? Math.max(0.030 * sH, (maxX - minX) * 0.5 + 0.0055 * sH) : 0.037 * sH,
-          rz: Number.isFinite(minZ) ? Math.max(0.036 * sH, (maxZ - minZ) * 0.5 + 0.0055 * sH) : 0.043 * sH,
-        };
-      })();
+        for (let k = 0; k < uSegs; k++) {
+          const curR = Math.hypot(ringX[k] - lCx, ringZ[k] - lCz);
+          const needR = Math.max(reqR[k], reqR[(k + uSegs - 1) % uSegs] * 0.94, reqR[(k + 1) % uSegs] * 0.94);
+          if (needR > curR && curR > 1e-4) {
+            const sBin = Math.floor((k / uSegs) * soleSegs) % soleSegs;
+            const maxWeltR = Math.max(curR, radialBins[sBin] - 0.0050 * sH);
+            const targetR = Math.min(needR, hFrac < 0.60 ? maxWeltR : needR);
+            const sc = targetR / curR;
+            ringX[k] = lCx + (ringX[k] - lCx) * sc;
+            ringZ[k] = lCz + (ringZ[k] - lCz) * sc;
+          }
+        }
+        // 3 gentle world-space ring smoothing passes keep the leather vamp & heel counter silky-smooth
+        const smX = new Float32Array(uSegs);
+        const smZ = new Float32Array(uSegs);
+        for (let pass = 0; pass < 3; pass++) {
+          for (let k = 0; k < uSegs; k++) {
+            const km = (k + uSegs - 1) % uSegs;
+            const kp = (k + 1) % uSegs;
+            smX[k] = ringX[km] * 0.25 + ringX[k] * 0.50 + ringX[kp] * 0.25;
+            smZ[k] = ringZ[km] * 0.25 + ringZ[k] * 0.50 + ringZ[kp] * 0.25;
+          }
+          ringX.set(smX);
+          ringZ.set(smZ);
+        }
 
-      // Evaluate smooth closed-toe leather vamp profile from sole welt (t=0) -> rounded toebox -> instep -> ankle collar (t=1)
-      const uSegs = 28;
-      const bootLayers: Array<{ y: number; scaleSole: number; blendAnkle: number; toePull: number; ny: number }> = [
-        { y: soleThick - 0.001 * sH, scaleSole: 0.96, blendAnkle: 0.00, toePull: 0.00, ny: 0.02 },
-        { y: soleThick + 0.015 * sH, scaleSole: 0.94, blendAnkle: 0.04, toePull: 0.05, ny: 0.25 },
-        { y: soleThick + 0.030 * sH, scaleSole: 0.87, blendAnkle: 0.14, toePull: 0.20, ny: 0.55 },
-        { y: soleThick + 0.045 * sH, scaleSole: 0.72, blendAnkle: 0.36, toePull: 0.48, ny: 0.65 },
-        { y: soleThick + 0.062 * sH, scaleSole: 0.50, blendAnkle: 0.68, toePull: 0.76, ny: 0.45 },
-        { y: footP[1] + 0.014 * sH, scaleSole: 0.16, blendAnkle: 0.90, toePull: 0.94, ny: 0.20 },
-        { y: cuffTopY, scaleSole: 0.00, blendAnkle: 1.00, toePull: 1.00, ny: 0.05 },
-      ];
-      const bStarts: number[] = [];
-      for (const ly of bootLayers) {
+        frontLaceX[li] = ringX[0];
+        frontLaceZ[li] = ringZ[0];
+
         bStarts.push(bootPrim.pos.length / 3);
+        const calfW = 0.58 * smoothstep(0.32, 0.94, hFrac);
         for (let k = 0; k <= uSegs; k++) {
+          const ki = k % uSegs;
           const u = k / uSegs;
-          const th = u * Math.PI * 2;
-          const binIdx = Math.floor(u * soleSegs) % soleSegs;
-          const rSole = radialBins[binIdx] * ly.scaleSole;
-          const sx = cx + Math.sin(th) * rSole;
-          const szRaw = zMid + Math.cos(th) * rSole;
-          // Smoothly pull front toebox upward & backward into a classic rounded leather boot vamp!
-          const sz = szRaw > zMid ? zMid + (szRaw - zMid) * (1 - ly.toePull * 0.58) : szRaw;
-          const ax = ankleAc.ax + Math.sin(th) * ankleAc.rx;
-          const az = ankleAc.az + Math.cos(th) * ankleAc.rz;
-          const x = sx * (1 - ly.blendAnkle) + ax * ly.blendAnkle;
-          const z = sz * (1 - ly.blendAnkle) + az * ly.blendAnkle;
-          const [j, w] = ly.blendAnkle > 0.7 ? normalizeWeights(foIdx, 0.75, caIdx, 0.25) : footSkin(z);
-          const nl = Math.hypot(Math.sin(th), ly.ny, Math.cos(th)) || 1;
-          pushVertex(bootPrim, [x, ly.y, z], [Math.sin(th) / nl, ly.ny / nl, Math.cos(th) / nl], u * 2.2, ly.y * 9, j, w);
+          const x = ringX[ki];
+          const z = ringZ[ki];
+          const [j, w] = calfW > 0.02 ? normalizeWeights(foIdx, 1 - calfW, caIdx, calfW) : footSkin(z);
+          pushVertex(bootPrim, [x, ly, z], [0, 1, 0], u * 2.2, ly * 9, j, w);
         }
       }
-      for (let r = 0; r < bootLayers.length - 1; r++) {
+      for (let r = 0; r < layerYs.length - 1; r++) {
         const a0 = bStarts[r];
         const b0 = bStarts[r + 1];
         for (let k = 0; k < uSegs; k++) {
           bootPrim.indices.push(a0 + k, a0 + k + 1, b0 + k + 1, a0 + k, b0 + k + 1, b0 + k);
         }
       }
+      // Compute true smooth geometric normals across the upper boot shell (welding seam column `k=0` & `k=uSegs`!)
+      const upperVertEnd = bootPrim.pos.length / 3;
+      const nAcc = new Float32Array((upperVertEnd - upperVertStart) * 3);
+      for (let ii = upperIndexStart; ii + 2 < bootPrim.indices.length; ii += 3) {
+        const ia = bootPrim.indices[ii];
+        const ib = bootPrim.indices[ii + 1];
+        const ic = bootPrim.indices[ii + 2];
+        const ax = bootPrim.pos[ib * 3] - bootPrim.pos[ia * 3];
+        const ay = bootPrim.pos[ib * 3 + 1] - bootPrim.pos[ia * 3 + 1];
+        const az = bootPrim.pos[ib * 3 + 2] - bootPrim.pos[ia * 3 + 2];
+        const bx = bootPrim.pos[ic * 3] - bootPrim.pos[ia * 3];
+        const by = bootPrim.pos[ic * 3 + 1] - bootPrim.pos[ia * 3 + 1];
+        const bz = bootPrim.pos[ic * 3 + 2] - bootPrim.pos[ia * 3 + 2];
+        const nx = ay * bz - az * by;
+        const ny = az * bx - ax * bz;
+        const nz = ax * by - ay * bx;
+        for (const iv of [ia, ib, ic]) {
+          const loc = (iv - upperVertStart) * 3;
+          nAcc[loc] += nx;
+          nAcc[loc + 1] += ny;
+          nAcc[loc + 2] += nz;
+        }
+      }
+      for (let li = 0; li < layerYs.length; li++) {
+        const iFirst = (bStarts[li] - upperVertStart) * 3;
+        const iLast = (bStarts[li] + uSegs - upperVertStart) * 3;
+        const sx = nAcc[iFirst] + nAcc[iLast];
+        const sy = nAcc[iFirst + 1] + nAcc[iLast + 1];
+        const sz = nAcc[iFirst + 2] + nAcc[iLast + 2];
+        nAcc[iFirst] = nAcc[iLast] = sx;
+        nAcc[iFirst + 1] = nAcc[iLast + 1] = sy;
+        nAcc[iFirst + 2] = nAcc[iLast + 2] = sz;
+      }
+      for (let iv = upperVertStart; iv < upperVertEnd; iv++) {
+        const loc = (iv - upperVertStart) * 3;
+        const len = Math.hypot(nAcc[loc], nAcc[loc + 1], nAcc[loc + 2]) || 1;
+        bootPrim.norm[iv * 3] = nAcc[loc] / len;
+        bootPrim.norm[iv * 3 + 1] = nAcc[loc + 1] / len;
+        bootPrim.norm[iv * 3 + 2] = nAcc[loc + 2] / len;
+      }
 
-      // 3. Flush front vamp leather criss-cross lacing seated directly on the smooth sculpted boot vamp + snug ankle wraps!
+      // 3. Delicate round rawhide criss-cross instep lacing (`1.6 mm` thongs) seated flush on the boot vamp + snug ankle wraps!
       const laceRows = [2, 3, 4, 5];
       const leftEyes: Vec3[] = [];
       const rightEyes: Vec3[] = [];
       for (const li of laceRows) {
-        const ly = bootLayers[li];
-        const rSoleFront = radialBins[0] * ly.scaleSole;
-        const szFront = zMid + rSoleFront * (1 - ly.toePull * 0.58);
-        const azFront = ankleAc.az + ankleAc.rz;
-        const zHere = szFront * (1 - ly.blendAnkle) + azFront * ly.blendAnkle + 0.0022 * sH;
-        const xC = cx * (1 - ly.blendAnkle) + ankleAc.ax * ly.blendAnkle;
-        leftEyes.push([xC - 0.011 * sH, ly.y + 0.001 * sH, zHere]);
-        rightEyes.push([xC + 0.011 * sH, ly.y + 0.001 * sH, zHere]);
+        leftEyes.push([frontLaceX[li] - 0.0085 * sH, layerYs[li] + 0.0008 * sH, frontLaceZ[li] + 0.0012 * sH]);
+        rightEyes.push([frontLaceX[li] + 0.0085 * sH, layerYs[li] + 0.0008 * sH, frontLaceZ[li] + 0.0012 * sH]);
       }
       for (let k = 0; k < leftEyes.length; k++) {
-        addLaceSegment(laceTarget, leftEyes[k], rightEyes[k], 0.0024 * sH, foIdx, baIdx);
+        addLaceSegment(laceTarget, leftEyes[k], rightEyes[k], 0.0017 * sH, foIdx, baIdx);
         if (k < leftEyes.length - 1) {
-          addLaceSegment(laceTarget, leftEyes[k], rightEyes[k + 1], 0.0020 * sH, foIdx, baIdx);
-          addLaceSegment(laceTarget, rightEyes[k], leftEyes[k + 1], 0.0020 * sH, foIdx, baIdx);
+          addLaceSegment(laceTarget, leftEyes[k], rightEyes[k + 1], 0.0015 * sH, foIdx, baIdx);
+          addLaceSegment(laceTarget, rightEyes[k], leftEyes[k + 1], 0.0015 * sH, foIdx, baIdx);
         }
       }
-      // Snug double-wrapped Roman *calceus* ankle-tie cords hugging the ankle cuff flush!
-      for (const dy of [0.022 * sH, 0.036 * sH]) {
+      // Snug double-wrapped Roman *calceus* ankle-tie cords seated strictly below any shin greave rim (`<= foot_l.y + 3.0 cm`)!
+      for (const dy of [0.018 * sH, 0.028 * sH]) {
         const tieY = footP[1] + dy;
-        const aSegs = 16;
+        const aSegs = 18;
         let prevPt: Vec3 | null = null;
         let firstPt: Vec3 | null = null;
         for (let k = 0; k <= aSegs; k++) {
           const th = (k / aSegs) * Math.PI * 2;
           const pt: Vec3 = [
-            ankleAc.ax + Math.sin(th) * (ankleAc.rx + 0.0022 * sH),
+            ankleCx + Math.sin(th) * (ankleRx + 0.0014 * sH),
             tieY,
-            ankleAc.az + Math.cos(th) * (ankleAc.rz + 0.0022 * sH),
+            ankleCz + Math.cos(th) * (ankleRz + 0.0014 * sH),
           ];
-          if (prevPt) addLaceSegment(laceTarget, prevPt, pt, 0.0025 * sH, foIdx, caIdx);
+          if (prevPt) addLaceSegment(laceTarget, prevPt, pt, 0.0018 * sH, foIdx, caIdx);
           else firstPt = pt;
           prevPt = pt;
         }
-        if (prevPt && firstPt) addLaceSegment(laceTarget, prevPt, firstPt, 0.0025 * sH, foIdx, caIdx);
+        if (prevPt && firstPt) addLaceSegment(laceTarget, prevPt, firstPt, 0.0018 * sH, foIdx, caIdx);
       }
 
       // Cull ALL foot vertices fully enclosed inside the smooth *calceus* leather boot!
@@ -7287,9 +7641,9 @@ function appendFootwear(
         const vx = vertsMeters[v * 3];
         const vy = vertsMeters[v * 3 + 1];
         if (
-          vy <= cuffTopY - 0.006 * sH &&
+          vy <= cuffTopY - 0.004 * sH &&
           vx * sideSign > 0.002 &&
-          body.vertBoneWeight(v, foIdx) + body.vertBoneWeight(v, baIdx) + body.vertBoneWeight(v, caIdx) > 0.40
+          body.vertBoneWeight(v, foIdx) + body.vertBoneWeight(v, baIdx) + body.vertBoneWeight(v, caIdx) > 0.38
         ) {
           coveredBodyVerts.add(v);
         }
@@ -8352,11 +8706,13 @@ function buildMakeHumanConformalCharacter(
       garmentPrims.push(looseSleevesPrim);
 
       // Authentic Roman military natural ivory-cream wool/linen crossed-shawl `focale` cushioning the armor neckline!
+      let builtFocalePrim: PrimitiveBuilder | undefined;
       if (style.era === "ancient") {
         const focaleTex = generateSurfaceTexturePng("linen", "#dfd5c0");
         const focalePrim = makePrim("linen_neck_focale", [1, 1, 1, 1], 0.01, 0.92, true, focaleTex);
         appendDrapedNeckScarf(focalePrim, body);
         garmentPrims.push(focalePrim);
+        builtFocalePrim = focalePrim;
       }
 
       const isSegmentedTorso = outfit.torso === "layered_banded_armor" && !(mountedCuirass && mountedCuirass.ok && mountedCuirass.primitives.length > 0);
@@ -8373,8 +8729,10 @@ function buildMakeHumanConformalCharacter(
       const beltBotY = beltCenterY - beltHalfH;
       let skirtMaxOuterX = body.torsoProfile.hipRx + 0.028 * sH;
 
+      let builtSkirtPrim: PrimitiveBuilder | undefined;
       if (outfit.lower === "draped_skirt" || outfit.lower === "long_robe") {
         const skirtPrim = makePrim("draped_tunic_skirt", [1, 1, 1, 1], 0.02, 0.88, true, secondaryTex);
+        builtSkirtPrim = skirtPrim;
         const skirtTopY = isSegmentedTorso ? pelY + 0.026 * sH : isMailOrScaleTorso ? pelY - 0.020 * sH : beltCenterY + 0.010 * sH;
         appendDrapedSkirt(skirtPrim, body, {
           topY: skirtTopY,
@@ -8435,6 +8793,7 @@ function buildMakeHumanConformalCharacter(
       } | null = null;
       let armorBackMinZ: number | undefined = cuirassBounds?.minZ;
       let armorHemY = cuirassBounds ? cuirassBounds.minY : pelY - 0.048 * sH;
+      let armorArmholeOuterX = Math.min(body.torsoProfile.chestRx, Math.abs(worldPos.upperarm_l[0]) - 0.010 * sH);
 
       if (mountedCuirass && mountedCuirass.ok && mountedCuirass.primitives.length > 0) {
         for (const mp of mountedCuirass.primitives) garmentPrims.push(mp);
@@ -8456,10 +8815,14 @@ function buildMakeHumanConformalCharacter(
         mailPrim.normalPng = pbr.normal;
         mailPrim.normalMime = "image/png";
         const mailLeatherPrim = makePrim("armor_leather_trim", [1, 1, 1, 1], 0.08, 0.56, true, darkLeatherTex);
-        const mailSurf = appendMailOrScaleArmor(mailPrim, mailLeatherPrim, trimPrim, body, isScale);
+        const mailSurf = appendMailOrScaleArmor(mailPrim, mailLeatherPrim, trimPrim, body, isScale, {
+          focale: builtFocalePrim,
+          sleeves: looseSleevesPrim,
+        });
         cuirassBarrel = { evalBarrelPt: mailSurf.evalBarrelPt, bandBotY: mailSurf.hemY };
         armorBackMinZ = mailSurf.backMinZ;
         armorHemY = mailSurf.hemY;
+        armorArmholeOuterX = mailSurf.armholeOuterX;
         garmentPrims.push(mailPrim, mailLeatherPrim, trimPrim);
         hasRigidArmorGeometry = true;
         assetProvenance.torso = "rigid_anatomical_shell";
@@ -8515,12 +8878,25 @@ function buildMakeHumanConformalCharacter(
         return { pos: [st * r, y, torsoContour.cz + ct * r] as Vec3, uRight, uUp, uOut, r };
       };
 
-      // Authentic officer double-tier buff-leather *pteruges* lappets (waist skirt + deltoid lappets)
+      // Authentic officer two-tone double-tier *pteruges* lappets (warm buff outer tier + rich darker saddle inner tier
+      // evaluated strictly outside the post-XPBD crimson tunic skirt envelope -> zero red pleat clipping or blending!)
       if (outfit.underArmorSkirt === "pteruges") {
-        const pterugesTex = generateSurfaceTexturePng("leather", "#a8865c");
-        const pterugesPrim = makePrim("officer_pteruges", [1, 1, 1, 1], 0.06, 0.68, true, pterugesTex);
-        appendOfficerPteruges(pterugesPrim, trimPrim, body, fallbackBarrelEval, armorHemY);
-        garmentPrims.push(pterugesPrim);
+        const pterugesOuterTex = generateSurfaceTexturePng("leather", "#b69468");
+        const pterugesInnerTex = generateSurfaceTexturePng("leather", "#6c4c2c");
+        const pterugesOuterPrim = makePrim("officer_pteruges", [1, 1, 1, 1], 0.06, 0.66, true, pterugesOuterTex);
+        const pterugesInnerPrim = makePrim("officer_pteruges_under", [1, 1, 1, 1], 0.05, 0.72, true, pterugesInnerTex);
+        appendOfficerPteruges(
+          pterugesOuterPrim,
+          pterugesInnerPrim,
+          trimPrim,
+          body,
+          fallbackBarrelEval,
+          armorHemY,
+          armorArmholeOuterX,
+          builtSkirtPrim,
+          looseSleevesPrim
+        );
+        garmentPrims.push(pterugesInnerPrim, pterugesOuterPrim);
       }
 
       // Authentic decorated Centurion *phalerae* award harness (9 silvered-bronze medallions + twin gold neck torcs!)
@@ -8840,11 +9216,9 @@ function buildMakeHumanConformalCharacter(
         );
         const pinnedCloak = new Set<number>();
         const cvCount = cloakPrim.pos.length / 3;
-        // Rear cape grid has 15 * 19 = 285 verts; asymmetric front-left wool shoulder fold verts stay pinned in place!
-        const rearCapeVertCount = 15 * 19;
         const cloakPinY = neckY - 0.08 * sH;
         for (let v = 0; v < cvCount; v++) {
-          if (v >= rearCapeVertCount || cloakPrim.pos[v * 3 + 1] >= cloakPinY) pinnedCloak.add(v);
+          if (cloakPrim.pos[v * 3 + 1] >= cloakPinY) pinnedCloak.add(v);
         }
         const cloakDrape = bakeXpbdClothOntoMesh(cloakPrim, {
           pinnedVertices: pinnedCloak,
@@ -8855,10 +9229,10 @@ function buildMakeHumanConformalCharacter(
           collisionMargin: 0.016,
           floorY: 0.04,
         });
-        // Strict rear-plane guard on rear cape mesh so military cloaks NEVER clip forward through backplates or between legs!
+        // Strict rear-plane guard so military cloaks NEVER clip forward through backplates, baldrics, or between legs!
         const rearLimitZ = worldPos.pelvis[2] - 0.145 * sH;
-        const backPlateLimitZ = armorBackMinZ !== undefined ? armorBackMinZ - 0.006 * sH : undefined;
-        for (let v = 0; v < Math.min(cvCount, rearCapeVertCount); v++) {
+        const backPlateLimitZ = armorBackMinZ !== undefined ? armorBackMinZ - 0.012 * sH : undefined;
+        for (let v = 0; v < cvCount; v++) {
           const cy = cloakPrim.pos[v * 3 + 1];
           if (cy < pelY && cloakPrim.pos[v * 3 + 2] > rearLimitZ) {
             cloakPrim.pos[v * 3 + 2] = rearLimitZ;
@@ -9037,8 +9411,8 @@ function buildMakeHumanConformalCharacter(
     const bootPrim = makePrim(
       `footwear_${outfit.footwear}`,
       [1, 1, 1, 1],
-      0.06,
-      outfit.footwear === "calcei_boots" ? 0.48 : 0.54,
+      0.04,
+      outfit.footwear === "calcei_boots" ? 0.64 : 0.56,
       true,
       bootTex
     );
@@ -9054,9 +9428,10 @@ function buildMakeHumanConformalCharacter(
     // skin NEVER pokes underneath soles or through enclosed officer leather boots!
     const baLIdx = bIdx("ball_l");
     const baRIdx = bIdx("ball_r");
-    const footHardCullY = outfit.footwear === "calcei_boots" ? worldPos.foot_l[1] + 0.012 * sH : 0.012 * sH;
+    // Hard-cull all enclosed foot & lower-heel vertices inside `calcei_boots` (`<= foot_l.y + 3.8 cm`) so erosion NEVER leaks side-heel skin!
+    const footHardCullY = outfit.footwear === "calcei_boots" ? worldPos.foot_l[1] + 0.038 * sH : 0.012 * sH;
     for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
-      if (body.vertsMeters[v * 3 + 1] <= footHardCullY && sumW(v, [foL, foR, baLIdx, baRIdx]) > 0.35) {
+      if (body.vertsMeters[v * 3 + 1] <= footHardCullY && sumW(v, [foL, foR, baLIdx, baRIdx, caL, caR]) > 0.35) {
         hardCulledBodyVerts.add(v);
       }
     }
@@ -9203,10 +9578,16 @@ function buildMakeHumanConformalCharacter(
     // Continuous wrist/hand overlap running 4.5 cm inside long-sleeve cuffs (zero floating hands!)
     const keepHand = wHand > 0.02 || (wFore > 0.35 && Math.abs(cx) > wristX - 0.055 * sH);
     const keepForearm = bareForearms && wFore > 0.35 && Math.abs(cx) > elbowX - 0.075 * sH;
+    const calfMinSkinY =
+      openFootwear || hasLowCutShoes
+        ? 0.002
+        : outfit.footwear === "calcei_boots"
+          ? worldPos.foot_l[1] + 0.030 * sH
+          : 0.06 * sH;
     const keepCalf =
       bareLowerLegs &&
       wLeg > 0.35 &&
-      cy > (openFootwear || hasLowCutShoes ? 0.002 : 0.06 * sH) &&
+      cy > calfMinSkinY &&
       cy < kneeY + (hasMhcloSkirt ? 0.14 * sH : 0.10 * sH);
     const keepOpenFoot = (openFootwear || hasLowCutShoes) && wLeg > 0.35 && cy <= 0.14 * sH;
 
@@ -10800,7 +11181,7 @@ export class TornusCharacterCompiler {
     );
 
     const normalizedKey = {
-      v: 73,
+      v: 77,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
