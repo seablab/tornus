@@ -2978,7 +2978,8 @@ function appendDrapedSkirt(
     const rx = baseRx + opts.flareX * Math.pow(skirtEase, 1.02);
     const rz = baseRz + opts.flareZ * Math.pow(skirtEase, 1.02);
     const foldAmp = pleatDepth * Math.pow(skirtEase, 0.90);
-    const contourBlend = opts.waistContour ? Math.pow(clamp(1 - t / 0.34, 0, 1), 1.35) : 0;
+    // Keep top 8% strictly locked to the snug tucked waist contour inside Band 0 / the leather belt before flaring!
+    const contourBlend = opts.waistContour ? Math.pow(clamp(1 - Math.max(0, t - 0.08) / 0.32, 0, 1), 1.35) : 0;
     ringStart.push(pb.pos.length / 3);
 
     for (let k = 0; k <= segs; k++) {
@@ -4109,6 +4110,8 @@ function appendAnatomicalRigidCuirass(
   //    and completely flat masculine forged-iron chest profile (ZERO breasts, ZERO clipping with Shingle 0!).
   const [jc, wc] = normalizeWeights(sp3Idx, 1, 0, 0);
   const uCollarHalfX = 0.078 * sH; // Snug semicircular U-collar matching Shingle 0 inner edge (`p0X = 0.078 * sH`)!
+  // Exact sx where `|x| = uCollarHalfX` (`7.8 cm`, where the circular U-collar ends cleanly at Shingle 0's inner rim!)
+  const uCollarEndSx = clamp(uCollarHalfX / Math.max(0.10 * sH, (evalBarrelDims(chestTopY).rx + 0.020 * sH) * 0.88), 0.44, 0.62);
 
   const evalUpperPlatePt = (
     isFront: boolean,
@@ -4119,10 +4122,15 @@ function appendAnatomicalRigidCuirass(
     offExtra = 0,
     applyCollarDip = true
   ) => {
-    const baseHalfAngle = Math.asin(clamp(sx * 0.88, -0.89, 0.89));
+    // Carve an authentic crescent armhole cutout along the outer upper edge (`|sx|` past `uCollarEndSx` curves smoothly
+    // inward across the upper armpit while preserving full rib-flank wrap at `tv = 0`) so raised arms NEVER see steel poking into the sleeve!
+    const sAbs = Math.abs(sx);
+    const armholeCut = banded && sAbs > uCollarEndSx ? (sAbs - uCollarEndSx) * 0.44 * Math.sin(tv * Math.PI * 0.78) : 0;
+    const effSx = (sx >= 0 ? 1 : -1) * (sAbs - armholeCut);
+    const baseHalfAngle = Math.asin(clamp(effSx * 0.88, -0.89, 0.89));
     const th = isFront ? baseHalfAngle : Math.PI - baseHalfAngle;
     if (banded) {
-      // Exact semicircular U-shaped collar opening (`sqrt(1 - u^2)`) spanning `|x| = 0 .. 8.4 cm` right into Shingle 0!
+      // Exact semicircular U-shaped collar opening (`sqrt(1 - u^2)`) spanning `|x| = 0 .. 7.8 cm` right into Shingle 0!
       const approxRx = evalBarrelDims(yHi).rx + 0.020 * sH;
       const approxAbsX = Math.abs(Math.sin(th)) * approxRx;
       const uNorm = clamp(approxAbsX / uCollarHalfX, 0, 1);
@@ -4146,12 +4154,10 @@ function appendAnatomicalRigidCuirass(
     return { pos: [px, py, pz] as Vec3, nrm, th };
   };
 
-  // On Corbridge Type A (`banded`), front & back upper plates wrap cleanly around the rib flank (`|sx| <= 0.88`,
-  // `|x| ≈ 13.0 cm`) to seal the lower armhole cleanly while staying a full ~4.5 cm inboard of Shingle 0's outer edge!
+  // On Corbridge Type A (`banded`), front & back upper plates wrap cleanly around the lower rib flank (`|sx| <= 0.88`)
+  // and carve a crescent armhole cutout across the upper armpit (`evalUpperPlatePt`), staying cleanly under Shingle 0!
   const bandedUpperMaxSxFront = 0.88;
   const bandedUpperMaxSxBack = 0.88;
-  // Exact sx where `|x| = uCollarHalfX` (`7.8 cm`, where the circular U-collar ends cleanly at Shingle 0's inner rim!)
-  const uCollarEndSx = clamp(uCollarHalfX / Math.max(0.10 * sH, (evalBarrelDims(chestTopY).rx + 0.020 * sH) * 0.88), 0.44, 0.62);
   for (const side of ["front", "back"] as const) {
     const isFront = side === "front";
     const bandedUpperMaxSx = isFront ? bandedUpperMaxSxFront : bandedUpperMaxSxBack;
@@ -4398,10 +4404,10 @@ function appendAnatomicalRigidCuirass(
       const pFront = evalUpperPlatePt(true, sign * sAbsFront, 1, chestBotY, chestTopY, frontOff + extraOff, true).pos;
       const midX = (pBack[0] + pFront[0]) * 0.5;
       const midZ = (pBack[2] + pFront[2]) * 0.5;
-      // Snug trapezius collar arch nestling cleanly 9 mm UNDER Shingle 0's apex (`p0Y = ridgeY + 20 mm`) — ZERO raised rim gap!
-      const ridgeY = sampleShoulderTopY(Math.abs(midX)) + 0.011 * sH + extraOff;
+      // Snug trapezius collar arch nestling cleanly 7 mm UNDER Shingle 0's smooth arch (`p0Y = ridgeY + 15 mm`)!
+      const ridgeY = sampleShoulderTopY(Math.abs(midX)) + 0.008 * sH + extraOff;
       const midY = (pBack[1] + pFront[1]) * 0.5;
-      const apexTargetY = Math.max(ridgeY, midY + 0.011 * sH);
+      const apexTargetY = Math.max(ridgeY, midY + 0.008 * sH);
       const ctrlY = apexTargetY * 2 - midY;
       const omt = 1 - u;
       const pos: Vec3 = [
@@ -4448,24 +4454,8 @@ function appendAnatomicalRigidCuirass(
       }
       appendBrassBorderRibbon(cRimPts, cRimNorms, 0.0036 * sH, sp3Idx, 1.0, clavIdx);
 
-      // Authentic Corbridge Type A ornate cast-brass REAR inner lobate hinges joining upper backplates to the
-      // shoulder collar arch (front collar stays clean & uncluttered — front lobate hinges sit atop Shingle 0!)
-      const hY = chestTopY - 0.016 * sH;
-      const hThBack = Math.PI - sign * 0.56;
-      const hf = evalTorsoFrame(hY, hThBack, 0.0235 * sH);
-      appendBrassLobateHinge(
-        trimPrim,
-        hf.pos,
-        hf.uRight,
-        hf.uUp,
-        hf.uOut,
-        0.024 * sH,
-        0.036 * sH,
-        thick * 0.85,
-        sp3Idx,
-        1.0,
-        clavIdx
-      );
+      // Note: rear cast-brass lobate hinges sit squarely atop Shingle 0 itself (`appendCorbridgeCascadingHumeralia`) —
+      // omitting a buried duplicate inner hinge under Shingle 0 prevents stray rivet/bar bleed-through on the rear shoulder!
 
       // Authentic Corbridge Type A vertical dark-brown leather suspension straps + rectangular brass buckles:
       // Each strap is built as a multi-segment contour-hugging ribbon emerging cleanly FROM UNDERNEATH the bottom brass
@@ -4598,9 +4588,9 @@ function appendCorbridgeCascadingHumeralia(
   // Continuous 3-point quadratic Bezier top-of-shoulder spine curve right beside the outer U-collar rim (`sLat=0`) -> acromion -> outer deltoid (`sLat=1`)
   const uaAbsX = Math.abs(wp.upperarm_l[0]);
   const p0X = 0.078 * sH;
-  const p0Y = ridgeY + 0.020 * sH;
+  const p0Y = ridgeY + 0.015 * sH;
   const p1X = uaAbsX + 0.032 * sH;
-  const p1Y = Math.max(ridgeY + 0.008 * sH, wp.upperarm_l[1] + 0.092 * sH);
+  const p1Y = Math.max(ridgeY + 0.005 * sH, wp.upperarm_l[1] + 0.090 * sH);
   const p2X = uaAbsX + 0.090 * sH;
   const p2Y = wp.upperarm_l[1] + 0.020 * sH;
 
@@ -4686,27 +4676,28 @@ function appendCorbridgeCascadingHumeralia(
         const zMid = (zFront + zBack) * 0.5;
         const zHalf = Math.max(0.068 * sH, (zFront - zBack) * 0.5);
 
-        // Superellipse arch curve (`-90°` rear bottom squared end -> `0°` top shoulder crest -> `+90°` front bottom squared end!)
+        // Smooth continuous forged-iron semi-elliptical arch (`-90°` rear hem -> `0°` smooth shoulder dome -> `+90°` front hem!)
+        // Using true smooth arch exponents (`0.92` / `0.90`) eliminates boxy squircle corners sticking out at the top-inner crest!
         const ang = archU * (Math.PI * 0.5);
         const sa = Math.sin(ang);
         const ca = Math.cos(ang);
         const sSign = sa >= 0 ? 1 : -1;
-        let z = zMid + sSign * Math.pow(Math.abs(sa), 0.72) * zHalf;
-        const y = minTipY + Math.pow(Math.max(0, ca), 0.76) * dropH;
+        let z = zMid + sSign * Math.pow(Math.abs(sa), 0.90) * zHalf;
+        const y = minTipY + Math.pow(Math.max(0, ca), 0.90) * dropH;
 
         // Subtle natural outward splay toward the lower front & rear squared corners (`1.1 cm`, hugging chestplate cleanly!)
         const downFrac = 1 - Math.max(0, ca);
         const outwardSplay = downFrac * (0.011 - sLat * 0.003) * sH;
         const absX = ap.absX + ap.nX * radTot + outwardSplay;
 
-        // Exact concentric barrel surface across Shingle 0's front & rear aprons (`ALL sLat ∈ [0, 0.41]`!):
-        // Strictly envelopes BOTH the torso barrel (+30.0 mm -> guaranteed +9.5 mm outside breastplate/backplate!)
-        // AND the outer deltoid/sleeve (`z` from `sampleFrontBackZ` -> guaranteed zero red sleeve poke-through on outer edge!).
-        if (si === 0 && evalExactBarrelZ && Math.abs(archU) > 0.08) {
+        // Exact concentric barrel envelope across Shingle 0's front & rear aprons (`ALL sLat ∈ [0, 0.41]`!):
+        // Wide smooth C1 feather (`0.14..0.52`) transitions seamlessly from the rounded shoulder crest onto the
+        // concentric +30 mm forged-steel barrel without any angular kink — mathematically clip-free over both plates & sleeve!
+        if (si === 0 && evalExactBarrelZ && Math.abs(archU) > 0.14) {
           const isF = archU > 0;
-          const exactConcentricZ = evalExactBarrelZ(isF, absX, y, 0.0300 * sH + thickOff);
+          const exactConcentricZ = evalExactBarrelZ(isF, absX, y, 0.0295 * sH + thickOff);
           const targetZ = isF ? Math.max(exactConcentricZ, z) : Math.min(exactConcentricZ, z);
-          const blendIn = smoothstep(0.08, 0.28, Math.abs(archU));
+          const blendIn = smoothstep(0.14, 0.52, Math.abs(archU));
           z = z * (1 - blendIn) + targetZ * blendIn;
         }
         return [sign * absX, y, z];
@@ -5125,41 +5116,123 @@ function appendContouredGreaves(
   strapPrim: PrimitiveBuilder,
   body: MorphedMakeHumanBody
 ): void {
-  const { boneWorldPos: wp, sH } = body;
+  const { boneWorldPos: wp, vertsMeters, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
   const caL = bIdx("calf_l");
   const caR = bIdx("calf_r");
+  const ftL = bIdx("foot_l");
+  const ftR = bIdx("foot_r");
 
   for (const side of ["L", "R"] as const) {
     const caIdx = side === "L" ? caL : caR;
+    const ftIdx = side === "L" ? ftL : ftR;
     const calfP = side === "L" ? wp.calf_l : wp.calf_r;
     const footP = side === "L" ? wp.foot_l : wp.foot_r;
-    const topY = calfP[1] + 0.036 * sH;
-    const botY = footP[1] + 0.042 * sH;
-    const rings = 9;
-    const segs = 14;
+    const topY = calfP[1] + 0.032 * sH;
+    const botY = footP[1] + 0.036 * sH;
+
+    // Measure MakeHuman's ACTUAL morphed per-height, per-angle calf/shin polar contour `sampleCalfR(y, ang)` around
+    // each row's real geometric leg centerline `(rowCx, rowCz)` — mathematically eliminating BOTH ankle shin skin
+    // poke-through AND rear leather strap-through-calf clipping on ANY body morph!
+    const gRows = 12;
+    const gCols = 24;
+    const rowMinX = new Float32Array(gRows).fill(Infinity);
+    const rowMaxX = new Float32Array(gRows).fill(-Infinity);
+    const rowMinZ = new Float32Array(gRows).fill(Infinity);
+    const rowMaxZ = new Float32Array(gRows).fill(-Infinity);
+    const legVerts: number[] = [];
+    for (let v = 0; v <= MAKEHUMAN_BODY_MAX_VERTEX; v++) {
+      if (body.vertBoneWeight(v, caIdx) + body.vertBoneWeight(v, ftIdx) < 0.35) continue;
+      const vy = vertsMeters[v * 3 + 1];
+      if (vy < botY - 0.025 * sH || vy > topY + 0.025 * sH) continue;
+      const vx = vertsMeters[v * 3];
+      const vz = vertsMeters[v * 3 + 2];
+      if ((side === "L" && vx < -0.01) || (side === "R" && vx > 0.01)) continue;
+      legVerts.push(v);
+      const rIdx = clamp(Math.round(((topY - vy) / Math.max(0.08, topY - botY)) * (gRows - 1)), 0, gRows - 1);
+      if (vx < rowMinX[rIdx]) rowMinX[rIdx] = vx;
+      if (vx > rowMaxX[rIdx]) rowMaxX[rIdx] = vx;
+      if (vz < rowMinZ[rIdx]) rowMinZ[rIdx] = vz;
+      if (vz > rowMaxZ[rIdx]) rowMaxZ[rIdx] = vz;
+    }
+    const rowCx = new Float32Array(gRows);
+    const rowCz = new Float32Array(gRows);
+    for (let r = 0; r < gRows; r++) {
+      const tf = r / (gRows - 1);
+      rowCx[r] = Number.isFinite(rowMinX[r]) ? (rowMinX[r] + rowMaxX[r]) * 0.5 : calfP[0] * (1 - tf) + footP[0] * tf;
+      rowCz[r] = Number.isFinite(rowMinZ[r]) ? (rowMinZ[r] + rowMaxZ[r]) * 0.5 : calfP[2] * (1 - tf) + footP[2] * tf;
+    }
+    const rGrid = new Float32Array(gRows * gCols).fill(0);
+    for (const v of legVerts) {
+      const vx = vertsMeters[v * 3];
+      const vy = vertsMeters[v * 3 + 1];
+      const vz = vertsMeters[v * 3 + 2];
+      const rIdx = clamp(Math.round(((topY - vy) / Math.max(0.08, topY - botY)) * (gRows - 1)), 0, gRows - 1);
+      const dx = vx - rowCx[rIdx];
+      const dz = vz - rowCz[rIdx];
+      let ang = Math.atan2(dx, dz);
+      if (ang < 0) ang += Math.PI * 2;
+      const cIdx = Math.floor((ang / (Math.PI * 2)) * gCols) % gCols;
+      const rVal = Math.hypot(dx, dz);
+      if (rVal > rGrid[rIdx * gCols + cIdx]) rGrid[rIdx * gCols + cIdx] = rVal;
+    }
+    // Fill sparse bins from same-row angular neighbors + conservative smoothing so straps & bronze ALWAYS clear muscle!
+    for (let r = 0; r < gRows; r++) {
+      const tf = r / (gRows - 1);
+      const fallbackR = (0.056 - 0.014 * tf) * sH;
+      for (let c = 0; c < gCols; c++) {
+        if (rGrid[r * gCols + c] > 0.02 * sH) continue;
+        let lv = 0, rv = 0;
+        for (let d = 1; d < gCols; d++) {
+          const val = rGrid[r * gCols + ((c - d + gCols) % gCols)];
+          if (val > 0.02 * sH) { lv = val; break; }
+        }
+        for (let d = 1; d < gCols; d++) {
+          const val = rGrid[r * gCols + ((c + d) % gCols)];
+          if (val > 0.02 * sH) { rv = val; break; }
+        }
+        rGrid[r * gCols + c] = lv > 0 && rv > 0 ? (lv + rv) * 0.5 : lv || rv || fallbackR;
+      }
+    }
+    const sampleCalf = (t: number, ang: number): { cx: number; cz: number; r: number } => {
+      const rf = clamp(t, 0, 1) * (gRows - 1);
+      const r0 = Math.floor(rf);
+      const r1 = Math.min(gRows - 1, r0 + 1);
+      const rt = rf - r0;
+      let a = ang % (Math.PI * 2);
+      if (a < 0) a += Math.PI * 2;
+      const cf = (a / (Math.PI * 2)) * gCols;
+      const c0 = Math.floor(cf) % gCols;
+      const c1 = (c0 + 1) % gCols;
+      const ct = cf - Math.floor(cf);
+      const rTop = rGrid[r0 * gCols + c0] * (1 - ct) + rGrid[r0 * gCols + c1] * ct;
+      const rBot = rGrid[r1 * gCols + c0] * (1 - ct) + rGrid[r1 * gCols + c1] * ct;
+      return {
+        cx: rowCx[r0] * (1 - rt) + rowCx[r1] * rt,
+        cz: rowCz[r0] * (1 - rt) + rowCz[r1] * rt,
+        r: Math.max(rTop * (1 - rt) + rBot * rt, (0.036 + (1 - t) * 0.016) * sH),
+      };
+    };
+
+    const rings = 10;
+    const segs = 16;
     const start = brassPrim.pos.length / 3;
     const [j, w] = normalizeWeights(caIdx, 1, 0, 0);
 
     for (let r = 0; r <= rings; r++) {
       const t = r / rings;
       const y = topY + (botY - topY) * t;
-      const cx = calfP[0] * (1 - t) + footP[0] * t;
-      const cz = calfP[2] * (1 - t) + footP[2] * t;
-      // Sculpted anatomical calf taper + raised top kneecap flare
-      const kneeBulge = t < 0.18 ? Math.sin((1 - t / 0.18) * Math.PI * 0.5) * 0.010 * sH : 0;
-      const calfMuscle = Math.sin(t * Math.PI) * 0.008 * sH;
-      const rx = (0.062 - 0.016 * t + calfMuscle) * sH;
-      const rz = (0.066 - 0.018 * t + kneeBulge + calfMuscle * 0.6) * sH;
+      const kneeBulge = t < 0.16 ? Math.sin((1 - t / 0.16) * Math.PI * 0.5) * 0.008 * sH : 0;
       for (let k = 0; k <= segs; k++) {
         const u = k / segs;
-        const ang = (u - 0.5) * Math.PI * 1.12;
-        const ridge = Math.pow(Math.max(0, Math.cos(ang)), 4) * 0.006 * sH; // crisp forged vertical shin ridge!
-        const x = cx + Math.sin(ang) * rx;
-        const z = cz + Math.cos(ang) * (rz + ridge);
-        // Sculpted curved knee crest at top center
-        const yCurve = r === 0 ? Math.cos(ang) * 0.018 * sH : 0;
-        pushVertex(brassPrim, [x, y + yCurve, z], [Math.sin(ang), 0.06, Math.cos(ang)], u * 1.6, y * 3.0, j, w);
+        const ang = (u - 0.5) * Math.PI * 1.14;
+        const sc = sampleCalf(t, ang);
+        const ridge = Math.pow(Math.max(0, Math.cos(ang)), 4) * 0.005 * sH; // crisp forged vertical shin ridge!
+        const rad = sc.r + 0.0062 * sH + kneeBulge + ridge;
+        const x = sc.cx + Math.sin(ang) * rad;
+        const z = sc.cz + Math.cos(ang) * rad;
+        const yCurve = r === 0 ? Math.cos(ang) * 0.016 * sH : 0;
+        pushVertex(brassPrim, [x, y + yCurve, z], [Math.sin(ang), 0.05, Math.cos(ang)], u * 1.6, y * 3.0, j, w);
       }
     }
     const stride = segs + 1;
@@ -5170,26 +5243,46 @@ function appendContouredGreaves(
         brassPrim.indices.push(a0 + k, b0 + k, b0 + k + 1, a0 + k, b0 + k + 1, a0 + k + 1);
       }
     }
-    // Two dark leather fastening straps wrapping around the back of the calf
+
+    // Two solid 3D dark-brown leather fastening straps wrapping cleanly OUTSIDE the measured rear calf muscle!
     for (const stFrac of [0.28, 0.74]) {
       const sy = topY + (botY - topY) * stFrac;
-      const scx = calfP[0] * (1 - stFrac) + footP[0] * stFrac;
-      const scz = calfP[2] * (1 - stFrac) + footP[2] * stFrac;
-      const sRx = (0.063 - 0.015 * stFrac) * sH;
-      const sRz = (0.065 - 0.015 * stFrac) * sH;
-      const sStart = strapPrim.pos.length / 3;
-      const sSegs = 14;
-      for (const dy of [-0.008 * sH, 0.008 * sH]) {
+      const sSegs = 18;
+      const sRingDefs = [
+        { dy: -0.008 * sH, off: 0.0022 * sH, ny: -0.75 },
+        { dy: -0.007 * sH, off: 0.0068 * sH, ny: -0.15 },
+        { dy: 0.007 * sH, off: 0.0068 * sH, ny: 0.15 },
+        { dy: 0.008 * sH, off: 0.0022 * sH, ny: 0.75 },
+      ];
+      const sStarts: number[] = [];
+      for (const rd of sRingDefs) {
+        sStarts.push(strapPrim.pos.length / 3);
         for (let k = 0; k <= sSegs; k++) {
           const u = k / sSegs;
-          const ang = Math.PI + (u - 0.5) * Math.PI * 1.04;
-          pushVertex(strapPrim, [scx + Math.sin(ang) * sRx, sy + dy, scz + Math.cos(ang) * sRz], [Math.sin(ang), 0, Math.cos(ang)], u, dy > 0 ? 1 : 0, j, w);
+          // Wrap cleanly from outer edge of bronze greave around back of calf (π) to inner edge of greave!
+          const ang = Math.PI + (u - 0.5) * Math.PI * 1.06;
+          const sc = sampleCalf(stFrac, ang);
+          const rad = sc.r + rd.off;
+          const nx = Math.sin(ang);
+          const nz = Math.cos(ang);
+          const nl = Math.hypot(nx, rd.ny, nz) || 1;
+          pushVertex(
+            strapPrim,
+            [sc.cx + nx * rad, sy + rd.dy, sc.cz + nz * rad],
+            [nx / nl, rd.ny / nl, nz / nl],
+            u * 2.0,
+            rd.dy > 0 ? 1 : 0,
+            j,
+            w
+          );
         }
       }
-      const ss = sSegs + 1;
-      for (let k = 0; k < sSegs; k++) {
-        const a = sStart + k;
-        strapPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
+      for (let r = 0; r < sRingDefs.length - 1; r++) {
+        const a0 = sStarts[r];
+        const b0 = sStarts[r + 1];
+        for (let k = 0; k < sSegs; k++) {
+          strapPrim.indices.push(a0 + k, a0 + k + 1, b0 + k + 1, a0 + k, b0 + k + 1, b0 + k);
+        }
       }
     }
   }
@@ -6924,8 +7017,8 @@ function buildMakeHumanConformalCharacter(
       appendDrapedLooseSleeves(looseSleevesPrim, body, {
         lengthFraction: 0.72,
         flareOut: 0.015 * sH,
-        flareSide: 0.018 * sH,
-        flareUnder: 0.014 * sH,
+        flareSide: 0.017 * sH,
+        flareUnder: 0.009 * sH,
         underArmor: true,
         uvScale: 3.0,
       });
@@ -6950,7 +7043,7 @@ function buildMakeHumanConformalCharacter(
 
       if (outfit.lower === "draped_skirt" || outfit.lower === "long_robe") {
         const skirtPrim = makePrim("draped_tunic_skirt", [1, 1, 1, 1], 0.02, 0.88, true, secondaryTex);
-        const skirtTopY = isSegmentedTorso ? pelY + 0.036 * sH : beltCenterY + 0.010 * sH;
+        const skirtTopY = isSegmentedTorso ? pelY + 0.026 * sH : beltCenterY + 0.010 * sH;
         appendDrapedSkirt(skirtPrim, body, {
           topY: skirtTopY,
           bottomY: outfit.lower === "long_robe" ? 0.16 * sH : kneeY + 0.045 * sH,
@@ -6959,12 +7052,12 @@ function buildMakeHumanConformalCharacter(
           pleats: 12,
           pleatDepth: 0.010 * sH,
           waistContour: torsoContour,
-          waistOffsetMeters: (isSegmentedTorso ? 0.006 : 0.009) * sH, // Strictly INSIDE Band 0 & the leather waist belt!
+          waistOffsetMeters: (isSegmentedTorso ? 0.002 : 0.009) * sH, // Strictly INSIDE Band 0 & the leather waist belt!
         });
-        // Pin top rings cleanly inside & below the armor/belt hem so XPBD drape NEVER pushes cloth through the belt or rear Band 0!
+        // Pin top rings cleanly inside & below the armor/belt hem so XPBD drape NEVER pushes cloth through the belt or Band 0!
         const pinnedSkirt = new Set<number>();
         const svCount = skirtPrim.pos.length / 3;
-        const skirtPinY = isSegmentedTorso ? pelY + 0.006 * sH : beltBotY - 0.018 * sH;
+        const skirtPinY = isSegmentedTorso ? pelY - 0.008 * sH : beltBotY - 0.018 * sH;
         for (let v = 0; v < svCount; v++) {
           if (skirtPrim.pos[v * 3 + 1] >= skirtPinY) pinnedSkirt.add(v);
         }
@@ -7156,30 +7249,31 @@ function buildMakeHumanConformalCharacter(
         }
         if (outfit.belt === "studded_apron") {
           // Historically accurate 1st-century Roman *cingulum militare* groin apron (*baltea*):
-          // 6 bold leather straps (~2.4 cm wide × 35 cm long, Mainz / Corbridge Hoard / Pompeii scale), curving cleanly
-          // over the bottom armor edge & convex wool tunic skirt, studded down their full length with 7 circular domed
-          // cast-brass *bullae* studs and terminating in sculpted hinged brass teardrop *pensilia* pendants!
+          // Archaeological finds (Mainz, Herculaneum, Tekije, Bishop & Coulston): 4–6 distinct hanging straps
+          // (~2.1–2.4 cm wide × ~3.5 mm thick vegetable-tanned hide) spaced ~1.4 cm apart across the front (~18 cm span)
+          // so crimson wool tunic clearly separates each studded leather strap, riveted full-length with domed cast-brass
+          // *bullae* studs and terminating in sculpted hinged brass teardrop *pensilia* pendants!
           const [ja, wa] = normalizeWeights(pelIdx, 1, 0, 0);
-          const strapIndices = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
+          const strapIndices = [-2, -1, 0, 1, 2];
           const sLen = (cuirassBarrel ? 0.36 : 0.34) * sH;
-          const wHalf = 0.0122 * sH; // ~2.44 cm wide leather strap!
+          const wHalf = 0.0104 * sH; // ~2.2 cm wide authentic single-hide leather strap!
           const segsY = 6;
           for (const k of strapIndices) {
-            const ang = k * 0.165;
-            const topFrame = beltEvalFrame(beltBotY + 0.004 * sH, ang, beltOuterOff + 0.0020 * sH);
+            const ang = k * 0.225; // ~1.5 cm clear visible gap between adjacent straps!
+            const topFrame = beltEvalFrame(beltBotY + 0.004 * sH, ang, beltOuterOff + 0.0018 * sH);
             const sx = topFrame.pos[0];
             const szTop = topFrame.pos[2];
             const uR = topFrame.uRight;
             const uOutH = v3Norm([topFrame.uOut[0], 0, topFrame.uOut[2]]);
             const evalStrapPt = (tf: number): Vec3 => {
               const py = beltBotY + 0.004 * sH - tf * sLen;
-              // Gently drape outward over the lower iron rim + pleated wool tunic skirt (`+3.0 cm` total outward sweep)
+              // Gently drape outward over the lower iron rim + pleated wool tunic skirt
               const outSweep = Math.pow(tf, 0.82) * (cuirassBarrel ? 0.022 : 0.032) * sH;
               return [sx + uOutH[0] * outSweep, py, szTop + uOutH[2] * outSweep];
             };
-            // Thickened 3D leather strap (front face + angled beveled thickness lips so it reads as solid thick leather!)
+            // Realistic ~3.5 mm thick (6–9 oz) single-layer leather strap with crisp beveled edges!
             const apStart = beltPrim.pos.length / 3;
-            const thickHalf = 0.0024 * sH;
+            const thickHalf = 0.00175 * sH;
             for (let ri = 0; ri <= segsY; ri++) {
               const tf = ri / segsY;
               const c = evalStrapPt(tf);
@@ -7201,18 +7295,18 @@ function buildMakeHumanConformalCharacter(
                 beltPrim.indices.push(a + c, b + c, b + c + 1, a + c, b + c + 1, a + c + 1);
               }
             }
-            // 7 continuous circular domed cast-brass *bullae* studs down the entire leather strap!
+            // 7 continuous circular domed cast-brass *bullae* studs framed cleanly inside the leather margins!
             const studCount = 7;
             for (let si = 0; si < studCount; si++) {
               const tf = 0.10 + (si / (studCount - 1)) * 0.76;
-              const sp = v3Add(evalStrapPt(tf), v3Scale(uOutH, thickHalf + 0.0014 * sH));
-              appendEllipsoid(trimPrim, sp, 0.0082 * sH, 0.0082 * sH, 0.0042 * sH, pelIdx, pelIdx, 1, 8, 5);
+              const sp = v3Add(evalStrapPt(tf), v3Scale(uOutH, thickHalf + 0.0012 * sH));
+              appendEllipsoid(trimPrim, sp, 0.0072 * sH, 0.0072 * sH, 0.0036 * sH, pelIdx, pelIdx, 1, 8, 5);
             }
             // Hinged cast-brass teardrop/leaf *pensilium* pendant at the bottom tip of each strap!
-            const tipPos = v3Add(evalStrapPt(0.96), v3Scale(uOutH, thickHalf + 0.0018 * sH));
-            appendOrientedBox(trimPrim, v3Add(tipPos, [0, 0.011 * sH, 0]), uR, [0, 1, 0], uOutH, 0.021 * sH, 0.007 * sH, 0.0055 * sH, pelIdx);
-            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.008 * sH, 0]), 0.0115 * sH, 0.0185 * sH, 0.0052 * sH, pelIdx, pelIdx, 1, 10, 6);
-            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.025 * sH, 0]), 0.0048 * sH, 0.0058 * sH, 0.0044 * sH, pelIdx, pelIdx, 1, 7, 5);
+            const tipPos = v3Add(evalStrapPt(0.96), v3Scale(uOutH, thickHalf + 0.0016 * sH));
+            appendOrientedBox(trimPrim, v3Add(tipPos, [0, 0.011 * sH, 0]), uR, [0, 1, 0], uOutH, 0.019 * sH, 0.0065 * sH, 0.0048 * sH, pelIdx);
+            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.008 * sH, 0]), 0.0105 * sH, 0.0180 * sH, 0.0046 * sH, pelIdx, pelIdx, 1, 10, 6);
+            appendEllipsoid(trimPrim, v3Add(tipPos, [0, -0.025 * sH, 0]), 0.0044 * sH, 0.0054 * sH, 0.0040 * sH, pelIdx, pelIdx, 1, 7, 5);
           }
         }
         garmentPrims.push(beltPrim);
@@ -9193,7 +9287,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 66,
+      v: 67,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
