@@ -6,6 +6,12 @@ import { createHostAdapter, ViteBrowserAdapter, type RenderProbeResult } from ".
 import { AssetBridge, type AssetKind, type AssetPackRequestItem, type AssetProviderId, type AssetResolution } from "./assetBridge";
 import { KvCacheFabric, type FabricBankSpec } from "./cacheFabric";
 import { TornusCharacterCompiler, type CharacterCompileRequest } from "./characterCompiler";
+import {
+  runEarlyMaquetteGate,
+  type MaquetteAuditRules,
+  type MaquettePartInput,
+  type MaquetteRenderOptions,
+} from "./maquetteGate";
 import { loadTornusConfig } from "./config";
 import { TornusCrowdEngine, type CrowdDecideBatchRequest } from "./crowdEngine";
 import { GeoPipeline } from "./geoPipeline";
@@ -202,7 +208,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
   const assets = new AssetBridge(packed.rootDir);
   const mesh3d = new TornusMesh3dGenerator(packed.rootDir, { assets });
   const ttsEngine = new TornusTtsEngine(packed.rootDir);
-  const characterCompiler = new TornusCharacterCompiler(packed.rootDir, assets);
+  const characterCompiler = new TornusCharacterCompiler(packed.rootDir, assets, cfg.visionCritic);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);
   const sharedRooms = new SharedRoomHub();
@@ -1763,6 +1769,66 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
               return;
             }
             fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (pathname.startsWith("/api/tornus/character/maquette/") && (req.method === "GET" || req.method === "HEAD")) {
+          try {
+            const fileName = pathname.slice("/api/tornus/character/maquette/".length);
+            const file = characterCompiler.resolveCachedMaquette(fileName);
+            if (!file) {
+              sendJson(res, 404, { error: "Compiled character maquette turnaround not found." });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "image/png");
+            res.setHeader("Content-Length", String(file.size));
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            fs.createReadStream(file.fullPath).pipe(res);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        // Host-agnostic Early 3-View CPU Maquette Spot-Check Gate (`Front | Side-3/4 | Rear-3/4`, ~10 ms pure Node, zero Chrome/GPU):
+        // Lets any session or wrapped host sanity-check coarse blockout parts (layer bleed, disconnected attachments,
+        // silhouette kinks, enclosed skin leaks, plus optional low-res Flash VLM vs. reference photo) BEFORE heavy builds!
+        if (pathname === "/api/tornus/maquette/check" && req.method === "POST") {
+          try {
+            const body = (await readJsonBody(req)) as {
+              parts?: MaquettePartInput[];
+              rules?: MaquetteAuditRules;
+              renderOptions?: MaquetteRenderOptions;
+              referencePhotoPaths?: string[];
+              offlineOnly?: boolean;
+              includePngBase64?: boolean;
+            };
+            const parts = Array.isArray(body?.parts) ? body.parts : [];
+            if (parts.length === 0) {
+              sendJson(res, 400, { error: "Provide a non-empty `parts` array of MaquettePartInput items." });
+              return;
+            }
+            const report = await runEarlyMaquetteGate({
+              parts,
+              rules: body?.rules,
+              renderOptions: body?.renderOptions,
+              vlmConfig: cfg.visionCritic,
+              referencePhotoPaths: body?.referencePhotoPaths,
+              offlineOnly: body?.offlineOnly,
+            });
+            const { png, ...rest } = report;
+            sendJson(res, 200, {
+              ...rest,
+              pngByteLength: png.byteLength,
+              ...(body?.includePngBase64 !== false ? { pngBase64: png.toString("base64") } : {}),
+            });
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
           }

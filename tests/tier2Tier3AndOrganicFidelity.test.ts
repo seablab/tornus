@@ -30,6 +30,10 @@ import {
   verifyEquipmentAssemblyCoherence,
 } from "../engine/characterReference";
 import {
+  runEarlyMaquetteGate,
+  verifyMaquetteGateFailingControls,
+} from "../engine/maquetteGate";
+import {
   bakeXpbdClothOntoMesh,
   buildBodyCapsuleColliders,
   createXpbdClothState,
@@ -1951,4 +1955,65 @@ test("Multi-pass historical equipment atomization distinguishes officer vs enlis
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Early 3-View CPU Maquette Turnaround Spot-Check Gate catches overlay sinks, disconnected flaps & boot leaks in <25ms", async () => {
+  // 1. Mandatory failing controls verify overlay depth sinks, unanchored shoulder attachments, and boot skin leaks
+  verifyMaquetteGateFailingControls();
+
+  // 2. Generalizable coarse blockout check + optional mock Flash VLM critique works without Chrome/WebGPU
+  const mockVlmFetch: typeof fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                score: 94,
+                ok: true,
+                issues: [],
+              }),
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    )) as typeof fetch;
+
+  const gate = await runEarlyMaquetteGate({
+    parts: [
+      { id: "gatehouse_stone_base", role: "structural", box: { center: [0, 2.0, 0], size: [6.0, 4.0, 4.0] } },
+      { id: "gatehouse_timber_upper", role: "structural", box: { center: [0, 5.2, 0], size: [6.4, 2.4, 4.4] } },
+    ],
+    rules: { subjectLabel: "Roman fort timber-and-stone gatehouse" },
+    vlmConfig: {
+      provider: "openai",
+      resolvedProvider: "openai",
+      apiKey: "test-key",
+      model: "gpt-4o-mini",
+    },
+    fetchImpl: mockVlmFetch,
+  });
+  assert.equal(gate.passed, true);
+  assert.equal(gate.vlmScore, 94);
+  assert.ok(gate.png.byteLength > 400 && gate.png[0] === 0x89 && gate.png[1] === 0x50);
+
+  // 3. Compiled Roman Centurion passes the integrated pre-GLB 3-view maquette gate with zero layer bleed or disconnected shoulder flaps!
+  const compiler = new TornusCharacterCompiler(REPO_ROOT);
+  const centurion = await compiler.compile({
+    name: "Marcus Valerius",
+    role: "Roman Centurion",
+    heightMeters: 1.84,
+    offlineOnly: true,
+  });
+  assert.ok(centurion.maquetteUrl && centurion.maquetteUrl.endsWith(".maquette.png"));
+  assert.ok(centurion.maquetteAudit);
+  assert.equal(
+    centurion.maquetteAudit!.passed,
+    true,
+    `Expected clean centurion maquette, got defects: ${JSON.stringify(centurion.maquetteAudit!.defects)}`
+  );
+  assert.ok(centurion.maquetteAudit!.score >= 95);
+  const maqFile = compiler.resolveCachedMaquette(path.basename(centurion.maquetteUrl!));
+  assert.ok(maqFile && maqFile.size > 500);
 });
