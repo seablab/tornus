@@ -11,6 +11,7 @@ export type AssetProviderId =
   | "paintedworlds"
   | "wikimedia"
   | "smithsonian"
+  | "objaverse"
   | "cmu-mocap"
   | "makehuman";
 
@@ -133,6 +134,7 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
   "3d-api.si.edu",
+  "api.sketchfab.com",
   "www.makehumancommunity.org",
   "files.makehumancommunity.org",
   "static.makehumancommunity.org",
@@ -1042,6 +1044,16 @@ export class AssetBridge {
     { fetchedAt: number; hits: Array<AssetSearchHit & { glbUrl: string }> }
   >();
   private readonly smithsonianUrlById = new Map<string, { title: string; glbUrl: string }>();
+  private objaversePathIndex: Record<string, string> | null = null;
+  private objaverseIndexLoadPromise: Promise<Record<string, string>> | null = null;
+  private readonly objaverseQueryCache = new Map<
+    string,
+    { fetchedAt: number; hits: AssetSearchHit[] }
+  >();
+  private readonly objaverseMetaById = new Map<
+    string,
+    { name: string; license: string; attribution: string; thumbnailUrl?: string; polycount?: number }
+  >();
 
   constructor(rootDir: string) {
     this.cacheRoot = path.join(rootDir, ".tornus-cache", "assets");
@@ -1082,6 +1094,13 @@ export class AssetBridge {
         name: "Smithsonian Open Access 3D (CC0 Museum-Scanned GLB Models)",
         kinds: ["model"],
         license: "CC0 1.0 Public Domain",
+        requiresKey: false,
+      },
+      {
+        id: "objaverse",
+        name: "Objaverse Open 3D Archive (798,000+ Creative Commons Artist PBR GLB Models, Zero API Key)",
+        kinds: ["model"],
+        license: "CC0 / CC-BY / CC-BY-SA (attribution included)",
         requiresKey: false,
       },
       {
@@ -1239,6 +1258,12 @@ export class AssetBridge {
       return this.searchSmithsonianModels(cleanQuery || "helmet", clampedLimit);
     }
 
+    if (kind === "model" && provider === "objaverse") {
+      return this.searchObjaverseModels(cleanQuery || "helmet", clampedLimit, {
+        maxPolycount: opts?.maxPolycount,
+      });
+    }
+
     if (kind === "texture" && provider === "ambientcg") {
       return this.searchAmbientCgTextures(cleanQuery || "stone", clampedLimit);
     }
@@ -1298,7 +1323,25 @@ export class AssetBridge {
       }
     }
 
-    // When Poly Haven has weak/no 3D model hits on historical/museum queries, supplement from Smithsonian Open Access 3D (CC0)!
+    // When Poly Haven has weak/no 3D model hits on auto queries, supplement from Objaverse (798k CC GLBs, zero API key!)
+    if (
+      kind === "model" &&
+      provider === "auto" &&
+      cleanQuery &&
+      (hits.length === 0 || (hits[0]?.score ?? 0) < 38)
+    ) {
+      try {
+        const obvHits = await this.searchObjaverseModels(cleanQuery, clampedLimit, {
+          maxPolycount: maxPoly,
+        });
+        hits.push(...obvHits);
+        hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
+      } catch {
+        // Non-fatal if Sketchfab search or HuggingFace Objaverse index is momentarily unreachable
+      }
+    }
+
+    // Also supplement from Smithsonian Open Access 3D (CC0) on museum/historical queries when still sparse
     if (
       kind === "model" &&
       provider === "auto" &&
@@ -1856,6 +1899,14 @@ export class AssetBridge {
       return this.resolveSmithsonianModel(opts.id, opts.query);
     }
 
+    if (
+      kind === "model" &&
+      (opts.provider === "objaverse" ||
+        ((!opts.provider || opts.provider === "auto") && /^[a-f0-9]{32}$/i.test((opts.id ?? "").trim())))
+    ) {
+      return this.resolveObjaverseModel(opts.id, opts.query, { maxPolycount: opts.maxPolycount });
+    }
+
     if (kind === "texture" && opts.provider === "ambientcg") {
       let acgId = (opts.id ?? "").trim();
       if (!acgId) {
@@ -1902,6 +1953,9 @@ export class AssetBridge {
       if (meta.provider === "smithsonian" && kind === "model") {
         return this.resolveSmithsonianModel(meta.id, opts.query);
       }
+      if (meta.provider === "objaverse" && kind === "model") {
+        return this.resolveObjaverseModel(meta.id, opts.query, { maxPolycount: opts.maxPolycount });
+      }
       if (meta.provider === "paintedworlds" && kind === "texture") {
         return this.resolvePaintedWorldsTexture(meta.id, resolution);
       }
@@ -1917,6 +1971,12 @@ export class AssetBridge {
         meta = hits[0];
         if (meta.provider === "ambientcg" && kind === "texture") {
           return this.resolveAmbientCgTexture(meta.id, resolution);
+        }
+        if (meta.provider === "objaverse" && kind === "model") {
+          return this.resolveObjaverseModel(meta.id, opts.query, { maxPolycount: opts.maxPolycount });
+        }
+        if (meta.provider === "smithsonian" && kind === "model") {
+          return this.resolveSmithsonianModel(meta.id, opts.query);
         }
         if (meta.provider === "paintedworlds" && kind === "texture") {
           return this.resolvePaintedWorldsTexture(meta.id, resolution);
@@ -2696,6 +2756,249 @@ export class AssetBridge {
       resolution: "1k",
       license: "CC0 1.0 Public Domain",
       attribution: `Smithsonian Open Access 3D — ${info.title} (CC0)`,
+      cached: dl.fromCache,
+      resolvedAt: new Date().toISOString(),
+      urls: { gltf: this.toPublicFileUrl(dl.relPath) },
+      files: [dl.relPath],
+      totalBytes: dl.bytes,
+    };
+  }
+
+  /**
+   * Load and memory-cache the Allen Institute for AI Objaverse 1.0 UID -> GLB path index
+   * (`huggingface.co/datasets/allenai/objaverse/resolve/main/object-paths.json.gz`, 798,759 CC `.glb` models, zero API key!).
+   */
+  private async getObjaverseIndex(): Promise<Record<string, string>> {
+    if (this.objaversePathIndex) return this.objaversePathIndex;
+    if (this.objaverseIndexLoadPromise) return this.objaverseIndexLoadPromise;
+
+    this.objaverseIndexLoadPromise = (async () => {
+      const diskPath = resolveSafeCachePath(this.cacheRoot, "objaverse/object-paths.json.gz");
+      if (!fs.existsSync(diskPath) || fs.statSync(diskPath).size < 1024) {
+        const indexUrl = "https://huggingface.co/datasets/allenai/objaverse/resolve/main/object-paths.json.gz";
+        assertAllowedUpstreamUrl(indexUrl);
+        const resp = await fetch(indexUrl, {
+          headers: { "User-Agent": USER_AGENT },
+          redirect: "follow",
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!resp.ok) {
+          throw new Error(`Objaverse index fetch failed (${resp.status})`);
+        }
+        if (resp.url) assertAllowedUpstreamUrl(resp.url);
+        const gzBuf = Buffer.from(await resp.arrayBuffer());
+        if (gzBuf.byteLength > MAX_ASSET_FILE_BYTES) {
+          throw new Error(`Objaverse index exceeds ${MAX_ASSET_FILE_BYTES} byte safety cap.`);
+        }
+        fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+        const tmp = `${diskPath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, gzBuf);
+        fs.renameSync(tmp, diskPath);
+      }
+
+      const rawGz = fs.readFileSync(diskPath);
+      const rawJson =
+        rawGz.length >= 2 && rawGz[0] === 0x1f && rawGz[1] === 0x8b
+          ? zlib.gunzipSync(rawGz).toString("utf-8")
+          : rawGz.toString("utf-8");
+      const parsed = JSON.parse(rawJson) as Record<string, string>;
+      this.objaversePathIndex = parsed;
+      return parsed;
+    })();
+
+    try {
+      return await this.objaverseIndexLoadPromise;
+    } catch (err) {
+      this.objaverseIndexLoadPromise = null;
+      throw err;
+    }
+  }
+
+  /**
+   * Search Objaverse's 798,759 open Creative Commons artist `.glb` models with ZERO API keys:
+   * queries Sketchfab's open public `/v3/search` metadata index and intersects results against
+   * the local/HuggingFace `allenai/objaverse` `.glb` archive!
+   */
+  private async searchObjaverseModels(
+    query: string,
+    limit: number,
+    opts?: { maxPolycount?: number }
+  ): Promise<AssetSearchHit[]> {
+    const clean = query.trim().slice(0, 100);
+    if (!clean) return [];
+    const maxPoly =
+      typeof opts?.maxPolycount === "number" && opts.maxPolycount > 0 ? opts.maxPolycount : 120_000;
+    const cacheKey = `${clean.toLowerCase()}::${limit}::${maxPoly}`;
+    const cached = this.objaverseQueryCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 30 * 60_000) {
+      return cached.hits.slice(0, limit);
+    }
+
+    const [index, resp] = await Promise.all([
+      this.getObjaverseIndex(),
+      (async () => {
+        const searchUrl =
+          `https://api.sketchfab.com/v3/search?type=models&downloadable=true&licenses=cc0,by,by-sa,by-nc` +
+          `&q=${encodeURIComponent(clean)}&count=24`;
+        assertAllowedUpstreamUrl(searchUrl);
+        return fetch(searchUrl, {
+          headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+          signal: AbortSignal.timeout(12_000),
+        });
+      })(),
+    ]);
+
+    if (!resp.ok) {
+      throw new Error(`Objaverse metadata search failed (${resp.status})`);
+    }
+    const json = (await resp.json()) as {
+      results?: Array<{
+        uid?: string;
+        name?: string;
+        description?: string;
+        faceCount?: number;
+        vertexCount?: number;
+        isAgeRestricted?: boolean;
+        likeCount?: number;
+        viewCount?: number;
+        license?: { label?: string; slug?: string };
+        user?: { displayName?: string; username?: string };
+        tags?: Array<{ name?: string; slug?: string }>;
+        categories?: Array<{ name?: string; slug?: string }>;
+        thumbnails?: { images?: Array<{ url?: string; width?: number }> };
+      }>;
+    };
+
+    const tokens = tokenizeQuery(clean);
+    const wantsPackOrScene = /\b(pack|set|collection|scene|diorama|kit|statue|bust|sculpture|character|full)\b/i.test(clean);
+    const hits: AssetSearchHit[] = [];
+
+    for (const [rankIdx, item] of (json.results ?? []).entries()) {
+      const uid = String(item.uid ?? "").trim().toLowerCase();
+      if (!/^[a-f0-9]{32}$/.test(uid)) continue;
+      if (!index[uid]) continue; // Must exist in open HuggingFace Objaverse `.glb` archive!
+      if (item.isAgeRestricted) continue;
+
+      const name = String(item.name ?? uid).trim();
+      const desc = String(item.description ?? "").trim().slice(0, 220);
+      const tags = (item.tags ?? []).map((t) => String(t.name ?? t.slug ?? "").trim()).filter(Boolean);
+      const categories = (item.categories ?? []).map((c) => String(c.name ?? c.slug ?? "").trim()).filter(Boolean);
+      const hay = `${name} ${tags.join(" ")} ${categories.join(" ")} ${desc}`;
+      if (MH_NSFW_DENY_RE.test(hay)) continue;
+
+      const faces = typeof item.faceCount === "number" ? item.faceCount : undefined;
+      if (faces !== undefined && (faces > maxPoly || (faces > 0 && faces < 60))) continue;
+
+      const nameLow = name.toLowerCase();
+      const tagsLow = tags.map((t) => t.toLowerCase());
+      const nameWords = new Set(nameLow.replace(/[^a-z0-9]+/g, " ").split(/\s+/).filter(Boolean));
+
+      let score = Math.max(12, 34 - rankIdx * 1.0);
+      let matchedTokens = 0;
+      for (const tok of tokens) {
+        if (nameWords.has(tok) || (tok.endsWith("s") && nameWords.has(tok.slice(0, -1)))) {
+          score += 24;
+          matchedTokens++;
+        } else if (nameLow.includes(tok)) {
+          score += 15;
+          matchedTokens++;
+        } else if (tagsLow.some((t) => t.includes(tok))) {
+          score += 10;
+          matchedTokens++;
+        }
+      }
+      if (tokens.length > 1 && matchedTokens === tokens.length) {
+        score += 18;
+      }
+
+      // Prefer real-time crisp hero polycounts (1k..35k faces) and open CC0/CC-BY licenses
+      if (faces !== undefined) {
+        if (faces >= 1_000 && faces <= 35_000) score += 10;
+        else if (faces > 60_000) score -= 8;
+      }
+      const licSlug = String(item.license?.slug ?? "").toLowerCase();
+      const licLabel = String(item.license?.label ?? "CC-BY 4.0").trim();
+      if (licSlug === "cc0" || licLabel.toLowerCase().includes("cc0")) score += 8;
+      else if (licSlug === "by") score += 4;
+
+      if (!wantsPackOrScene && /\b(pack|collection|diorama|scene|kit|statue|bust|sculpture|mannequin|wip|untextured|test|scan)\b/i.test(nameLow)) {
+        score -= 22;
+      }
+
+      const author = String(item.user?.displayName || item.user?.username || "Sketchfab / Objaverse Artist").trim();
+      const attribution = `Objaverse / ${author} — "${name}" (${licLabel})`;
+      const thumbs = (item.thumbnails?.images ?? []).filter((im) => typeof im.url === "string");
+      thumbs.sort((a, b) => Math.abs((a.width ?? 0) - 512) - Math.abs((b.width ?? 0) - 512));
+      const thumbnailUrl = thumbs[0]?.url;
+
+      this.objaverseMetaById.set(uid, {
+        name,
+        license: licLabel,
+        attribution,
+        thumbnailUrl,
+        polycount: faces,
+      });
+
+      hits.push({
+        id: uid,
+        provider: "objaverse",
+        kind: "model",
+        name,
+        description: desc || `Objaverse CC artist 3D GLB model (${faces ? `${faces.toLocaleString()} faces` : "standard GLB"})`,
+        tags: [...new Set([...tags, "objaverse", "glb"])],
+        categories: categories.length > 0 ? categories : ["objaverse", "3d-model"],
+        license: licLabel,
+        attribution,
+        thumbnailUrl,
+        polycount: faces,
+        downloadCount: item.likeCount ?? item.viewCount,
+        score: Number(score.toFixed(2)),
+      });
+    }
+
+    hits.sort((a, b) => b.score - a.score || (b.downloadCount ?? 0) - (a.downloadCount ?? 0));
+    this.objaverseQueryCache.set(cacheKey, { fetchedAt: Date.now(), hits });
+    return hits.slice(0, limit);
+  }
+
+  private async resolveObjaverseModel(
+    id?: string,
+    query?: string,
+    opts?: { maxPolycount?: number }
+  ): Promise<ResolvedAssetBundle> {
+    let uid = (id ?? "").trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(uid)) {
+      const q = (query ?? id ?? "").trim();
+      if (!q) throw new Error("Provide 'id' (32-hex Objaverse UID) or 'query' to resolve an Objaverse 3D model.");
+      const hits = await this.searchObjaverseModels(q, 5, opts);
+      if (hits.length === 0) throw new Error(`No Objaverse CC 3D GLB models matched "${q}".`);
+      uid = hits[0].id;
+    }
+
+    const index = await this.getObjaverseIndex();
+    const relGlb = index[uid];
+    if (!relGlb || relGlb.includes("..") || !relGlb.endsWith(".glb")) {
+      throw new Error(`Objaverse UID "${uid}" is not present in the open Objaverse archive.`);
+    }
+
+    const glbUrl = `https://huggingface.co/datasets/allenai/objaverse/resolve/main/${relGlb.replace(/^\/+/, "")}`;
+    const dl = await this.downloadToCache(glbUrl, `objaverse/${uid}/model.glb`);
+    const absPath = resolveSafeCachePath(this.cacheRoot, dl.relPath);
+    const buf = fs.readFileSync(absPath);
+    if (buf.byteLength < 20 || buf.readUInt32LE(0) !== 0x46546c67) {
+      fs.unlinkSync(absPath);
+      throw new Error(`Downloaded Objaverse asset "${uid}" is not a valid binary glTF 2.0 (.glb).`);
+    }
+
+    const meta = this.objaverseMetaById.get(uid);
+    return {
+      id: uid,
+      provider: "objaverse",
+      kind: "model",
+      name: meta?.name ?? `Objaverse Model ${uid.slice(0, 8)}`,
+      resolution: "1k",
+      license: meta?.license ?? "Creative Commons (Objaverse)",
+      attribution: meta?.attribution ?? `Objaverse / AllenAI Open 3D Archive (${uid})`,
       cached: dl.fromCache,
       resolvedAt: new Date().toISOString(),
       urls: { gltf: this.toPublicFileUrl(dl.relPath) },

@@ -156,7 +156,8 @@ const line = await fetch("/api/npc/speak", {
 Match geometry strategy to subject class — **zero custom asset hosting required**:
 
 - **Architectural / structural geometry** (forts, walls, plazas, roads, dams, terrain): engine polygons + real photographed PBR materials (`POST /api/tornus/assets/resolve`, Poly Haven + AmbientCG CC0).
-- **Tier-2 Open CC0 Scanned & Community Assets**:
+- **Tier-2 Open CC0 / Creative Commons Scanned & Community Assets (Zero API Keys, Zero Self-Hosting):**
+  - **Objaverse Open 3D Archive (798,000+ Creative Commons artist PBR `.glb` models, zero API key):** `GET /api/tornus/assets/search?q=roman+helmet&kind=model&provider=objaverse&maxPolycount=40000` or `POST /api/tornus/assets/resolve` with `{ query, kind: "model", provider: "objaverse" }`. Also automatically supplements `provider: "auto"` 3D model searches when Poly Haven lacks a match, and automatically mounts sculpted PBR helmets & sidearms onto character skeleton bones via `engine/glbRigMount.ts`!
   - **Poly Haven & AmbientCG CC0:** `GET /api/tornus/assets/search?q=shrub&kind=model&maxPolycount=150000` (enforce `maxPolycount <= 150000` for laptop GPU safety; use Layer-1 `runtime.foliage.createTree` for full trees + light Poly Haven shrubs/ferns/rocks).
   - **Smithsonian Open Access 3D CC0:** `GET /api/tornus/assets/search?q=roman+bust&kind=model&provider=smithsonian` or `POST /api/tornus/assets/resolve` with `{ query, kind: "model", provider: "smithsonian" }` for zero-auth CC0 museum `.glb` scans (statues, busts, pottery, relics, fossils).
   - **MakeHuman Community CC0 (SFW-filtered `.mhclo` / UV skins / hair / footwear):** `GET /api/tornus/character/community/search?q=boots&type=clothes` and `POST /api/tornus/character/community/resolve` with `{ id }`, or pass `communityAssets: { skinId, hairId, clothesIds }` directly into `POST /api/tornus/character/compile`.

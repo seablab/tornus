@@ -258,17 +258,17 @@ export function classifyGeometryIntent(instruction: string): GeometryIntentPlan 
   }
   if (organicSubjects.length > 0) {
     guidanceParts.push(
-      `ORGANIC / SCANNED (${organicSubjects.slice(0, 4).join(", ")}): NEVER build cylinder-stick trees or sphere/cone foliage lollipops! Use Layer-1 \`runtime.foliage.createTree({ species, height, lod: 2 })\` for trees, lightweight Poly Haven CC0 (\`maxPolycount <= 150000\` for laptop GPU safety, e.g. shrubs/ferns/rocks), and Smithsonian Open Access 3D CC0 (\`provider: "smithsonian"\`) for historical sculptures/artifacts.`
+      `ORGANIC / SCANNED (${organicSubjects.slice(0, 4).join(", ")}): NEVER build cylinder-stick trees or sphere/cone foliage lollipops! Use Layer-1 \`runtime.foliage.createTree({ species, height, lod: 2 })\` for trees, lightweight Poly Haven CC0 (\`maxPolycount <= 150000\` for laptop GPU safety, e.g. shrubs/ferns/rocks), Objaverse open 798k CC GLBs (\`provider: "objaverse"\`, zero API key), and Smithsonian Open Access 3D CC0 (\`provider: "smithsonian"\`) for historical sculptures/artifacts.`
     );
   }
   if (humanSubjects.length > 0) {
     guidanceParts.push(
-      `HUMAN CHARACTERS (${humanSubjects.slice(0, 4).join(", ")}): NEVER assemble people from capsules, boxes, or pinched math tubes! Use Layer-1 \`runtime.createHumanoid(...)\` (Mode 1) or \`POST /api/tornus/character/compile\` (Mode 2/3, backed by MakeHuman CC0 sculpted body-conformal meshes + MakeHuman Community CC0 \`.mhclo\` garments/hair/boots/UV skins via \`/api/tornus/character/community/*\`).`
+      `HUMAN CHARACTERS (${humanSubjects.slice(0, 4).join(", ")}): NEVER assemble people from capsules, boxes, or pinched math tubes! Use Layer-1 \`runtime.createHumanoid(...)\` (Mode 1) or \`POST /api/tornus/character/compile\` (Mode 2/3, backed by MakeHuman CC0 sculpted body-conformal meshes + MakeHuman Community CC0 \`.mhclo\` garments/hair/boots/UV skins + zero-key Objaverse artist PBR helmets/sidearms).`
     );
   }
   if (bespokeSubjects.length > 0) {
     guidanceParts.push(
-      `BESPOKE SCULPTED HEROES (${bespokeSubjects.slice(0, 4).join(", ")}): check Tier-2 open CC0 catalogs first (Poly Haven / Smithsonian \`provider: "smithsonian"\`); for unique animals, creatures, custom period armor, or sculpted vehicles absent from Tier-2 catalogs, check \`GET /api/tornus/assets/generate-3d/status\` and call Tier-3 \`POST /api/tornus/assets/generate-3d\` (passing any pre-fetched Wikimedia \`referenceImageUrl\`).`
+      `BESPOKE SCULPTED HEROES (${bespokeSubjects.slice(0, 4).join(", ")}): check Tier-2 zero-key open catalogs first — Objaverse 798k CC GLB library (\`provider: "objaverse"\`, zero API key!), Poly Haven CC0, and Smithsonian (\`provider: "smithsonian"\`); for unique animals, creatures, or bespoke heroes absent from Tier-2 catalogs, check \`GET /api/tornus/assets/generate-3d/status\` and call Tier-3 \`POST /api/tornus/assets/generate-3d\` (passing any pre-fetched Wikimedia \`referenceImageUrl\`).`
     );
   }
 

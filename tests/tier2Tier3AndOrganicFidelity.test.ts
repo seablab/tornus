@@ -27,6 +27,11 @@ import {
   createXpbdClothState,
   stepXpbdCloth,
 } from "../engine/clothSolver";
+import {
+  mountGlbHelmetToHead,
+  mountGlbSidearmToHip,
+  parseGlb20Meshes,
+} from "../engine/glbRigMount";
 import { TornusMesh3dGenerator } from "../engine/meshGenerator";
 import { decimatePrimitiveForLod } from "../engine/meshLod";
 import {
@@ -937,4 +942,159 @@ test("Universal Object Realism, XPBD Cloth Drape, Silhouette LOD Decimation & Ti
   } finally {
     fs.rmSync(tmpHf, { recursive: true, force: true });
   }
+});
+
+test("Zero-key Objaverse 798k GLB provider + universal GLB parser/bone-mounter + ankle/belt/sandal invariants", async () => {
+  // 1. SSRF allowlist & zero-key provider registration for Objaverse + Sketchfab public search index
+  assert.equal(
+    assertAllowedUpstreamUrl("https://api.sketchfab.com/v3/search?type=models&q=roman+helmet").hostname,
+    "api.sketchfab.com"
+  );
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-obv-"));
+  try {
+    const bridge = new AssetBridge(tmpDir);
+    const providers = bridge.getProviders();
+    assert.ok(
+      providers.some((p) => p.id === "objaverse" && p.requiresKey === false && p.kinds.includes("model")),
+      "Expected zero-key 'objaverse' 3D model provider in AssetBridge.getProviders()"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2. Universal pure-Node GLB parser + helmet/sidearm bone-mounter on synthetic multi-cluster GLB with embedded JPEG
+  const makeBoxGlb = (boxes: Array<{ min: [number, number, number]; max: [number, number, number] }>, includeJpeg = true): Buffer => {
+    const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0xff, 0xd9]);
+    const binParts: Buffer[] = [];
+    let binOff = 0;
+    const bufferViews: any[] = [];
+    const accessors: any[] = [];
+    const addBv = (buf: Buffer, target?: number) => {
+      const pad = (4 - (binOff % 4)) % 4;
+      if (pad) { binParts.push(Buffer.alloc(pad)); binOff += pad; }
+      const idx = bufferViews.length;
+      bufferViews.push({ buffer: 0, byteOffset: binOff, byteLength: buf.length, ...(target ? { target } : {}) });
+      binParts.push(buf);
+      binOff += buf.length;
+      return idx;
+    };
+    const imgBv = includeJpeg ? addBv(tinyJpeg) : -1;
+    const meshes: any[] = [];
+    const nodes: any[] = [];
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const [x0, y0, z0] = boxes[bi].min;
+      const [x1, y1, z1] = boxes[bi].max;
+      const pos = new Float32Array([
+        x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
+        x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+      ]);
+      const uv = new Float32Array(16);
+      const idx = new Uint16Array([
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6,
+        0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+      ]);
+      const pAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(pos.buffer), 34962), componentType: 5126, count: 8, type: "VEC3", min: [x0, y0, z0], max: [x1, y1, z1] });
+      const uAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(uv.buffer), 34962), componentType: 5126, count: 8, type: "VEC2" });
+      const iAcc = accessors.length;
+      accessors.push({ bufferView: addBv(Buffer.from(idx.buffer), 34963), componentType: 5123, count: idx.length, type: "SCALAR" });
+      meshes.push({ name: `part_${bi}`, primitives: [{ attributes: { POSITION: pAcc, TEXCOORD_0: uAcc }, indices: iAcc, material: 0 }] });
+      nodes.push({ name: `node_${bi}`, mesh: bi });
+    }
+    const binPad = (4 - (binOff % 4)) % 4;
+    if (binPad) { binParts.push(Buffer.alloc(binPad)); binOff += binPad; }
+    const bin = Buffer.concat(binParts, binOff);
+    const gltf: any = {
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: nodes.map((_, i) => i) }],
+      nodes,
+      meshes,
+      materials: [{
+        name: "mat0",
+        pbrMetallicRoughness: {
+          baseColorFactor: [1, 1, 1, 1],
+          ...(includeJpeg ? { baseColorTexture: { index: 0 } } : {}),
+        },
+      }],
+      ...(includeJpeg ? { images: [{ bufferView: imgBv, mimeType: "image/jpeg" }], textures: [{ source: 0 }] } : {}),
+      accessors,
+      bufferViews,
+      buffers: [{ byteLength: bin.length }],
+    };
+    let json = Buffer.from(JSON.stringify(gltf), "utf-8");
+    const jPad = (4 - (json.length % 4)) % 4;
+    if (jPad) json = Buffer.concat([json, Buffer.alloc(jPad, 0x20)]);
+    const total = 12 + 8 + json.length + 8 + bin.length;
+    const out = Buffer.alloc(total);
+    out.writeUInt32LE(0x46546c67, 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(total, 8);
+    out.writeUInt32LE(json.length, 12); out.writeUInt32LE(0x4e4f534a, 16); json.copy(out, 20);
+    out.writeUInt32LE(bin.length, 20 + json.length); out.writeUInt32LE(0x004e4942, 24 + json.length); bin.copy(out, 28 + json.length);
+    return out;
+  };
+
+  // Synthetic 2-cluster side-by-side sword + scabbard turntable GLB -> auto-resheathes and mounts outboard of hip!
+  const sidearmGlb = makeBoxGlb([
+    { min: [-0.30, -0.90, -0.02], max: [-0.14, 0.48, 0.02] }, // scabbard at X=-0.22
+    { min: [0.22, -0.82, -0.04], max: [0.36, 0.96, 0.04] },   // sword + hilt at X=+0.29
+  ]);
+  const parsedSidearm = parseGlb20Meshes(sidearmGlb);
+  assert.equal(parsedSidearm.ok, true);
+  assert.equal(parsedSidearm.texturedPrimitives, 2);
+  assert.equal(parsedSidearm.primitives[0].baseColorMime, "image/jpeg");
+
+  const mountedSword = mountGlbSidearmToHip(sidearmGlb, {
+    pelvisBoneIndex: 1,
+    side: "left",
+    hipOuterX: 0.19,
+    pelvisY: 0.96,
+    pelvisZ: 0.0,
+    targetLengthMeters: 0.66,
+    heightScale: 1.0,
+  });
+  assert.equal(mountedSword.ok, true);
+  assert.equal(mountedSword.resheathed, true, "Expected side-by-side sword+scabbard to auto-resheathe");
+  let minSwordX = Infinity;
+  for (const p of mountedSword.primitives) {
+    assert.equal(p.baseColorMime, "image/jpeg");
+    for (let i = 0; i < p.pos.length; i += 3) minSwordX = Math.min(minSwordX, p.pos[i]);
+  }
+  assert.ok(minSwordX >= 0.194, `Expected sidearm strictly outboard of hipOuterX=0.19, got minX=${minSwordX}`);
+
+  // Synthetic open-face helmet GLB -> mounts cleanly above eye level on head bone!
+  const helmetGlb = makeBoxGlb([
+    { min: [-0.12, 0.02, -0.14], max: [0.12, 0.16, 0.12] },   // upper dome
+    { min: [-0.12, -0.10, -0.16], max: [0.12, 0.02, -0.06] }, // solid rear neck-guard (-Z)
+  ]);
+  const mountedHelm = mountGlbHelmetToHead(helmetGlb, {
+    headBoneIndex: 6,
+    skullMinX: -0.08,
+    skullMaxX: 0.08,
+    skullMinZ: -0.095,
+    skullForeheadZ: 0.105,
+    skullEyeY: 1.655,
+    skullCrownY: 1.775,
+    skullChinY: 1.545,
+    heightScale: 1.0,
+  });
+  assert.equal(mountedHelm.ok, true);
+  assert.ok(mountedHelm.browRimY >= 1.68, `Expected helmet brow rim cleanly above eyes (1.655), got ${mountedHelm.browRimY}`);
+  assert.equal(mountedHelm.primitives[0].joints[0], 6, "Expected helmet rigid-bound to head bone (6)");
+
+  // 3. Offline Roman Legionary compiled GLB verifies body-conformal sandals + snug waist belt + valid GLB
+  const compiler = new TornusCharacterCompiler(REPO_ROOT);
+  const leg = await compiler.compile({
+    name: "Gaius Conformal Test",
+    role: "Roman Legionary",
+    gender: "male",
+    offlineOnly: true,
+    animations: ["idle"],
+  });
+  assert.equal(leg.ok, true);
+  assert.equal(leg.fidelityAudit?.passed, true, `Expected clean audit, got: ${leg.fidelityAudit?.issues.join("; ")}`);
+  assert.ok(leg.materialNames.includes("footwear_strapped_sandals"));
+  assert.ok(leg.materialNames.includes("military_leather_belt"));
+  assert.equal(validateGlb20(fs.readFileSync(leg.diskPath)).valid, true);
 });
