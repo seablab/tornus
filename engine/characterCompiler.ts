@@ -3444,8 +3444,8 @@ function appendDrapedNeckScarf(pb: PrimitiveBuilder, body: MorphedMakeHumanBody)
         const rawPx = st * rad;
         const maxSideX =
           frontMask > 0.25
-            ? (0.073 + 0.008 * smoothstep(neckY - 0.015 * sH, neckY + 0.020 * sH, py)) * sH
-            : (0.077 + 0.016 * smoothstep(neckY - 0.015 * sH, neckY + 0.020 * sH, py)) * sH;
+            ? (0.072 + 0.006 * smoothstep(neckY - 0.015 * sH, neckY + 0.020 * sH, py)) * sH
+            : (0.075 + 0.008 * smoothstep(neckY - 0.015 * sH, neckY + 0.020 * sH, py)) * sH;
         const px = clamp(rawPx, -maxSideX, maxSideX);
         const pz = nCz + ct * rad;
         const nl = Math.hypot(st, cp.nUpBias, ct) || 1;
@@ -5036,7 +5036,8 @@ function appendDrapedCloak(
   cloakPrim: PrimitiveBuilder,
   trimPrim: PrimitiveBuilder,
   body: MorphedMakeHumanBody,
-  outerBackMinZ?: number
+  outerBackMinZ?: number,
+  skipFrontBrooches = false
 ): void {
   const { boneWorldPos: wp, torsoProfile: tp, sH } = body;
   const bIdx = (n: UniversalBoneName) => UNIVERSAL_SKELETON_BONES.indexOf(n);
@@ -5094,19 +5095,23 @@ function appendDrapedCloak(
     }
   }
 
-  // Twin brass circular cloak clasps (fibulae) seated FLUSH on the front bronze shoulder straps!
-  const broochY = topY - 0.024 * sH;
-  for (const sign of [-1, 1] as const) {
-    const th = sign * 0.56;
-    const rChest = contour.sampleR(broochY, th) + 0.018 * sH;
-    appendEllipsoid(
-      trimPrim,
-      [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest],
-      0.014 * sH,
-      0.014 * sH,
-      0.007 * sH,
-      sp3Idx
-    );
+  // Twin brass circular cloak clasps (fibulae) placed on the actual shoulder straps (`±0.78 rad`),
+  // skipped when an artist-sculpted cuirass already provides its own front shoulder-strap clasps
+  // (preventing stray gold buttons from poking out beneath the throat focale scarf!)
+  if (!skipFrontBrooches) {
+    const broochY = topY - 0.024 * sH;
+    for (const sign of [-1, 1] as const) {
+      const th = sign * 0.78;
+      const rChest = contour.sampleR(broochY, th) + 0.018 * sH;
+      appendEllipsoid(
+        trimPrim,
+        [Math.sin(th) * rChest, broochY, contour.cz + Math.cos(th) * rChest],
+        0.013 * sH,
+        0.013 * sH,
+        0.006 * sH,
+        sp3Idx
+      );
+    }
   }
 }
 
@@ -5630,30 +5635,49 @@ function appendVolumetricHorsehairCrest(
   const crestZ = crownCenterZ;
   const [j, w] = normalizeWeights(headIdx, 1);
 
-  // Arch pivot sits cleanly inside the helmet dome so the crest box hugs the helmet curvature seamlessly!
-  const archR = (transverse ? Math.max(bowlRx, 0.092 * sH) : Math.max(bowlRz, 0.105 * sH)) * 1.04;
-  const pivotY = crownTopY - archR + 0.016 * sH;
+  // Historical Vindonissa / Imperial Gallic centurion crest elevation:
+  // A visible forged-bronze crest-holder (`furca`: flanged crown socket + vertical pedestal stem + twin Y-fork prongs)
+  // elevates the curved bronze crest trough cleanly `~5.2 cm` above the helmet skull crown (`3.0 cm` for longitudinal)!
+  const archR = (transverse ? Math.max(bowlRx, 0.095 * sH) * 1.24 : Math.max(bowlRz, 0.105 * sH) * 1.14);
+  const crestLift = (transverse ? 0.050 : 0.030) * sH;
+  const boxInnerR = archR + 0.004 * sH;
+  const boxOuterR = archR + 0.020 * sH;
+  const pivotY = crownTopY + crestLift - boxInnerR;
 
-  // 1. Central forged bronze twist-lock stem (`furca`) anchoring the crest trough dead-center into the helmet dome apex
+  // 1. Historically authentic forged-bronze crest holder (`furca`):
+  //    (a) Flanged crown base socket seated flush into the helmet apex + tapered vertical pedestal stem rising cleanly
+  //        through the visible ~5.2 cm air gap to cradle the raised crest trough!
   appendLoftedTube(
     brassPrim,
     [
-      { center: [crestX, crownTopY - 0.014 * sH, crestZ], rx: 0.014 * sH, rz: 0.014 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [crestX, crownTopY + 0.002 * sH, crestZ], rx: 0.012 * sH, rz: 0.012 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [crestX, crownTopY + 0.014 * sH, crestZ], rx: 0.0085 * sH, rz: 0.0085 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
-      { center: [crestX, crownTopY + 0.025 * sH, crestZ], rx: 0.013 * sH, rz: 0.013 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY - 0.014 * sH, crestZ], rx: 0.016 * sH, rz: 0.016 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + 0.004 * sH, crestZ], rx: 0.015 * sH, rz: 0.015 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + 0.010 * sH, crestZ], rx: 0.0072 * sH, rz: 0.0072 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + crestLift * 0.68, crestZ], rx: 0.0056 * sH, rz: 0.0056 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
+      { center: [crestX, crownTopY + crestLift + 0.002 * sH, crestZ], rx: 0.0095 * sH, rz: 0.0095 * sH, boneA: headIdx, weightA: 1, boneB: 0, weightB: 0 },
     ],
     14,
     [0, 0, 1],
     false,
     true
   );
+  //    (b) Sculpted twin bronze Y-fork cradle prongs (`furca`) gripping the front/back (or left/right) flanks of the
+  //        crest box cleanly below its upper rim (never poking up into the horsehair)!
+  for (const forkSign of [-1, 1] as const) {
+    const forkStart: Vec3 = [crestX, crownTopY + crestLift * 0.62, crestZ];
+    const forkMid: Vec3 = transverse
+      ? [crestX, crownTopY + crestLift + 0.003 * sH, crestZ + forkSign * 0.013 * sH]
+      : [crestX + forkSign * 0.013 * sH, crownTopY + crestLift + 0.003 * sH, crestZ];
+    const forkTip: Vec3 = transverse
+      ? [crestX, crownTopY + crestLift + 0.012 * sH, crestZ + forkSign * 0.0135 * sH]
+      : [crestX + forkSign * 0.0135 * sH, crownTopY + crestLift + 0.012 * sH, crestZ];
+    appendCordSegment(brassPrim, forkStart, forkMid, 0.0040 * sH, headIdx);
+    appendCordSegment(brassPrim, forkMid, forkTip, 0.0034 * sH, headIdx);
+  }
 
   // 2. Solid closed curved bronze-trimmed crest trough (`capulus`) arching ear-to-ear (transverse) or front-to-back
   const boxSegs = 28;
-  const boxArcHalf = transverse ? 1.02 : 0.96; // ±58° ear-to-ear (~20 cm wide bronze trough)
-  const boxInnerR = archR + 0.004 * sH;
-  const boxOuterR = archR + 0.022 * sH;
+  const boxArcHalf = transverse ? 0.96 : 0.94; // ±55° ear-to-ear (~22 cm wide elevated bronze trough)
   const boxLoop: Array<{ r: number; t: number }> = [
     { r: boxInnerR, t: -0.012 * sH },
     { r: boxOuterR, t: -0.013 * sH },
@@ -7387,7 +7411,7 @@ function buildMakeHumanConformalCharacter(
 
       if (outfit.cloak !== "none" && !hasMhcloCloak) {
         const cloakPrim = makePrim("draped_shoulder_cloak", [1, 1, 1, 1], 0.02, 0.90, true, accentTex);
-        appendDrapedCloak(cloakPrim, trimPrim, body, cuirassBounds?.minZ);
+        appendDrapedCloak(cloakPrim, trimPrim, body, cuirassBounds?.minZ, Boolean(mountedCuirass && mountedCuirass.ok));
         const pinnedCloak = new Set<number>();
         const cvCount = cloakPrim.pos.length / 3;
         const cloakPinY = neckY - 0.08 * sH;
@@ -9294,7 +9318,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 68,
+      v: 70,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
