@@ -1636,4 +1636,48 @@ test("Seam-safe topological erosion, canonical head landmarks, anatomical finger
   assert.ok(badLandmarks.issues.some((i) => /brow offset/i.test(i)), "Expected high-perched helmet brow failure");
   assert.ok(badLandmarks.issues.some((i) => /chin beard/i.test(i)), "Expected mouth-gag beard failure");
   assert.ok(badLandmarks.issues.some((i) => /width ratio/i.test(i)), "Expected oversized helmet width ratio failure");
+
+  // 5. Rule 3 (UV-seam integrity) + Rule 2 (enclosed helmet hair occlusion) + Rule 4 (mature/gaunt persona biometrics)
+  const lincolnStyle = resolveCharacterStyleDefaults({
+    name: "Abraham Lincoln",
+    role: "1860s statesman",
+  });
+  assert.ok(lincolnStyle.age >= 0.72, `Expected mature age >= 0.72 for Lincoln, got ${lincolnStyle.age}`);
+  assert.ok(lincolnStyle.weight <= 0.30, `Expected gaunt weight <= 0.30 for Lincoln, got ${lincolnStyle.weight}`);
+  assert.equal(lincolnStyle.primaryColor, "#16171b", "Expected deep black 19th-century frock-coat palette");
+  assert.ok(
+    (lincoln.fidelityAudit?.maxSkinUvJump ?? 9) <= 0.22,
+    `Expected preserved skin UV seams (<= 0.22), got ${lincoln.fidelityAudit?.maxSkinUvJump}`
+  );
+  assert.equal(
+    openGuard.fidelityAudit?.helmetHairLeakCount,
+    0,
+    `Expected zero scalp hair vertices poking through enclosed helmet, got ${openGuard.fidelityAudit?.helmetHairLeakCount}`
+  );
+
+  // Mandatory FAILING control for collapsed skin UV seams (e.g. diagonal ankle seam stretch!)
+  const badUvSeam = auditCompiledCharacterFidelity({
+    style: lincolnStyle,
+    mhBody: null,
+    primitives: [
+      {
+        name: "skin",
+        baseColor: [1, 1, 1, 1],
+        metallic: 0,
+        roughness: 0.58,
+        pos: [0, 0, 0, 0.02, 0, 0, 0, 0.02, 0],
+        norm: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+        uv: [0.1, 0.1, 0.82, 0.78, 0.12, 0.11], // collapsed UV island seam jump ~0.99!
+        joints: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+        indices: [0, 1, 2],
+      },
+    ],
+    hasRigidArmorGeometry: false,
+    hasDrapedSkirt: false,
+    anachronismBlocked: [],
+  });
+  assert.equal(badUvSeam.passed, false, "Collapsed skin UV seam control MUST fail!");
+  assert.ok((badUvSeam.maxSkinUvJump ?? 0) > 0.5, "Expected large UV edge jump measured");
+  assert.ok(badUvSeam.issues.some((i) => /UV seam collapse/i.test(i)), "Expected explicit UV seam collapse issue");
 });

@@ -922,19 +922,20 @@ export function mountGlbHelmetToHead(
   // Seat the helmet brow rim directly on the anatomical brow ridge (~1.6 cm above eye center, ~1.2 cm lower than before)
   // so helmets rest naturally on the forehead instead of perching high on the upper skull!
   const targetBrowY = target.browRidgeY ?? (target.skullEyeY + 0.016 * sH);
-  const requiredDomeH = Math.max(0.096 * sH, target.skullCrownY - targetBrowY + 0.014 * sH);
+  // Guarantee >= 2.1 cm crown dome clearance above scalp vertex so hair/scalp NEVER pokes through helmet top!
+  const requiredDomeH = Math.max(0.104 * sH, target.skullCrownY - targetBrowY + 0.022 * sH);
 
-  // Tailored cranial sizing: size horizontal temple width snugly (~1.15x ear-free cranialRx) with independent
+  // Tailored cranial sizing: size horizontal temple width snugly (~1.16x ear-free cranialRx) with independent
   // vertical dome height so shallow bowls clear the scalp crown without inflating lateral width!
-  const scaleByWidth = (cranialRx * 1.15) / Math.max(1e-5, rawBowlRx);
-  const scaleByDepth = (skullDepth * 1.04) / rawBowlDepth;
-  const scaleXZ = Math.min(scaleByWidth * 1.05, Math.max(scaleByWidth * 0.96, scaleByDepth * 0.94));
+  const scaleByWidth = (cranialRx * 1.16) / Math.max(1e-5, rawBowlRx);
+  const scaleByDepth = (skullDepth * 1.06) / rawBowlDepth;
+  const scaleXZ = Math.min(scaleByWidth * 1.06, Math.max(scaleByWidth * 0.97, scaleByDepth * 0.95));
   const rawScaleY = requiredDomeH / rawDomeHeight;
-  const scaleY = Math.max(scaleXZ * 0.92, Math.min(scaleXZ * 1.18, rawScaleY));
+  const scaleY = Math.max(scaleXZ * 0.94, Math.min(scaleXZ * 1.24, rawScaleY));
 
-  // Transform all primitives cleanly onto MakeHuman's skull frame
+  // Transform all primitives cleanly onto MakeHuman's skull frame (+7 mm anterior clearance prevents forehead clipping!)
   const dstCenterX = 0;
-  const dstCenterZ = skullCenterZ + 0.002 * sH;
+  const dstCenterZ = skullCenterZ + 0.007 * sH;
 
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
@@ -1154,6 +1155,7 @@ export function mountGlbTorsoCuirass(
   primitives: MountedGlbPrimitive[];
   extractedFromFullSet: boolean;
   keptPrimitives: number;
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
 } {
   const parsed = parseGlb20Meshes(glb);
   if (!parsed.ok) {
@@ -1220,25 +1222,39 @@ export function mountGlbTorsoCuirass(
     rotateYInPlace(prims, Math.PI, b1.mid);
   }
 
-  // 4. Scale anatomically onto MakeHuman's actual torso bounds (strictly inboard of armholes, clearing chest cleanly!)
+  // 4. Scale anatomically onto MakeHuman's actual torso bounds:
+  //    Bottom edge sits cleanly ABOVE the leather waist belt (`pelvisY + 0.052*sH`) to prevent belt Z-fighting,
+  //    while chest/rib width provides crisp clearance over the underlying tunic!
   const b2 = computeCombinedBounds(prims);
   const sH = target.heightScale;
-  const dstBotY = target.pelvisY + 0.018 * sH;
-  const dstTopY = target.neckY - 0.018 * sH;
-  const dstH = Math.max(0.36 * sH, dstTopY - dstBotY);
-  const dstHalfX = Math.min(target.armholeHalfX * 1.14, target.chestHalfWidthX + 0.044 * sH);
-  const dstHalfZ = target.chestHalfDepthZ + 0.052 * sH;
+  const dstBotY = target.pelvisY + 0.052 * sH;
+  const dstTopY = target.neckY - 0.016 * sH;
+  const dstH = Math.max(0.35 * sH, dstTopY - dstBotY);
+  const dstHalfX = Math.min(target.armholeHalfX * 1.18, target.chestHalfWidthX + 0.048 * sH);
+  const dstHalfZ = target.chestHalfDepthZ + 0.056 * sH;
 
   const scaleX = (dstHalfX * 2) / Math.max(1e-5, b2.size[0]);
   const scaleY = dstH / Math.max(1e-5, b2.size[1]);
   const scaleZ = (dstHalfZ * 2) / Math.max(1e-5, b2.size[2]);
 
+  let outMinX = Infinity, outMaxX = -Infinity;
+  let outMinY = Infinity, outMaxY = -Infinity;
+  let outMinZ = Infinity, outMaxZ = -Infinity;
   for (const p of prims) {
     const vCount = Math.floor(p.pos.length / 3);
     for (let v = 0; v < vCount; v++) {
-      p.pos[v * 3] = (p.pos[v * 3] - b2.mid[0]) * scaleX;
-      p.pos[v * 3 + 1] = (p.pos[v * 3 + 1] - b2.min[1]) * scaleY + dstBotY;
-      p.pos[v * 3 + 2] = (p.pos[v * 3 + 2] - b2.mid[2]) * scaleZ + target.torsoCenterZ;
+      const mx = (p.pos[v * 3] - b2.mid[0]) * scaleX;
+      const my = (p.pos[v * 3 + 1] - b2.min[1]) * scaleY + dstBotY;
+      const mz = (p.pos[v * 3 + 2] - b2.mid[2]) * scaleZ + target.torsoCenterZ;
+      p.pos[v * 3] = mx;
+      p.pos[v * 3 + 1] = my;
+      p.pos[v * 3 + 2] = mz;
+      if (mx < outMinX) outMinX = mx;
+      if (mx > outMaxX) outMaxX = mx;
+      if (my < outMinY) outMinY = my;
+      if (my > outMaxY) outMaxY = my;
+      if (mz < outMinZ) outMinZ = mz;
+      if (mz > outMaxZ) outMaxZ = mz;
     }
   }
 
@@ -1298,6 +1314,9 @@ export function mountGlbTorsoCuirass(
     primitives: outPrims,
     extractedFromFullSet,
     keptPrimitives: outPrims.length,
+    ...(Number.isFinite(outMinX)
+      ? { bounds: { minX: outMinX, maxX: outMaxX, minY: outMinY, maxY: outMaxY, minZ: outMinZ, maxZ: outMaxZ } }
+      : {}),
   };
 }
 

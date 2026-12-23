@@ -393,11 +393,33 @@ const EQUIPMENT_OBJAVERSE_SPEC: Record<
   sniper_rifle: { query: "sniper rifle", targetLength: 1.12, axis: "forward" },
   silenced_pistol: { query: "silenced pistol handgun", targetLength: 0.36, axis: "forward" },
   pistol: { query: "9mm pistol handgun", targetLength: 0.24, axis: "forward" },
-  sword: { query: "medieval longsword", targetLength: 0.84, axis: "up" },
+  sword: { query: "medieval longsword", targetLength: 1.12, axis: "up" },
   flashlight: { query: "tactical flashlight", targetLength: 0.24, axis: "forward" },
   staff: { query: "wooden staff", targetLength: 1.72, axis: "up" },
   clipboard: { query: "clipboard", targetLength: 0.32, axis: "up" },
 };
+
+/**
+ * Derive era-appropriate Objaverse prop query & true physical scale directly from character role/name context
+ * (Rule 4: Roman guards hold a ~0.74m Roman gladius, samurai hold a ~1.02m katana, medieval knights hold a ~1.12m longsword!).
+ */
+function resolveEquipmentObjaverseSpec(
+  kind: Exclude<HumanoidEquipmentKind, "none">,
+  ctx?: { role?: string; name?: string }
+): { cacheKey: string; query: string; targetLength: number; axis: "forward" | "up" } {
+  const base = EQUIPMENT_OBJAVERSE_SPEC[kind];
+  if (kind === "sword") {
+    const hint = `${ctx?.role ?? ""} ${ctx?.name ?? ""}`.toLowerCase();
+    if (/\b(roman|centurion|legion|legionary|legionnaire|gladiator|greek|spartan|hoplite|ancient|segontium)\b/.test(hint)) {
+      return { cacheKey: "sword:roman", query: "roman gladius", targetLength: 0.74, axis: "up" };
+    }
+    if (/\b(samurai|shogun|ronin|katana|ninja|edo)\b/.test(hint)) {
+      return { cacheKey: "sword:katana", query: "katana sword", targetLength: 1.02, axis: "up" };
+    }
+    return { cacheKey: "sword:medieval", query: "medieval longsword", targetLength: 1.12, axis: "up" };
+  }
+  return { cacheKey: kind, ...base };
+}
 
 /**
  * Wrap a compiled `.glb` from Tornus's host-agnostic `/api/tornus/character/compile` endpoint into
@@ -603,66 +625,82 @@ async function compileUnifiedServerCharacterRig(params: {
 async function upgradeEquipmentWithObjaverseGlb(
   kind: Exclude<HumanoidEquipmentKind, "none">,
   equip: { group: THREE.Group; muzzle: THREE.Object3D; flash: THREE.Mesh },
-  isDisposed: () => boolean
+  isDisposed: () => boolean,
+  ctx?: { role?: string; name?: string }
 ): Promise<void> {
-  const spec = EQUIPMENT_OBJAVERSE_SPEC[kind];
+  const spec = resolveEquipmentObjaverseSpec(kind, ctx);
   if (!spec) return;
   try {
-    let cachedP = sharedEquipmentGlbCache.get(kind);
+    let cachedP = sharedEquipmentGlbCache.get(spec.cacheKey);
     if (!cachedP) {
       cachedP = (async () => {
-        const resp = await fetch("/api/tornus/assets/resolve", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: spec.query,
-            kind: "model",
-            provider: "objaverse",
-            maxPolycount: 15_000,
-          }),
-        });
-        if (!resp.ok) return null;
-        const bundle = (await resp.json()) as { urls?: { gltf?: string }; id?: string };
-        if (!bundle?.urls?.gltf) return null;
-        const gltf = await sharedCharacterGltfLoader.loadAsync(bundle.urls.gltf);
-        let raw: THREE.Object3D = gltf.scene;
-        raw.updateMatrixWorld(true);
-        let box = new THREE.Box3().setFromObject(raw);
-        let size = new THREE.Vector3();
-        let center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
-        let longest = Math.max(size.x, size.y, size.z);
-        if (!Number.isFinite(longest) || longest < 1e-4) return null;
-
-        // Guard against multi-weapon showcase packs (e.g., sword+scabbard side-by-side or 4-sword kits):
-        // if a loaded GLB is unusually wide relative to its length and has multiple mesh subtrees, isolate the single longest mesh!
-        const sortedDims = [size.x, size.y, size.z].sort((a, b) => b - a);
-        if (sortedDims[1] > sortedDims[0] * 0.35) {
-          const candidates: Array<{ obj: THREE.Object3D; len: number }> = [];
-          raw.traverse((c) => {
-            if ((c as THREE.Mesh).isMesh) {
-              const mb = new THREE.Box3().setFromObject(c);
-              const ms = new THREE.Vector3();
-              mb.getSize(ms);
-              const ml = Math.max(ms.x, ms.y, ms.z);
-              if (ml > longest * 0.45) candidates.push({ obj: c, len: ml });
+        // Rule 1 Geometric Asset Vetting: search up to 5 ranked Objaverse hits and select the FIRST clean
+        // single-weapon mesh (rejecting wide side-by-side "sword + scabbard" showcase packs so a guard never
+        // waves a scabbard box instead of a drawn blade!).
+        const isSlenderWeapon =
+          kind === "sword" || kind === "rifle" || kind === "sniper_rifle" || kind === "staff";
+        let candidateIds: Array<string | null> = [null];
+        try {
+          const searchResp = await fetch(
+            `/api/tornus/assets/search?q=${encodeURIComponent(spec.query)}&kind=model&provider=objaverse&maxPolycount=15000&limit=5`
+          );
+          if (searchResp.ok) {
+            const sd = (await searchResp.json()) as { hits?: Array<{ id: string; name?: string }> };
+            if (Array.isArray(sd.hits) && sd.hits.length > 0) {
+              candidateIds = sd.hits
+                .filter((h) => !/\b(scabbard\s+only|sheath\s+only|pack|collection|set\s+of)\b/i.test(h.name ?? ""))
+                .slice(0, 4)
+                .map((h) => h.id);
             }
-          });
-          if (candidates.length >= 2) {
-            candidates.sort((a, b) => b.len - a.len);
-            const single = candidates[0].obj.clone(true);
-            single.position.set(0, 0, 0);
-            single.rotation.set(0, 0, 0);
-            single.scale.set(1, 1, 1);
-            raw = single;
-            raw.updateMatrixWorld(true);
-            box = new THREE.Box3().setFromObject(raw);
-            box.getSize(size);
-            box.getCenter(center);
-            longest = Math.max(size.x, size.y, size.z);
           }
+        } catch {
+          candidateIds = [null];
         }
+
+        let raw: THREE.Object3D | null = null;
+        let resolvedAssetId: string | undefined;
+        let box = new THREE.Box3();
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        let longest = 0;
+
+        for (const candId of candidateIds) {
+          const resp = await fetch("/api/tornus/assets/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              candId
+                ? { id: candId, kind: "model", provider: "objaverse", maxPolycount: 15_000 }
+                : { query: spec.query, kind: "model", provider: "objaverse", maxPolycount: 15_000 }
+            ),
+          });
+          if (!resp.ok) continue;
+          const bundle = (await resp.json()) as { urls?: { gltf?: string }; id?: string };
+          if (!bundle?.urls?.gltf) continue;
+          const gltf = await sharedCharacterGltfLoader.loadAsync(bundle.urls.gltf);
+          const sceneObj: THREE.Object3D = gltf.scene;
+          sceneObj.updateMatrixWorld(true);
+          const b = new THREE.Box3().setFromObject(sceneObj);
+          const s = new THREE.Vector3();
+          const c = new THREE.Vector3();
+          b.getSize(s);
+          b.getCenter(c);
+          const len = Math.max(s.x, s.y, s.z);
+          if (!Number.isFinite(len) || len < 1e-4) continue;
+          const sortedDims = [s.x, s.y, s.z].sort((a, b2) => b2 - a);
+          // Skip multi-object side-by-side showcase packs (secondary width > 32% of length) when we have other candidates!
+          if (isSlenderWeapon && sortedDims[1] > sortedDims[0] * 0.32 && candId !== candidateIds[candidateIds.length - 1]) {
+            continue;
+          }
+          raw = sceneObj;
+          resolvedAssetId = bundle.id;
+          box = b;
+          size.copy(s);
+          center.copy(c);
+          longest = len;
+          break;
+        }
+        if (!raw || longest < 1e-4) return null;
 
         const holder = new THREE.Group();
         holder.name = `objaverse_equipment_${kind}`;
@@ -682,7 +720,7 @@ async function upgradeEquipmentWithObjaverseGlb(
         holder.updateMatrixWorld(true);
 
         // For upright swords/blades, auto-orient HILT DOWN (-Y) & BLADE TIP UP (+Y) by measuring crossguard
-        // bulk in the bottom 30% vs top 30%, then anchor the leather grip (14% up from pommel) cleanly at (0,0,0)!
+        // bulk in the bottom 30% vs top 30%, then anchor the wooden hilt grip cleanly at (0,0,0)!
         if (kind === "sword") {
           const orientedBox = new THREE.Box3().setFromObject(holder);
           const oSize = new THREE.Vector3();
@@ -712,6 +750,7 @@ async function upgradeEquipmentWithObjaverseGlb(
           const finalBox = new THREE.Box3().setFromObject(holder);
           const fSize = new THREE.Vector3();
           finalBox.getSize(fSize);
+          // Anchor wooden hilt grip (~14% above pommel) cleanly inside the closed finger ring!
           const gripY = finalBox.min.y + fSize.y * 0.14;
           holder.position.set(
             holder.position.x - (finalBox.min.x + finalBox.max.x) * 0.5,
@@ -734,9 +773,9 @@ async function upgradeEquipmentWithObjaverseGlb(
             for (const mat of mats) if (mat) mat.userData.__tornusSharedGlb = true;
           }
         });
-        return { template: holder, assetId: bundle.id };
+        return { template: holder, assetId: resolvedAssetId };
       })().catch(() => null);
-      sharedEquipmentGlbCache.set(kind, cachedP);
+      sharedEquipmentGlbCache.set(spec.cacheKey, cachedP);
     }
 
     const cached = await cachedP;
@@ -830,8 +869,8 @@ export function createHumanoid(
     const handR = rig.bones.get("hand_r") ?? rig.bones.get("lowerarm_r") ?? rig.root;
     const hs = (rig.heightMeters || baseHeight) / 1.78;
     if (rig.source === "makehuman-cc0") {
-      // Exact curled-palm center in MakeHuman `hand_r` local coordinates!
-      weaponMount.position.set(-0.016 * hs, -0.056 * hs, 0.068 * hs);
+      // Exact post-curl closed-fist finger-ring centroid in MakeHuman `hand_r` local coordinates!
+      weaponMount.position.set(-0.028 * hs, -0.068 * hs, 0.088 * hs);
       if (isUprightProp) {
         weaponMount.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), makeHumanFistGripAxis);
       } else {
@@ -996,7 +1035,10 @@ export function createHumanoid(
       bindCachedMotionsToRig(activeRig);
       prevRig.dispose();
       if (equip && weaponKind !== "none") {
-        void upgradeEquipmentWithObjaverseGlb(weaponKind, equip, () => disposed);
+        void upgradeEquipmentWithObjaverseGlb(weaponKind, equip, () => disposed, {
+          role: opts.role,
+          name: opts.name,
+        });
       }
     });
   }
