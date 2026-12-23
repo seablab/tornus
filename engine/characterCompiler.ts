@@ -4032,11 +4032,13 @@ function appendAnatomicalRigidCuirass(
     applyCollarDip = true
   ) => {
     const maxXAtRow = armholeHalfX * (1.02 - tv * 0.03);
-    const collarDip = applyCollarDip ? tv * Math.pow(Math.max(0, 1 - Math.abs(sx) * 1.48), 1.65) * 0.036 * sH : 0;
+    // Smooth rounded U-shaped Corbridge collar scoop (`d/dx = 0` at center split & `|sx| = 0.52` — zero Gothic V-notch or kink!)
+    const uCollar = clamp(Math.abs(sx) / 0.52, 0, 1);
+    const collarDip = applyCollarDip ? tv * Math.pow(Math.cos(uCollar * Math.PI * 0.5), 1.35) * (isFront ? 0.034 : 0.030) * sH : 0;
     const py = yLo + (yHi - yLo) * tv - collarDip;
     const baseHalfAngle = Math.asin(clamp(sx * 0.88, -0.89, 0.89));
     const th = isFront ? baseHalfAngle : Math.PI - baseHalfAngle;
-    const pecSculpt = isFront ? Math.sin(tv * Math.PI) * Math.sin(Math.abs(sx) * Math.PI * 0.85) * 0.005 * sH : 0;
+    const pecSculpt = isFront ? Math.sin(tv * Math.PI) * Math.sin(Math.min(1, Math.abs(sx)) * Math.PI) * 0.0045 * sH : 0;
     const rSurf = contour.sampleR(py, th) + (0.019 + (1 - tv) * 0.003) * sH + pecSculpt + offExtra;
     const px = clamp(Math.sin(th) * rSurf, -maxXAtRow, maxXAtRow);
     const pz = contour.cz + Math.cos(th) * rSurf;
@@ -4081,11 +4083,14 @@ function appendAnatomicalRigidCuirass(
             }
           }
 
-          // Rolled golden-brass bottom horizontal rim on BOTH the upper back/chest plate AND lower sub-plate!
+          // Rolled golden-brass bottom horizontal rim (cap rear mid-backplate split cleanly where it tucks under Shingle 0!)
           const botPts: Vec3[] = [];
           const botNorms: Vec3[] = [];
+          const botLimit = !isFront && tier.isUpper ? 0.68 : 1.0;
+          const bMin = lr > 0 ? 0.042 : -botLimit;
+          const bMax = lr > 0 ? botLimit : -0.042;
           for (let c = 0; c <= halfCols; c++) {
-            const sx = sxMin + (sxMax - sxMin) * (c / halfCols);
+            const sx = bMin + (bMax - bMin) * (c / halfCols);
             const pt = evalUpperPlatePt(isFront, sx, 0, tier.yLo, tier.yHi, tier.off + 0.0022 * sH, tier.isUpper);
             botPts.push(pt.pos);
             botNorms.push(pt.nrm);
@@ -4103,17 +4108,20 @@ function appendAnatomicalRigidCuirass(
           }
           appendBrassBorderRibbon(vPts, vNorms, 0.0032 * sH, sp3Idx);
 
-          // Rolled golden-brass scoop neckline border along the inner top edge of each upper plate!
+          // Rolled golden-brass U-scoop neckline border strictly along the open collar (`|sx| ∈ [0.042, 0.52]`),
+          // handing off vertex-for-vertex into the curved trapezius collar rim with ZERO T-junction!
           if (tier.isUpper) {
             const neckPts: Vec3[] = [];
             const neckNorms: Vec3[] = [];
-            for (let c = 0; c <= halfCols; c++) {
-              const sx = sxMin + (sxMax - sxMin) * (c / halfCols);
+            const neckSteps = 8;
+            for (let c = 0; c <= neckSteps; c++) {
+              const sAbs = 0.042 + (0.52 - 0.042) * (c / neckSteps);
+              const sx = lr > 0 ? sAbs : -sAbs;
               const pt = evalUpperPlatePt(isFront, sx, 1, tier.yLo, tier.yHi, tier.off + 0.0026 * sH, true);
               neckPts.push(pt.pos);
               neckNorms.push(pt.nrm);
             }
-            appendBrassBorderRibbon(neckPts, neckNorms, 0.0038 * sH, sp3Idx);
+            appendBrassBorderRibbon(neckPts, neckNorms, 0.0036 * sH, sp3Idx);
           }
         }
       }
@@ -4189,24 +4197,40 @@ function appendAnatomicalRigidCuirass(
           appendCordSegment(trimPrim, hTopR, hBotR, 0.0022 * sH, sp3Idx);
         }
       } else {
-        // Front Chestplates: twin horizontal brass buckle-clasp bars bridging the center-front split!
-        for (const frac of [0.34, 0.68]) {
-          const by = chestBotY + (chestTopY - 0.038 * sH - chestBotY) * frac;
-          const ff = evalTorsoFrame(by, 0, 0.026 * sH);
-          appendOrientedBox(trimPrim, ff.pos, ff.uRight, ff.uUp, ff.uOut, 0.044 * sH, 0.0115 * sH, 0.0065 * sH, sp3Idx);
-          if (strapPrim) {
-            appendOrientedBox(
-              strapPrim,
-              v3Add(ff.pos, v3Scale(ff.uOut, -0.0015 * sH)),
-              ff.uRight,
-              ff.uUp,
-              ff.uOut,
-              0.056 * sH,
-              0.010 * sH,
-              0.004 * sH,
-              sp3Idx
-            );
-          }
+        // Authentic Corbridge Type A Front Chest Clasps (matching real museum/reenactment armor):
+        // (a) Short dark-brown leather collar tie-tab right below the U-scoop split
+        const topClaspY = chestBotY + (chestTopY - 0.036 * sH - chestBotY) * 0.86;
+        const tf = evalTorsoFrame(topClaspY, 0, 0.0265 * sH);
+        if (strapPrim) {
+          appendOrientedBox(strapPrim, tf.pos, tf.uRight, tf.uUp, tf.uOut, 0.026 * sH, 0.009 * sH, 0.005 * sH, sp3Idx);
+        }
+        appendOrientedBox(trimPrim, v3Add(tf.pos, v3Scale(tf.uOut, 0.002 * sH)), tf.uRight, tf.uUp, tf.uOut, 0.009 * sH, 0.011 * sH, 0.004 * sH, sp3Idx);
+
+        // (b) Iconic mid-chest dark-brown leather buckle strap + open brass buckle flanked by twin round brass rosettes!
+        const midClaspY = chestBotY + (chestTopY - 0.036 * sH - chestBotY) * 0.44;
+        const mf = evalTorsoFrame(midClaspY, 0, 0.027 * sH);
+        if (strapPrim) {
+          appendOrientedBox(strapPrim, mf.pos, mf.uRight, mf.uUp, mf.uOut, 0.064 * sH, 0.0115 * sH, 0.005 * sH, sp3Idx);
+        }
+        appendOrientedBox(trimPrim, v3Add(mf.pos, v3Scale(mf.uOut, 0.0018 * sH)), mf.uRight, mf.uUp, mf.uOut, 0.015 * sH, 0.0155 * sH, 0.005 * sH, sp3Idx);
+        if (strapPrim) {
+          appendOrientedBox(strapPrim, v3Add(mf.pos, v3Scale(mf.uOut, 0.0032 * sH)), mf.uRight, mf.uUp, mf.uOut, 0.008 * sH, 0.009 * sH, 0.004 * sH, sp3Idx);
+        }
+        for (const lr of [-1, 1] as const) {
+          const rf = evalTorsoFrame(midClaspY, lr * 0.22, 0.0275 * sH);
+          appendEllipsoid(trimPrim, rf.pos, 0.0135 * sH, 0.0135 * sH, 0.0052 * sH, sp3Idx, sp3Idx, 1, 12, 6);
+          appendEllipsoid(
+            trimPrim,
+            v3Add(rf.pos, v3Scale(rf.uOut, 0.0032 * sH)),
+            0.0055 * sH,
+            0.0055 * sH,
+            0.0042 * sH,
+            sp3Idx,
+            sp3Idx,
+            1,
+            8,
+            5
+          );
         }
       }
     } else {
@@ -4234,105 +4258,92 @@ function appendAnatomicalRigidCuirass(
     }
   }
 
-  // 3. Flush integral collar-ridge bridge (top of trapezius ONLY — ZERO hanging separate front/back collar flaps!)
-  //    On real Corbridge Type A armor, the upper chestplate and upper backplate butt seamlessly edge-to-edge into
-  //    the curved top-of-shoulder collar plate via the inner brass lobate hinges, and immediately outside that seam
-  //    the broad unified `humeralia` fan sweeps continuously over chest, shoulder, and back as ONE architectural piece!
-  const sampleShoulderFrontBackZ = (absX: number, yRef: number): { frontZ: number; backZ: number } => {
-    const sinTh = clamp(absX / Math.max(0.12 * sH, contour.sampleR(yRef, Math.PI * 0.5)), 0.15, 0.88);
-    const thFront = Math.asin(sinTh);
-    const thBack = Math.PI - thFront;
-    const rF = contour.sampleR(yRef, thFront);
-    const rB = contour.sampleR(yRef, thBack);
-    return {
-      frontZ: contour.cz + Math.cos(thFront) * rF,
-      backZ: contour.cz + Math.cos(thBack) * rB,
-    };
-  };
-
+  // 3. Seamless Vertex-Matched Curved Trapezius Collar Saddle (`|sx| ∈ [0.52, 1.00]`):
+  //    Interpolates smoothly via quadratic Bezier over the true trapezius crest from the EXACT top edge of the
+  //    upper backplate (`evalUpperPlatePt(false, sx, 1)`) straight into the EXACT top edge of the front breastplate
+  //    (`evalUpperPlatePt(true, sx, 1)`) across 6 torso-conforming columns — ZERO floating overhang flaps, ZERO
+  //    hollow triangular gaps beside Shingle 0, and ONE unbroken rounded-U golden-brass collar rim around the neck!
   for (const sign of [-1, 1] as const) {
     const clavIdx = sign > 0 ? clLIdx : clRIdx;
     const strapSegs = 12;
-    const xStart = 0.056 * sH;
-    // Integral top collar arch spans strictly neck opening -> inner humeralia edge (`0.122 * sH` for Corbridge!),
-    // tucking seamlessly behind the top edge of the upper backplate & upper chestplate (ZERO gaps and ZERO flaps!)
-    const xEnd = banded ? 0.124 * sH : armholeHalfX * 0.94;
+    const colSteps = 6;
+    const sStartCol = 0.52;
+    const sEndCol = 1.00;
+    const frontOff = banded ? 0.0025 * sH : 0;
+    const backOff = banded ? 0.0030 * sH : 0;
 
-    const evalCollarBridgePt = (absX: number, u: number, radBoost: number): { y: number; z: number; ny: number; nz: number } => {
-      // u = 0 -> flush rear upper-backplate top edge; u = 0.5 -> trapezius crest; u = 1 -> flush front chestplate top edge
-      const realRidgeY = sampleShoulderTopY(absX);
-      const topY = realRidgeY + 0.016 * sH + radBoost * 0.55;
-      const seamY = chestTopY - 0.024 * sH;
-      const { frontZ, backZ } = sampleShoulderFrontBackZ(absX, seamY);
-      const zFront = frontZ + 0.020 * sH + radBoost;
-      const zBack = backZ - 0.020 * sH - radBoost;
-      const zMid = (zFront + zBack) * 0.5;
-      const zHalf = Math.max(0.056 * sH, (zFront - zBack) * 0.5);
-      const yH = Math.max(0.036 * sH, topY - seamY);
-      const ang = (u - 0.5) * Math.PI; // -90° (flush back seam) -> 0° (ridge apex) -> +90° (flush front seam)
-      const sa = Math.sin(ang);
-      const ca = Math.cos(ang);
-      const z = zMid + sa * zHalf;
-      const y = seamY + Math.pow(Math.max(0, ca), 0.78) * yH;
-      return { y, z, ny: ca, nz: sa };
+    const evalSaddlePt = (colFrac: number, u: number, extraOff = 0): { pos: Vec3; nrm: Vec3 } => {
+      const sAbs = sStartCol + (sEndCol - sStartCol) * colFrac;
+      const sx = sign * sAbs;
+      const pBack = evalUpperPlatePt(false, sx, 1, chestBotY, chestTopY, backOff + extraOff, true).pos;
+      const pFront = evalUpperPlatePt(true, sx, 1, chestBotY, chestTopY, frontOff + extraOff, true).pos;
+      const midX = (pBack[0] + pFront[0]) * 0.5;
+      const midZ = (pBack[2] + pFront[2]) * 0.5;
+      const ridgeY = sampleShoulderTopY(Math.abs(midX)) + 0.018 * sH + extraOff;
+      // Quadratic Bezier apex scaled so at u = 0.5 the arch crest passes cleanly over `ridgeY`!
+      const ctrlY = Math.max(ridgeY, (pBack[1] + pFront[1]) * 0.5 + 0.022 * sH) * 2 - (pBack[1] + pFront[1]) * 0.5;
+      const omt = 1 - u;
+      const pos: Vec3 = [
+        omt * omt * pBack[0] + 2 * omt * u * midX + u * u * pFront[0],
+        omt * omt * pBack[1] + 2 * omt * u * ctrlY + u * u * pFront[1],
+        omt * omt * pBack[2] + 2 * omt * u * midZ + u * u * pFront[2],
+      ];
+      // Analytic Bezier tangent in YZ -> outward upward normal
+      const ty = 2 * omt * (ctrlY - pBack[1]) + 2 * u * (pFront[1] - ctrlY);
+      const tz = 2 * omt * (midZ - pBack[2]) + 2 * u * (pFront[2] - midZ);
+      const nRaw: Vec3 = [sign * 0.16 * Math.abs(tz), Math.abs(tz), -ty];
+      return { pos, nrm: v3Norm(nRaw) };
     };
 
-    const innerX = sign * xStart;
-    const outerX = sign * xEnd;
-    const [jl, wl] = normalizeWeights(sp3Idx, 0.72, clavIdx, 0.28);
+    const [jl, wl] = normalizeWeights(sp3Idx, 0.78, clavIdx, 0.22);
     const sStart = steelPrim.pos.length / 3;
-    const xCols = [
-      { x: innerX, absX: xStart, radBoost: 0.001 * sH },
-      { x: outerX, absX: xEnd, radBoost: 0.003 * sH },
-    ];
-    for (const col of xCols) {
+    for (let ci = 0; ci <= colSteps; ci++) {
+      const cf = ci / colSteps;
       for (let k = 0; k <= strapSegs; k++) {
         const u = k / strapSegs;
-        const pt = evalCollarBridgePt(col.absX, u, col.radBoost);
-        const nx = sign * 0.14;
-        const nl = Math.hypot(nx, pt.ny, pt.nz) || 1;
-        pushVertex(steelPrim, [col.x, pt.y, pt.z], [nx / nl, pt.ny / nl, pt.nz / nl], col.x === innerX ? 0 : 1, u, jl, wl);
+        const pt = evalSaddlePt(cf, u, 0);
+        pushVertex(steelPrim, pt.pos, pt.nrm, cf, u, jl, wl);
       }
     }
     const ss = strapSegs + 1;
-    for (let k = 0; k < strapSegs; k++) {
-      const a = sStart + k;
-      if (sign > 0) steelPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
-      else steelPrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
+    for (let ci = 0; ci < colSteps; ci++) {
+      for (let k = 0; k < strapSegs; k++) {
+        const a = sStart + ci * ss + k;
+        if (sign > 0) steelPrim.indices.push(a, a + 1, a + ss + 1, a, a + ss + 1, a + ss);
+        else steelPrim.indices.push(a, a + ss + 1, a + 1, a, a + ss, a + ss + 1);
+      }
     }
 
     if (banded) {
-      // Rolled golden-brass collar-opening trim along the inner neck arch of the collar bridge
+      // Single continuous rolled golden-brass collar-opening trim joining rear U-scoop -> trapezius arch -> front U-scoop seamlessly!
       const cRimPts: Vec3[] = [];
       const cRimNorms: Vec3[] = [];
       for (let k = 0; k <= strapSegs; k++) {
         const u = k / strapSegs;
-        const pt = evalCollarBridgePt(xStart, u, 0.003 * sH);
-        cRimPts.push([innerX, pt.y, pt.z]);
-        cRimNorms.push(v3Norm([sign * 0.22, pt.ny, pt.nz]));
+        const pt = evalSaddlePt(0, u, 0.0026 * sH);
+        cRimPts.push(pt.pos);
+        cRimNorms.push(pt.nrm);
       }
-      appendBrassBorderRibbon(cRimPts, cRimNorms, 0.0035 * sH, sp3Idx, 0.72, clavIdx);
+      appendBrassBorderRibbon(cRimPts, cRimNorms, 0.0036 * sH, sp3Idx, 0.78, clavIdx);
 
-      // Authentic Corbridge Type A ornate cast-brass INNER LOBATE HINGES right at the seamless seam where the
-      // upper backplate & upper chestplate meet the curved collar plate (immediately inboard of Shingle 0!)
+      // Authentic Corbridge Type A ornate cast-brass REAR inner lobate hinges joining upper backplates to the
+      // shoulder collar arch (front collar stays clean & uncluttered — front lobate hinges sit atop Shingle 0!)
       const hY = chestTopY - 0.016 * sH;
-      for (const isF of [true, false]) {
-        const hTh = isF ? sign * 0.56 : Math.PI - sign * 0.56;
-        const hf = evalTorsoFrame(hY, hTh, 0.0255 * sH);
-        appendBrassLobateHinge(
-          trimPrim,
-          hf.pos,
-          hf.uRight,
-          hf.uUp,
-          hf.uOut,
-          0.024 * sH,
-          0.036 * sH,
-          thick * 0.85,
-          sp3Idx,
-          0.74,
-          clavIdx
-        );
-      }
+      const hThBack = Math.PI - sign * 0.56;
+      const hf = evalTorsoFrame(hY, hThBack, 0.0255 * sH);
+      appendBrassLobateHinge(
+        trimPrim,
+        hf.pos,
+        hf.uRight,
+        hf.uUp,
+        hf.uOut,
+        0.024 * sH,
+        0.036 * sH,
+        thick * 0.85,
+        sp3Idx,
+        0.74,
+        clavIdx
+      );
 
       // Authentic Corbridge Type A vertical dark-brown leather suspension straps + rectangular brass buckles:
       // Each strap is built as a multi-segment contour-hugging ribbon emerging cleanly FROM UNDERNEATH the bottom brass
@@ -4452,10 +4463,10 @@ function appendCorbridgeCascadingHumeralia(
     }
   }
 
-  // Continuous 3-point quadratic Bezier top-of-shoulder spine curve from collar seam (`sLat=0`) -> acromion -> outer deltoid (`sLat=1`)
+  // Continuous 3-point quadratic Bezier top-of-shoulder spine curve from outer U-collar rim (`sLat=0`) -> acromion -> outer deltoid (`sLat=1`)
   const uaAbsX = Math.abs(wp.upperarm_l[0]);
-  const p0X = 0.098 * sH;
-  const p0Y = ridgeY + 0.022 * sH;
+  const p0X = 0.088 * sH;
+  const p0Y = ridgeY + 0.020 * sH;
   const p1X = uaAbsX + 0.032 * sH;
   const p1Y = Math.max(ridgeY + 0.008 * sH, wp.upperarm_l[1] + 0.092 * sH);
   const p2X = uaAbsX + 0.090 * sH;
@@ -4479,15 +4490,15 @@ function appendCorbridgeCascadingHumeralia(
     const sinTh = clamp(absX / rSide, 0.16, 0.86);
     const thF = Math.asin(sinTh);
     const thB = Math.PI - thF;
-    // Over the upper backplate/chestplate (`sLat <= 0.42`), sit cleanly proud of the torso armor so Shingle 0
-    // glides cleanly over the upper backplate & chestplate even during spine twists, sword poses & raised salutes!
-    const torsoF = contour.cz + Math.cos(thF) * contour.sampleR(yRef, thF) + 0.039 * sH;
-    const torsoB = contour.cz + Math.cos(thB) * contour.sampleR(yRef, thB) - 0.039 * sH;
+    // Over the upper backplate/chestplate (`sLat <= 0.42`), sit cleanly proud of the pectoral peak & rear brass rims
+    // — flush layered sheet-iron with ZERO cavern AND ZERO chestplate/backplate graze on front or rear!
+    const torsoF = contour.cz + Math.cos(thF) * contour.sampleR(yRef, thF) + 0.0375 * sH;
+    const torsoB = contour.cz + Math.cos(thB) * contour.sampleR(yRef, thB) - 0.0375 * sH;
     // Over the outer deltoid & loose wool sleeve (`sLat -> 1`), smoothly clear the `0.065 * sH` upper wool sleeve!
     const sleeveHalfZ = (0.106 - sLat * 0.016) * sH;
     const sleeveF = uaZ + sleeveHalfZ;
     const sleeveB = uaZ - sleeveHalfZ;
-    const blend = smoothstep(0.26, 0.72, sLat);
+    const blend = smoothstep(0.28, 0.72, sLat);
     return {
       frontZ: Math.max(torsoF * (1 - blend) + sleeveF * blend, uaZ + (0.090 - sLat * 0.012) * sH),
       backZ: Math.min(torsoB * (1 - blend) + sleeveB * blend, uaZ - (0.088 - sLat * 0.012) * sH),
@@ -4495,9 +4506,9 @@ function appendCorbridgeCascadingHumeralia(
   };
 
   // 4 concentric continuous stair-stepped Corbridge Type A arches in ONE unified `sLat ∈ [0, 1]` surface:
-  // - Shingle 0 (`sLat 0.00..0.41`): broad iconic primary shoulder guard overlapping outer chest & backplates down to `bandTopY + 1.6 cm`!
+  // - Shingle 0 (`sLat 0.00..0.41`): broad iconic primary shoulder guard resting FLUSH on outer chest & backplates (`uaW=0`)!
   // - Shingles 1..3: tucked cleanly underneath one another (`stepRad` steps inward by -4.5 mm per plate!), with crisp diagonal
-  //   stair-stepped corners matching the real Corbridge Type A silhouette and leaving the loose crimson sleeve 100% clip-free!
+  //   stair-stepped corners matching real Corbridge armor and leaving loose crimson sleeves 100% clip-free!
   const shingles: Array<{
     s0: number;
     s1: number;
@@ -4507,10 +4518,10 @@ function appendCorbridgeCascadingHumeralia(
     clavW: number;
     uaW: number;
   }> = [
-    { s0: 0.0, s1: 0.41, stepRad: 0.0085 * sH, dropFrac: 1.0, sp3W: 0.56, clavW: 0.36, uaW: 0.08 },
-    { s0: 0.35, s1: 0.63, stepRad: 0.0000 * sH, dropFrac: 0.72, sp3W: 0.10, clavW: 0.54, uaW: 0.36 },
-    { s0: 0.54, s1: 0.82, stepRad: -0.0045 * sH, dropFrac: 0.48, sp3W: 0.0, clavW: 0.28, uaW: 0.72 },
-    { s0: 0.73, s1: 1.00, stepRad: -0.0090 * sH, dropFrac: 0.28, sp3W: 0.0, clavW: 0.06, uaW: 0.94 },
+    { s0: 0.0, s1: 0.41, stepRad: 0.0070 * sH, dropFrac: 1.0, sp3W: 0.72, clavW: 0.28, uaW: 0.00 },
+    { s0: 0.35, s1: 0.63, stepRad: -0.0005 * sH, dropFrac: 0.72, sp3W: 0.10, clavW: 0.54, uaW: 0.36 },
+    { s0: 0.54, s1: 0.82, stepRad: -0.0050 * sH, dropFrac: 0.48, sp3W: 0.0, clavW: 0.28, uaW: 0.72 },
+    { s0: 0.73, s1: 1.00, stepRad: -0.0095 * sH, dropFrac: 0.28, sp3W: 0.0, clavW: 0.06, uaW: 0.94 },
   ];
 
   const archSegs = 24;
@@ -4546,10 +4557,9 @@ function appendCorbridgeCascadingHumeralia(
         const z = zMid + sSign * Math.pow(Math.abs(sa), 0.72) * zHalf;
         const y = minTipY + Math.pow(Math.max(0, ca), 0.76) * dropH;
 
-        // Authentic subtle diagonal outward splay toward the bottom front & rear ends (just like the Corbridge photo:
-        // top hugs the collar at |x| ≈ 9.8 cm, lower squared tips flare gently +2.2 cm outward clearing the vertical straps!)
+        // Subtle natural outward splay toward the lower front & rear squared corners (`1.1 cm`, hugging chestplate cleanly!)
         const downFrac = 1 - Math.max(0, ca);
-        const outwardSplay = downFrac * (0.022 - sLat * 0.006) * sH;
+        const outwardSplay = downFrac * (0.011 - sLat * 0.003) * sH;
         const absX = ap.absX + ap.nX * radTot + outwardSplay;
         return [sign * absX, y, z];
       };
@@ -5924,14 +5934,28 @@ function computeMakeHumanFingerCurlDeltas(
   // Palmar inward normal (+rad around knuckleAxis moves uOut into +uPalm!)
   const uPalm = v3Norm(v3Cross(knuckleAxis, uOut));
 
-  // Deep palm-seated closed-fist curl angles calibrated against MakeHuman's pre-curved bind phalanges
-  // so the grip cylinder rests BACK inside the meat of the palm/thenar crease while ALL 4 fingers (including index!)
-  // wrap tightly & uniformly around the ribbed bone hilt cleanly below the wooden crossguard!
+  // Right-handed canonical hand basis used for BOTH finger adduction (fan-closing) AND weapon socket orientation:
+  //   socketY (+Y, hilt -> blade)          = pinky -> index
+  //   socketZ (+Z, cutting edge forward!)  = uOut (distal knuckles plane)
+  //   socketX (+X, blade flat / palm!)     = cross(socketY, socketZ) (+uPalm on right hand, -uPalm on left -> det=+1!)
+  const socketY = v3Norm(v3Sub(idx1, pnk1));
+  const socketZ = v3Norm(v3Sub(uOut, v3Scale(socketY, v3Dot(uOut, socketY))));
+  const socketX = v3Norm(v3Cross(socketY, socketZ));
+
+  // True closed power-grip fist curl angles (MCP ~78°, PIP ~92°, DIP ~64°) after closing MakeHuman's relaxed
+  // finger fan via MCP adduction — so ALL 4 fingers align parallel side-by-side perpendicular to the hilt and
+  // wrap all the way around the ribbed bone grip back toward the palm (zero claw gaps, zero diagonal index!).
   const fingerAngles: Record<"index" | "middle" | "ring" | "pinky", [number, number, number]> = {
-    index: [0.88, 1.56, 1.24],
-    middle: [0.88, 1.56, 1.24],
-    ring: [0.84, 1.52, 1.22],
-    pinky: [0.74, 1.46, 1.18],
+    index: [1.34, 1.58, 1.08],
+    middle: [1.36, 1.62, 1.12],
+    ring: [1.32, 1.58, 1.10],
+    pinky: [1.22, 1.52, 1.06],
+  };
+  const fingerAdductExtra: Record<"index" | "middle" | "ring" | "pinky", number> = {
+    index: 0.075,  // snug down against middle finger
+    middle: 0.0,
+    ring: -0.055,  // snug up against middle finger
+    pinky: -0.11,  // snug up against ring finger
   };
 
   type FingerDef = {
@@ -5939,35 +5963,73 @@ function computeMakeHumanFingerCurlDeltas(
     pivots: [Vec3, Vec3, Vec3];
     axes: [Vec3, Vec3, Vec3];
     angles: [number, number, number];
+    preAdductAxis?: Vec3;
+    preAdductAngle?: number;
   };
   const fingers: FingerDef[] = [];
+  const fingerByName: Partial<Record<"index" | "middle" | "ring" | "pinky", FingerDef>> = {};
 
   for (const fname of ["index", "middle", "ring", "pinky"] as const) {
     const p1 = jointPos(`${fname}_01_${side}`);
     const p2 = jointPos(`${fname}_02_${side}`);
     const p3 = jointPos(`${fname}_03_${side}`);
     if (!p1 || !p2 || !p3) continue;
-    fingers.push({
+    // Measure each finger's actual bind-pose fan splay angle in the (socketY, socketZ) hand plane and close it cleanly!
+    const fDir = v3Norm(v3Sub(p2, p1));
+    const splayAng = Math.atan2(v3Dot(fDir, socketY), Math.max(0.15, v3Dot(fDir, socketZ)));
+    const def: FingerDef = {
       names: [`${fname}_01_${side}`, `${fname}_02_${side}`, `${fname}_03_${side}`],
       pivots: [p1, p2, p3],
       axes: [knuckleAxis, knuckleAxis, knuckleAxis],
       angles: fingerAngles[fname],
-    });
+      preAdductAxis: socketX,
+      preAdductAngle: splayAng + fingerAdductExtra[fname],
+    };
+    fingers.push(def);
+    fingerByName[fname] = def;
   }
+
+  // Exact kinematic forward evaluator matching the vertex skinning chain (pre-adduct -> MCP -> PIP -> DIP)
+  const evalFingerChain = (pt: Vec3, f: FingerDef, stage: 1 | 2 | 3): Vec3 => {
+    let p = pt;
+    let p2 = f.pivots[1];
+    let p3 = f.pivots[2];
+    if (f.preAdductAxis && f.preAdductAngle) {
+      p = rotatePointAroundAxis(p, f.pivots[0], f.preAdductAxis, f.preAdductAngle);
+      p2 = rotatePointAroundAxis(p2, f.pivots[0], f.preAdductAxis, f.preAdductAngle);
+      p3 = rotatePointAroundAxis(p3, f.pivots[0], f.preAdductAxis, f.preAdductAngle);
+    }
+    p = rotatePointAroundAxis(p, f.pivots[0], f.axes[0], f.angles[0]);
+    const piv2 = rotatePointAroundAxis(p2, f.pivots[0], f.axes[0], f.angles[0]);
+    if (stage >= 2) {
+      p = rotatePointAroundAxis(p, piv2, f.axes[1], f.angles[1]);
+    }
+    if (stage >= 3) {
+      let piv3 = rotatePointAroundAxis(p3, f.pivots[0], f.axes[0], f.angles[0]);
+      piv3 = rotatePointAroundAxis(piv3, piv2, f.axes[1], f.angles[1]);
+      p = rotatePointAroundAxis(p, piv3, f.axes[2], f.angles[2]);
+    }
+    return p;
+  };
 
   const th1 = jointPos(`thumb_01_${side}`);
   const th2 = jointPos(`thumb_02_${side}`);
   const th3 = jointPos(`thumb_03_${side}`);
-  const idx2 = jointPos(`index_02_${side}`);
-  const idx3 = jointPos(`index_03_${side}`);
-  const mid2 = jointPos(`middle_02_${side}`);
-  const mid3 = jointPos(`middle_03_${side}`);
-  const socketYDir = v3Norm(v3Sub(idx1, pnk1));
-  if (th1 && th2 && th3 && idx2 && idx3 && mid2 && mid3) {
+  const idxF = fingerByName.index;
+  const midF = fingerByName.middle;
+  let midPost1: Vec3 = mid1;
+  let midPost2: Vec3 = mid1;
+  let midPost3: Vec3 = mid1;
+  if (midF) {
+    midPost1 = midF.pivots[0];
+    midPost2 = evalFingerChain(midF.pivots[1], midF, 1);
+    midPost3 = evalFingerChain(midF.pivots[2], midF, 2);
+  }
+  if (th1 && th2 && th3 && idxF && midF) {
     // Locate distal thumb tip vertex for exact 2-stage anatomical thumb opposition (CMC saddle + MCP/IP flexion):
-    // Stage 1 swings thumb_01 (metacarpal) inward & slightly down beside the curled index finger (well below any crossguard);
-    // Stage 2 analytically solves thumb_02 + thumb_03 flexion so the thumb pad lands firmly horizontally across the
-    // outside front (+uPalm) of the curled middle finger's middle phalanx — textbook locked sword fist on both hands!
+    // Stage 1 tucks thumb_01 snugly on the radial-palmar side of the fist (well below crossguard, never sticking out);
+    // Stage 2 wraps thumb_02 + thumb_03 INWARD & FORWARD (+uOut) tightly over the dorsal middle phalanx of the
+    // closed index & middle fingers — matching a real clenched sword fist from every angle!
     let thTip: Vec3 = th3;
     let maxThD = 0;
     for (const [vi, w] of base.weightsMap[`thumb_03_${side}`] ?? []) {
@@ -5979,22 +6041,22 @@ function computeMakeHumanFingerCurlDeltas(
         thTip = p;
       }
     }
-    const i2c = rotatePointAroundAxis(idx2, idx1, knuckleAxis, fingerAngles.index[0]);
-    const i3c = rotatePointAroundAxis(rotatePointAroundAxis(idx3, idx1, knuckleAxis, fingerAngles.index[0]), i2c, knuckleAxis, fingerAngles.index[1]);
-    const m2c = rotatePointAroundAxis(mid2, mid1, knuckleAxis, fingerAngles.middle[0]);
-    const m3c = rotatePointAroundAxis(rotatePointAroundAxis(mid3, mid1, knuckleAxis, fingerAngles.middle[0]), m2c, knuckleAxis, fingerAngles.middle[1]);
+    const i2c = evalFingerChain(idxF.pivots[1], idxF, 1);
+    const i3c = evalFingerChain(idxF.pivots[2], idxF, 2);
+    const m2c = midPost2;
+    const m3c = midPost3;
 
-    // Stage 1 (CMC saddle opposition at th1): bring thumb knuckle (th2) snugly beside the palmar side of curled index/middle
+    // Stage 1 (CMC saddle opposition at th1): tuck thumb knuckle (th2) snugly against the radial-palmar side of the fist!
     const th2Target: Vec3 = [
-      i2c[0] * 0.45 + i3c[0] * 0.25 + m2c[0] * 0.30 + uPalm[0] * (0.017 * sH) + uOut[0] * (-0.008 * sH),
-      i2c[1] * 0.45 + i3c[1] * 0.25 + m2c[1] * 0.30 + uPalm[1] * (0.017 * sH) + uOut[1] * (-0.008 * sH),
-      i2c[2] * 0.45 + i3c[2] * 0.25 + m2c[2] * 0.30 + uPalm[2] * (0.017 * sH) + uOut[2] * (-0.008 * sH),
+      i3c[0] * 0.50 + idx1[0] * 0.50 + uPalm[0] * (0.010 * sH) + uOut[0] * (-0.014 * sH) + socketY[0] * (0.002 * sH),
+      i3c[1] * 0.50 + idx1[1] * 0.50 + uPalm[1] * (0.010 * sH) + uOut[1] * (-0.014 * sH) + socketY[1] * (0.002 * sH),
+      i3c[2] * 0.50 + idx1[2] * 0.50 + uPalm[2] * (0.010 * sH) + uOut[2] * (-0.014 * sH) + socketY[2] * (0.002 * sH),
     ];
     const v1From = v3Norm(v3Sub(th2, th1));
     const v1To = v3Norm(v3Sub(th2Target, th1));
     const c1 = v3Cross(v1From, v1To);
     let axis1: Vec3 = Math.hypot(c1[0], c1[1], c1[2]) > 1e-4 ? v3Norm(c1) : knuckleAxis;
-    const ang1 = Math.acos(clamp(v3Dot(v1From, v1To), -1, 1)) * 0.92;
+    const ang1 = Math.acos(clamp(v3Dot(v1From, v1To), -1, 1)) * 0.94;
     if (
       Math.hypot(...v3Sub(rotatePointAroundAxis(th2, th1, axis1, -ang1), th2Target)) <
       Math.hypot(...v3Sub(rotatePointAroundAxis(th2, th1, axis1, ang1), th2Target))
@@ -6006,11 +6068,12 @@ function computeMakeHumanFingerCurlDeltas(
     const th3_1 = rotatePointAroundAxis(th3, th1, axis1, ang1);
     const thTip_1 = rotatePointAroundAxis(thTip, th1, axis1, ang1);
 
-    // Stage 2 (MCP + IP flexion at piv2 & piv3): wrap thumb pad firmly across front (+uPalm) of curled middle phalanx!
+    // Stage 2 (MCP + IP flexion at piv2 & piv3): tuck thumb pad squarely ONTO the curled index/middle middle-phalanges
+    // strictly BEHIND the PIP knuckles (`-3 mm` along uOut — NEVER poking out forward past the knuckles on side view!)
     const tipTarget: Vec3 = [
-      m2c[0] * 0.42 + m3c[0] * 0.58 + uPalm[0] * (0.0125 * sH) + uOut[0] * (0.008 * sH) + socketYDir[0] * (-0.004 * sH),
-      m2c[1] * 0.42 + m3c[1] * 0.58 + uPalm[1] * (0.0125 * sH) + uOut[1] * (0.008 * sH) + socketYDir[1] * (-0.004 * sH),
-      m2c[2] * 0.42 + m3c[2] * 0.58 + uPalm[2] * (0.0125 * sH) + uOut[2] * (0.008 * sH) + socketYDir[2] * (-0.004 * sH),
+      i3c[0] * 0.35 + m2c[0] * 0.25 + m3c[0] * 0.40 + uPalm[0] * (0.0095 * sH) + uOut[0] * (-0.003 * sH),
+      i3c[1] * 0.35 + m2c[1] * 0.25 + m3c[1] * 0.40 + uPalm[1] * (0.0095 * sH) + uOut[1] * (-0.003 * sH),
+      i3c[2] * 0.35 + m2c[2] * 0.25 + m3c[2] * 0.40 + uPalm[2] * (0.0095 * sH) + uOut[2] * (-0.003 * sH),
     ];
     const v2From = v3Norm(v3Sub(thTip_1, piv2));
     const v2To = v3Norm(v3Sub(tipTarget, piv2));
@@ -6023,14 +6086,14 @@ function computeMakeHumanFingerCurlDeltas(
       axis2 = [-axis2[0], -axis2[1], -axis2[2]];
     }
 
-    // Solve exact 2-joint (62% MCP / 38% IP) flexion angle so the thumb pad lands right on `tipTarget` (zero overshoot, zero short-stop!)
+    // Solve exact 2-joint (56% MCP / 44% IP) flexion angle so the thumb pad curves naturally onto `tipTarget`
     let bestAng2 = 0.65;
-    let bestAng3 = 0.40;
+    let bestAng3 = 0.48;
     let bestDist = Infinity;
-    for (let si = 0; si <= 40; si++) {
-      const totalTheta = 0.1 + (si / 40) * 2.4;
-      const a2 = totalTheta * 0.62;
-      const a3 = totalTheta * 0.38;
+    for (let si = 0; si <= 48; si++) {
+      const totalTheta = 0.1 + (si / 48) * 2.5;
+      const a2 = totalTheta * 0.56;
+      const a3 = totalTheta * 0.44;
       const p3 = rotatePointAroundAxis(th3_1, piv2, axis2, a2);
       const cand = rotatePointAroundAxis(rotatePointAroundAxis(thTip_1, piv2, axis2, a2), p3, axis2, a3);
       const d = Math.hypot(cand[0] - tipTarget[0], cand[1] - tipTarget[1], cand[2] - tipTarget[2]);
@@ -6090,14 +6153,24 @@ function computeMakeHumanFingerCurlDeltas(
       const frac23 = (w2 + w3) / total;
       const frac3 = w3 / total;
 
-      // Hierarchical 3-joint curl: CMC/MCP -> MCP/PIP -> IP/DIP around each rotated joint pivot & anatomical axis!
-      let p = rotatePointAroundAxis(orig, f.pivots[0], f.axes[0], f.angles[0] * influence);
-      const piv2 = rotatePointAroundAxis(f.pivots[1], f.pivots[0], f.axes[0], f.angles[0] * influence);
+      // Step 1: Close relaxed finger fan via MCP adduction around socketX before curling
+      let p = orig;
+      let p2Base = f.pivots[1];
+      let p3Base = f.pivots[2];
+      if (f.preAdductAxis && f.preAdductAngle) {
+        p = rotatePointAroundAxis(p, f.pivots[0], f.preAdductAxis, f.preAdductAngle * influence);
+        p2Base = rotatePointAroundAxis(p2Base, f.pivots[0], f.preAdductAxis, f.preAdductAngle * influence);
+        p3Base = rotatePointAroundAxis(p3Base, f.pivots[0], f.preAdductAxis, f.preAdductAngle * influence);
+      }
+
+      // Step 2: Hierarchical 3-joint curl: CMC/MCP -> MCP/PIP -> IP/DIP around each rotated joint pivot & anatomical axis!
+      p = rotatePointAroundAxis(p, f.pivots[0], f.axes[0], f.angles[0] * influence);
+      const piv2 = rotatePointAroundAxis(p2Base, f.pivots[0], f.axes[0], f.angles[0] * influence);
       if (frac23 > 1e-4) {
         p = rotatePointAroundAxis(p, piv2, f.axes[1], f.angles[1] * influence * frac23);
       }
       if (frac3 > 1e-4) {
-        let piv3 = rotatePointAroundAxis(f.pivots[2], f.pivots[0], f.axes[0], f.angles[0] * influence);
+        let piv3 = rotatePointAroundAxis(p3Base, f.pivots[0], f.axes[0], f.angles[0] * influence);
         piv3 = rotatePointAroundAxis(piv3, piv2, f.axes[1], f.angles[1] * influence * frac23);
         p = rotatePointAroundAxis(p, piv3, f.axes[2], f.angles[2] * influence * frac3);
       }
@@ -6117,20 +6190,20 @@ function computeMakeHumanFingerCurlDeltas(
     }
   }
 
-  // Compute exact morphed post-curl hand grip cavity center & right-handed 3-axis weapon socket orientation!
-  //   socketY (+Y, hilt -> blade)          = pinky -> index
-  //   socketZ (+Z, cutting edge forward!)  = uOut (distal knuckles/thumb plane!)
-  //   socketX (+X, thin flat of blade!)    = cross(socketY, socketZ) (+uPalm on right hand, -uPalm on left -> det=+1!)
-  const socketY = v3Norm(v3Sub(idx1, pnk1));
-  const socketZ = v3Norm(v3Sub(uOut, v3Scale(socketY, v3Dot(uOut, socketY))));
-  const socketX = v3Norm(v3Cross(socketY, socketZ));
-  // Center along pinky..index midpoint shifted +1.65 cm toward blade (+socketY) so the wooden crossguard sits cleanly
-  // ABOVE the curled index finger (zero crossguard poke on side profile!) and the spherical pommel braces cleanly below the pinky!
-  const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY)) + 0.0165 * sH;
+  // Compute exact morphed post-curl hand grip cavity center directly from the enclosed middle-finger loop!
+  // Keeps the ribbed bone hilt centered inside the tight curled fingers while the walnut crossguard rests cleanly
+  // right above the horizontal index finger and the round pommel braces cleanly below the pinky!
+  const midFingerK = 0.5 * (v3Dot(v3Sub(idx1, mid1), socketY) + v3Dot(v3Sub(pnk1, mid1), socketY)) + 0.0155 * sH;
+  const loopOut =
+    (v3Dot(v3Sub(midPost1, mid1), uOut) + v3Dot(v3Sub(midPost2, mid1), uOut) + v3Dot(v3Sub(midPost3, mid1), uOut)) / 3 -
+    0.008 * sH;
+  const loopPalm =
+    (v3Dot(v3Sub(midPost1, mid1), uPalm) + v3Dot(v3Sub(midPost2, mid1), uPalm) + v3Dot(v3Sub(midPost3, mid1), uPalm)) / 3 -
+    0.0015 * sH;
   const gripWorld: Vec3 = [
-    mid1[0] + socketY[0] * midFingerK + uOut[0] * (-0.0185 * sH) + uPalm[0] * (0.0245 * sH),
-    mid1[1] + socketY[1] * midFingerK + uOut[1] * (-0.0185 * sH) + uPalm[1] * (0.0245 * sH),
-    mid1[2] + socketY[2] * midFingerK + uOut[2] * (-0.0185 * sH) + uPalm[2] * (0.0245 * sH),
+    mid1[0] + socketY[0] * midFingerK + uOut[0] * loopOut + uPalm[0] * loopPalm,
+    mid1[1] + socketY[1] * midFingerK + uOut[1] * loopOut + uPalm[1] * loopPalm,
+    mid1[2] + socketY[2] * midFingerK + uOut[2] * loopOut + uPalm[2] * loopPalm,
   ];
   const weaponSocket: GlbSocketNodeSpec = {
     name: `weapon_socket_${side}`,
@@ -8868,7 +8941,7 @@ export class TornusCharacterCompiler {
       !req.useProceduralOnly && fs.existsSync(path.join(this.makehumanCacheDir, "base.obj"));
 
     const normalizedKey = {
-      v: 55,
+      v: 58,
       lod,
       fidelityProfile,
       includeFacialMorphs: req.includeFacialMorphs !== false,
