@@ -44,6 +44,7 @@
       <span>MIT License</span>
     </div>
     <div class="tools">
+      <a class="download-cta" href="#run-locally"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> Download &amp; Run (Windows / Mac)</a>
       <a href="https://github.com/seablab/tornus" target="_blank" rel="noopener"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg> Source code on GitHub</a>
       <a href="https://github.com/seablab/tornus/blob/main/docs/WRAPPING-YOUR-APP.md" target="_blank" rel="noopener"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg> Wrap your own app</a>
       <a href="#caernarfon"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/></svg> Caernarfon GIS Showcase</a>
@@ -504,13 +505,19 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
         </div>
       </figure>
 
-      <h2 id="run-locally">Prerequisites &amp; Setup</h2>
+      <h2 id="run-locally">Download &amp; Run</h2>
       <div class="spxf-panel">
         <div class="aside-label">Fastest Way on Windows · No Git or Terminal Needed</div>
         <ol style="margin:.45rem 0 0;padding-left:1.35rem">
           <li>Install <a href="https://nodejs.org/" target="_blank" rel="noopener"><strong>Node.js 24 LTS</strong></a> (click through the installer with defaults).</li>
-          <li><a href="https://github.com/seablab/tornus/archive/refs/heads/main.zip"><strong>Download Tornus (ZIP)</strong></a>, right-click → <strong>Extract All</strong>, and open the extracted folder.</li>
-          <li>Double-click <strong><code>Start-Tornus.bat</code></strong> — it installs packages on first run, prompts you to paste your <a href="https://console.subq.ai" target="_blank" rel="noopener"><code>SUBQ_API_KEY</code></a> (or press Enter to explore the 3D world offline), and opens <code>http://localhost:5173</code> in your browser automatically.</li>
+          <li>Pick what you want to try, download the ZIP, right-click → <strong>Extract All</strong>, and double-click its launcher:
+            <div class="download-row">
+              <a class="download-cta" href="https://github.com/seablab/tornus/archive/refs/heads/main.zip"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> Download Tornus (ZIP)</a>
+              <a class="download-cta secondary" href="https://github.com/seablab/mote-caernarfon/archive/refs/heads/main.zip"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> Download Caernarfon GIS Twin (ZIP · No API Key)</a>
+            </div>
+          </li>
+          <li><strong>For Tornus:</strong> double-click <strong><code>Start-Tornus.bat</code></strong> — it installs packages on first run, prompts for your <a href="https://console.subq.ai" target="_blank" rel="noopener"><code>SUBQ_API_KEY</code></a> (or press Enter to explore offline), and opens <code>http://localhost:5173</code> automatically.<br>
+          <strong>For Caernarfon GIS Twin:</strong> double-click <strong><code>Start-Caernarfon.bat</code></strong> — no API key needed; opens <code>http://localhost:5200/?height=720</code> in Chrome 157+ / Edge 157+.</li>
         </ol>
       </div>
       <div class="spxf-panel" style="margin-top:.85rem">
