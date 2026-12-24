@@ -57,13 +57,24 @@ function expandHome(p: string | undefined): string | undefined {
   return p;
 }
 
-export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
+export function loadMergedEnv(
+  cwd = process.cwd(),
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
   const envFromFiles = {
     ...loadDotEnv(path.join(cwd, ".env")),
     ...loadDotEnv(path.join(cwd, ".env.local")),
   };
-  const get = (k: string, fallback = ""): string =>
-    (process.env[k] ?? envFromFiles[k] ?? fallback).trim();
+  const merged: NodeJS.ProcessEnv = { ...envFromFiles };
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  return merged;
+}
+
+export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
+  const mergedEnv = loadMergedEnv(cwd);
+  const get = (k: string, fallback = ""): string => (mergedEnv[k] ?? fallback).trim();
 
   const rawEffort = get("TORNUS_REASONING_EFFORT", "low");
   const reasoningEffort: "low" | "high" | "max" =

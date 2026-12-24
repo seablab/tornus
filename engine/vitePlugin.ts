@@ -12,7 +12,7 @@ import {
   type MaquettePartInput,
   type MaquetteRenderOptions,
 } from "./maquetteGate";
-import { loadTornusConfig } from "./config";
+import { loadMergedEnv, loadTornusConfig } from "./config";
 import { TornusCrowdEngine, type CrowdDecideBatchRequest } from "./crowdEngine";
 import { GeoPipeline } from "./geoPipeline";
 import { exportStandaloneWorldHtml } from "./htmlExporter";
@@ -83,6 +83,7 @@ export interface TornusHttpRuntime {
 }
 
 export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHttpRuntime {
+  const mergedEnv = loadMergedEnv(options.repoRoot);
   const cfg = loadTornusConfig(options.repoRoot);
   const maxTokens = options.targetMaxTokens ?? cfg.targetMaxContextTokens;
 
@@ -206,8 +207,8 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
     return trimmed;
   };
   const assets = new AssetBridge(packed.rootDir);
-  const mesh3d = new TornusMesh3dGenerator(packed.rootDir, { assets });
-  const ttsEngine = new TornusTtsEngine(packed.rootDir);
+  const mesh3d = new TornusMesh3dGenerator(packed.rootDir, { assets, env: mergedEnv });
+  const ttsEngine = new TornusTtsEngine(packed.rootDir, { env: mergedEnv });
   const characterCompiler = new TornusCharacterCompiler(packed.rootDir, assets, cfg.visionCritic);
   const knowledge = new KnowledgePipeline(options.repoRoot);
   const geo = new GeoPipeline(options.repoRoot);

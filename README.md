@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%2860%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%28101%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -193,7 +193,7 @@ Works natively on **macOS**, **Windows**, and **Linux**.
 | **A Subquadratic API key** *(required)* | [console.subq.ai](https://console.subq.ai) | Sign in, add a few dollars of credit (a full play session is typically `$0.20` to `$0.40`), and generate one API key. That single `SUBQ_API_KEY` powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). |
 | **Node.js 20 or newer** | [nodejs.org](https://nodejs.org/) (pick the **LTS** installer) | Includes `npm`. Verify with `node -v`. |
 | **Git** | [git-scm.com](https://git-scm.com/downloads) | Already installed on most Macs (or via Xcode Command Line Tools). |
-| **Chrome or Edge** *(recommended)* | — | Needed if you want to use the built-in voice microphone button. Typing works in any browser. |
+| **Chrome or Edge** *(recommended)* | — | Recommended for full WebGPU rendering (including Mode 1's path-traced reference toggle) and the built-in voice microphone button. Typing works in any browser. |
 | **Python 3** *(optional)* | [python.org](https://www.python.org/downloads/) | Only needed if you want to try Mode 3's Python terminal demo. |
 
 **Why Subquadratic specifically?** Tornus is built and tested for Subquadratic's **SubQ Savant** (`4M`-token context with automatic prefix caching at `$0.01/1M` cached input) and **SubQ Snap** (`/v1/systemone` fast routing). Other providers are not currently tested or supported—whole-app Turn-1 prefixes (`1.5M` to `3.4M` tokens) exceed most other models' context windows and do not support Snap routing.
@@ -228,7 +228,7 @@ Open `.env.local` in any text editor (TextEdit, Notepad, VS Code) and replace `y
 SUBQ_API_KEY=paste_your_real_subq_key_here
 ```
 
-Save the file. Leave all the `#` commented lines as-is (they are optional overrides for power users; Tornus's defaults are already tuned).
+Save the file. Leave all the `#` commented lines as-is for the default setup—Tornus works out of the box with just `SUBQ_API_KEY` (local zero-key Kokoro-82M neural TTS and `$0` deterministic Look-Dev auditing are built in; uncomment the optional lines later only if you want VLM art direction via Gemini/OpenAI/Anthropic, cloud TTS, or Tier-3 3D mesh generation).
 
 ### 4. Launch the Live 3D World
 
@@ -240,7 +240,7 @@ Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (r
 
 ### 5. Your first 5 minutes inside Tornus
 
-1. **Click `Prime` once** in the top-right Tornus bar. This loads the entire 3D world plus Three.js, Cannon-es, and Tone.js (`~1.6M` tokens) into SubQ Savant's prefix cache once (`~35` to `55` seconds, `~$0.16`). Wait until the pill turns green (`Primed · ready`).
+1. **Click `Prime` once** in the top-right Tornus bar. This loads the entire 3D world plus Three.js, Cannon-es, and Tone.js (`~1.81M` tokens) into SubQ Savant's prefix cache once (`~35` to `55` seconds, `~$0.18`). Wait until the pill turns green (`Primed · ready`).
 2. **Try a fast tweak first** (type or click the mic in the bottom bar):
    ```text
    Make the glowing floating orb in the center warm golden amber.
@@ -255,13 +255,17 @@ Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (r
    Reimagine this whole courtyard as a classic 2D pixel-art isometric point-and-click adventure game, keeping everyone already here alive inside the 2D world.
    ```
 5. **Explore the HUD controls:**
-   - **`Undo`**: Instantly reverts the last change on disk and in the live scene (even snapping a 2D isometric takeover back to the 3D world).
-   - **`Save`**: Commits changes you want to keep to your local git history (never pushes).
+   - **`Undo`** / **`Save`**: `Undo` instantly reverts the last change on disk and in the live scene (even snapping a 2D isometric takeover back to 3D); `Save` commits accepted edits to your local git history (never pushes).
+   - **`Detail: Balanced`**: Switch live between **`Fast · 60 fps`**, **`Balanced`** (default for laptops), and **`Ultra · High Detail`** with a live GPU forecast and zero KV-cache reset.
+   - **`Look-Dev`**: Open the closed-loop visual refiner for a free **`1-Shot Audit ($0)`** or multi-pass **`Run Polish`** with Keep-Best auto-undo (optionally comparing against the WebGPU path-tracer oracle or a VLM key in `.env.local`).
+   - **`Export HTML`**: Packages the live Mode 1 3D WebGPU world and cached assets into a single `<12 MB` standalone `.html` file you can open or share with no server.
    - **`SPxF`**: Optional toggle to warm extra disjoint prefix banks beyond 4M tokens (see [SPxF](#staged-prefix-fusion-spxf--companion-papers)).
-   - **`Layers` → `Keep-Warm`**: SubQ's KV cache stays hot for ~5 minutes of inactivity. Turn on `Keep-Warm: Auto` if you plan to pause between prompts (pings every 3.5 min for `~$0.017`, auto-pauses after 25 min idle).
+   - **`Chat`** / **`Audio: On`**: `Chat` opens a Co-Creation Fork drawer to brainstorm before building; `Audio: On` mutes/unmutes Tone.js foley and local zero-key Kokoro-82M neural NPC voices.
+   - **`Layers` → `Keep-Warm` & `Guardrails`**: SubQ's KV cache stays hot for ~5 minutes of inactivity—turn on `Keep-Warm: Auto` if you pause between prompts (pings every 3.5 min for `~$0.018`, auto-pauses after 25 min idle). `Guardrails` switches between FPS-protective `Auto` and `Lax` lab mode.
+   - **Mode 1 bottom controls tray:** Click **`Scenario: GoldenEye Dam`** to jump straight into the built-in Dam scenario (and back to the Courtyard), or **`Renderer: Real-Time WebGPU`** (`Alt+R`) to compare against a 256 spp WebGPU path-traced reference frame.
 
 > [!TIP]
-> **What does this cost?** At published SubQ API rates (`$0.10/1M` cold input, `$0.01/1M` cached input, `$0.50/1M` output), priming Mode 1 once costs `~$0.16`, and each subsequent live edit hits `99.6%` to `99.99%` prefix cache reuse for roughly **`$0.02` to `$0.05`**. The live dollar counter in the HUD tracks your session spend in real time.
+> **What does this cost?** At published SubQ API rates (`$0.10/1M` cold input, `$0.01/1M` cached input, `$0.50/1M` output), priming Mode 1 once costs `~$0.18`, and each subsequent live edit hits `99.6%` to `99.99%` prefix cache reuse for roughly **`$0.02` to `$0.05`**. The live dollar counter in the HUD tracks your session spend in real time.
 
 <details>
 <summary><b>Troubleshooting &amp; Common Questions</b></summary>
@@ -280,7 +284,7 @@ Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (r
 
 | Mode | Command | What it shapes | Turn-1 Prefix | Verifier & Reload |
 |---|---|---|---|---|
-| **Mode 1 · 3D World** | `npm run world` | Built-in Three.js + Cannon-es + Tone.js 3D sandbox (`http://localhost:5173`) | `~1.6M` tok (`1,093` files) | `esbuild` + in-memory `tsc` + Vite HMR |
+| **Mode 1 · 3D World** | `npm run world` | Built-in Three.js r188 WebGPU + Cannon-es + Tone.js 3D sandbox (`http://localhost:5173`) | `~1.81M` tok (`823` files) | `esbuild` + in-memory `tsc` + Vite HMR |
 | **Mode 2 · Wrap App** | `npm run wrap -- <dir>` | Any existing Vite/React web app (`http://localhost:5174`), including Excalidraw | Up to `3.4M` tok + optional `SPxF` | `esbuild` + in-memory `tsc` + Vite / Proxy HMR |
 | **Mode 3 · Connect** | `npm run connect -- <dir>` | Non-browser runtimes (Python TUIs, daemons, game servers, local tools) | Full app source | Custom `verify.command` + `POST /reload` |
 
@@ -393,7 +397,7 @@ flowchart LR
 
 When a single 4M-token window is not enough, clicking **`SPxF`** in the Tornus HUD activates **Staged Prefix Fusion**: staging multiple disjoint, byte-isolated Prefix Banks (`1` `mutable-tail` codebase bank + `N` read-only `frozen` reference/SDK banks) in parallel prefix residency on a single API key, paced by a rolling-60s TPM scheduler, deadline keep-warms, offline IDF symbol indexing, and `STATUS: ABSTAIN`-filtered candidate packets (`CLAIM / SOURCE [S####] / EXCERPT`).
 
-- **In Mode 1 (`tornus world`):** 3 frozen banks (`TypeScript & Web APIs`, `Three & Audio Types`, `Tornus Engine & Docs`) stand by beside Brain A (`~5.93M` total across 4 banks).
+- **In Mode 1 (`tornus world`):** 4 frozen banks (`TypeScript & Web APIs`, `Three.js r188 TSL Docs & Types`, `Tornus Engine & Docs`, and `10 built-in 3D/WebGPU/GIS/Character Playbooks`) stand by beside Brain A.
 - **In Mode 2 (`examples/excalidraw/tornus.json`):** 6 frozen banks stand by beside Excalidraw (`9.60M` hot tokens across `7/7` banks, verified at `100.0%` cache hit across all 6 frozen banks).
 - **Custom apps:** Declare `"spxf": { "banks": [...] }` in any app's `tornus.json`, or attach folders ad-hoc via `--specialist <dir1,dir2>`.
 
@@ -471,16 +475,17 @@ All costs below are computed from published SubQ API rates (`subq-savant-1.4`: `
 
 ```text
 tornus/
-├── cli/                  # CLI entry points (`world`, `wrap`, `connect`, `inspect`, `bench`, `playtest`)
-├── engine/               # Core session tape, Snap router, SPxF cache fabric, patcher/tsc gate, HUD injector
-├── world/                # Mode 1 live 3D sandbox (Three.js + Cannon-es + Tone.js)
+├── cli/                  # CLI entry points (`world`, `wrap`, `connect`, `lookdev`, `inspect`, `bench`, `export-html`)
+├── engine/               # Core session tape, Snap router, SPxF cache fabric, Look-Dev, TTS, Character GLB, HUD injector
+├── playbooks/            # Built-in standby SPxF playbooks (WebGPU/TSL, 3DGS, WGSL, GIS, foliage, characters, foley)
+├── world/                # Mode 1 live 3D WebGPU sandbox (Three.js r188 + Cannon-es + Tone.js + Kokoro TTS)
 ├── examples/
 │   ├── demo-app/         # Mode 2 built-in Vite Kanban wrap target
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
 │   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
 ├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
-├── tests/                # 64 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, urban, 3DGS, WGSL, live systems)
-├── tornus.json           # Mode 1 stratified layer & SPxF manifest
+├── tests/                # 101 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, Look-Dev, characters)
+├── tornus.json           # Mode 1 stratified layer & 4-bank SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
 ```
 
@@ -491,8 +496,12 @@ npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
 
 # Verify everything locally:
-npm test              # 56/56 unit tests (offline, ~4s)
+npm test              # 101/101 unit tests (offline, ~7s)
 npm run typecheck     # 0 TypeScript errors
+
+# Additional built-in tools:
+npm run lookdev -- --dry-run      # $0 deterministic Look-Dev audit of Mode 1 via headless Chrome CDP
+npm run export-html               # Bundle Mode 1 into a single <12 MB standalone .html file
 
 # Optional live API verification benchmarks (uses your SUBQ_API_KEY):
 npm run bench -- --live

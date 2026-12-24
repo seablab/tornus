@@ -895,16 +895,22 @@ const REPO_ROOT = path.resolve(__dirname, "..");
  *   German, Welsh/Brythonic (`cy`), and direct IPA passthrough (`phonemes`).
  * - Computes & caches engine-neutral timestamped lip-sync viseme timelines (`.visemes.json`) right beside each `.wav`.
  */
+export interface TornusTtsEngineOptions {
+  env?: NodeJS.ProcessEnv;
+}
+
 export class TornusTtsEngine {
   private readonly cacheDir: string;
+  private readonly env: NodeJS.ProcessEnv;
   private readonly voiceVectorCache = new Map<string, Float32Array>();
   private kokoroPromise: Promise<KokoroInstanceLike> | null = null;
   private transformersTensorCtor: (new (dtype: string, data: Float32Array, dims: number[]) => unknown) | null = null;
   private phonemizeFn: ((text: string, lang: string) => Promise<string[]>) | null = null;
   private serializeQueue: Promise<void> = Promise.resolve();
 
-  constructor(rootDir: string) {
+  constructor(rootDir: string, opts?: TornusTtsEngineOptions) {
     this.cacheDir = path.join(rootDir, ".tornus-cache", "tts");
+    this.env = opts?.env ?? process.env;
   }
 
   listVoices(): readonly KokoroVoiceInfo[] {
@@ -1065,11 +1071,11 @@ export class TornusTtsEngine {
     text: string,
     cast: { primaryVoice: string; speed: number; label: string }
   ): Promise<{ wavBuffer: Buffer; provider: "openai" | "elevenlabs"; sampleRate: number } | null> {
-    const mode = (process.env.TORNUS_TTS_PROVIDER ?? "auto").trim().toLowerCase();
+    const mode = (this.env.TORNUS_TTS_PROVIDER ?? "auto").trim().toLowerCase();
     if (mode === "kokoro") return null;
 
-    const openaiKey = process.env.OPENAI_API_KEY?.trim();
-    if (openaiKey && (mode === "openai" || (mode === "auto" && process.env.TORNUS_PREFER_CLOUD_TTS === "1"))) {
+    const openaiKey = this.env.OPENAI_API_KEY?.trim();
+    if (openaiKey && (mode === "openai" || (mode === "auto" && this.env.TORNUS_PREFER_CLOUD_TTS === "1"))) {
       const voiceMap: Record<string, string> = {
         am_michael: "onyx",
         am_fenrir: "onyx",
@@ -1088,7 +1094,7 @@ export class TornusTtsEngine {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: process.env.TORNUS_OPENAI_TTS_MODEL?.trim() || "gpt-4o-mini-tts",
+          model: this.env.TORNUS_OPENAI_TTS_MODEL?.trim() || "gpt-4o-mini-tts",
           voice: voiceMap[cast.primaryVoice] ?? "onyx",
           input: text,
           response_format: "wav",
@@ -1118,7 +1124,7 @@ export class TornusTtsEngine {
 
     const cast = pickVoiceForCharacter(req);
     const visemeFps = Math.max(10, Math.min(60, Math.round(req.visemeFps ?? 30)));
-    const providerHint = (process.env.TORNUS_TTS_PROVIDER ?? "auto").trim().toLowerCase();
+    const providerHint = (this.env.TORNUS_TTS_PROVIDER ?? "auto").trim().toLowerCase();
     const cacheKey = JSON.stringify({
       v: 2,
       providerHint,

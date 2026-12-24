@@ -24,7 +24,9 @@ import {
   splitOrmPngToGrayscaleMaps,
 } from "../engine/assetBridge";
 import { KvCacheFabric } from "../engine/cacheFabric";
-import { estimateSavantUsd, estimateSnapUsd, loadTornusConfig } from "../engine/config";
+import { estimateSavantUsd, estimateSnapUsd, loadMergedEnv, loadTornusConfig } from "../engine/config";
+import { TornusMesh3dGenerator } from "../engine/meshGenerator";
+import { TornusTtsEngine } from "../engine/ttsEngine";
 import { buildGeocodeCandidates, latLonToMercatorTile, projectLatLonToMeters } from "../engine/geoPipeline";
 import { resolveUrbanLayout } from "../engine/urbanLayout";
 import { exportStandaloneWorldHtml, STANDALONE_HTML_HARD_LIMIT_BYTES } from "../engine/htmlExporter";
@@ -2743,6 +2745,36 @@ test("ViteBrowserAdapter deterministic HMR fallback invalidates import.meta.glob
     assert.equal(dedupRes.detail, "Vite HMR watching 1 file(s)");
   } finally {
     await server.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadMergedEnv merges .env and .env.local with process.env precedence for Mesh3D and TTS providers", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-env-merge-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpRoot, ".env"),
+      "TORNUS_MESH3D_URL=http://127.0.0.1:8080/from-env\nTORNUS_TTS_PROVIDER=kokoro\n",
+      "utf-8"
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, ".env.local"),
+      "TORNUS_MESH3D_URL=http://127.0.0.1:9090/from-local\nTRIPO_API_KEY=tripo_local_key\nTORNUS_TTS_PROVIDER=openai\n",
+      "utf-8"
+    );
+    const merged = loadMergedEnv(tmpRoot, { TORNUS_TTS_PROVIDER: "kokoro" });
+    assert.equal(merged.TORNUS_MESH3D_URL, "http://127.0.0.1:9090/from-local");
+    assert.equal(merged.TRIPO_API_KEY, "tripo_local_key");
+    assert.equal(merged.TORNUS_TTS_PROVIDER, "kokoro", "Shell process.env must take precedence over .env.local");
+
+    const mesh = new TornusMesh3dGenerator(tmpRoot, { env: merged });
+    const status = mesh.getStatus();
+    assert.equal(status.configured, true);
+    assert.deepEqual(status.availableProviders, ["local", "tripo"]);
+
+    const tts = new TornusTtsEngine(tmpRoot, { env: merged });
+    assert.ok(tts.listVoices().length > 0);
+  } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -400,7 +400,7 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
       <div class="modes-list">
         <div class="mode-row">
           <div class="mode-label">Mode 1 <code>tornus world</code></div>
-          <p>Live 3D sandbox (Three.js + Cannon-es + Tone.js, ~1.69M tokens) with real-time Snap/Savant NPCs, orthographic isometric camera switching, CC0 Poly Haven asset bridge, and post-HMR auto-heal.</p>
+          <p>Live 3D WebGPU sandbox (Three.js r188 + Cannon-es + Tone.js + local Kokoro-82M neural TTS, ~1.81M tokens) with real-time Snap/Savant NPCs, orthographic isometric camera switching, CC0 asset bridge, closed-loop Look-Dev, standalone &lt;12&nbsp;MB HTML export, and post-HMR auto-heal.</p>
         </div>
         <div class="mode-row">
           <div class="mode-label">Mode 2 <code>tornus wrap</code></div>
@@ -510,7 +510,7 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
         <ul style="margin:.4rem 0 0;padding-left:1.2rem">
           <li><strong>Subquadratic API key (required):</strong> Sign in at <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>console.subq.ai</strong></a>, add a few dollars of credit (a typical play session costs <code>$0.20–$0.40</code>), and generate one API key. That single <code>SUBQ_API_KEY</code> powers both <strong>SubQ Savant</strong> (<code>subq-savant-1.4</code>) and <strong>SubQ Snap</strong> (<code>subq-snap-1.3</code>). Other LLM providers are not currently tested or supported, because Tornus relies on Savant’s 4M-token prefix cache and Snap’s <code>/v1/systemone</code> router.</li>
           <li><strong>Node.js 20+ LTS &amp; Git:</strong> Install <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+ LTS</a> (includes <code>npm</code>) and <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>.</li>
-          <li><strong>Optional:</strong> Chrome or Edge for the built-in voice mic button (typing works in any browser), and <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3</a> only if you want to try Mode 3.</li>
+          <li><strong>Optional:</strong> Chrome or Edge (recommended for full WebGPU + path-tracer support and the built-in voice mic button; typing works in any browser), <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3</a> only if you want to try Mode 3, and optional keys in <code>.env.local</code> for VLM Look-Dev art direction, cloud TTS, or Tier-3 3D mesh generation (local Kokoro-82M TTS and <code>$0</code> deterministic Look-Dev work with zero extra keys).</li>
         </ul>
       </div>
       <pre class="commands" tabindex="0"><code>git clone https://github.com/seablab/tornus.git
@@ -529,8 +529,12 @@ npm run wrap -- examples/demo-app --knowledge node_modules/tone/build/esm
 
 # Mode 3: Connect to the live non-browser Python TUI (two terminals; use `python` on Windows if needed)
 python3 examples/python-tui/host.py
-npm run connect -- examples/python-tui</code></pre>
-      <p class="lead-note">Want to wrap Tornus around your own Vite, Next.js, Webpack, or Python app? Follow the step-by-step <a href="https://github.com/seablab/tornus/blob/main/docs/WRAPPING-YOUR-APP.md" target="_blank" rel="noopener">Wrapping Your Own App guide</a> (zero-config wrap, proxy mode, <code>tornus.json</code> manifests, and Mode 3 HTTP hooks). For starter prompts and troubleshooting, see the <a href="https://github.com/seablab/tornus#get-running-in-3-minutes" target="_blank" rel="noopener">3-minute onboarding guide on GitHub</a>.</p>
+npm run connect -- examples/python-tui
+
+# Extra built-in tools: $0 Look-Dev audit and single-file &lt;12 MB HTML export
+npm run lookdev -- --dry-run
+npm run export-html</code></pre>
+      <p class="lead-note">Inside the HUD, use <strong>Detail</strong> (Fast / Balanced / Ultra), <strong>Look-Dev</strong> (1-Shot Audit &amp; Keep-Best visual polish), <strong>Export HTML</strong>, <strong>SPxF</strong>, <strong>Chat</strong>, and 1-click <strong>Undo</strong> / <strong>Save</strong>. Want to wrap Tornus around your own Vite, Next.js, Webpack, or Python app? Follow the step-by-step <a href="https://github.com/seablab/tornus/blob/main/docs/WRAPPING-YOUR-APP.md" target="_blank" rel="noopener">Wrapping Your Own App guide</a> (zero-config wrap, proxy mode, <code>tornus.json</code> manifests, Look-Dev, and Mode 3 HTTP hooks). For starter prompts and troubleshooting, see the <a href="https://github.com/seablab/tornus#get-running-in-3-minutes" target="_blank" rel="noopener">3-minute onboarding guide on GitHub</a>.</p>
     </article>
   </div>
 </main>

@@ -8,7 +8,8 @@ Before wrapping an app, make sure you have:
 
 - **A Subquadratic API key (required):** Create an account at [console.subq.ai](https://console.subq.ai), add a few dollars of credit (a typical session costs `$0.20` to `$0.40`), and paste your key into `tornus/.env.local` as `SUBQ_API_KEY=...`. One key powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). Tornus is built and tested specifically for Subquadratic—other providers are not currently tested or supported because Turn-1 whole-app prefixes (`1.5M–3.4M` tokens) exceed most other context windows and do not support Snap routing.
 - **Node.js 20+ LTS & Git:** Clone Tornus and run `npm install` (see [Get Running in 3 Minutes](../README.md#get-running-in-3-minutes)).
-- **Chrome or Edge** *(recommended)* if you want to use the voice microphone button in the HUD (typing works in any browser).
+- **Chrome or Edge** *(recommended)* for full WebGPU support and the voice microphone button in the HUD (typing works in any browser).
+- **Optional keys (not required to start):** `.env.example` also documents optional overrides in `tornus/.env.local` for VLM-assisted Look-Dev (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or a local OpenAI-compatible VLM), cloud TTS (`TORNUS_TTS_PROVIDER=openai`), and Tier-3 Reference-to-3D mesh generation (`TORNUS_MESH3D_URL`, `TRIPO_API_KEY`, `MESHY_API_KEY`, or `TORNUS_MESH3D_HF_SPACE`). By default, Tornus uses local zero-key Kokoro-82M neural TTS and `$0` deterministic Look-Dev checks.
 
 Before experimenting on a real project, create a throwaway git branch in the target repo so your live changes stay isolated:
 
@@ -194,17 +195,35 @@ Re-run `npm run inspect -- /path/to/your-app` after editing `tornus.json` to ver
     ]
   }
   ```
-  Banks stay completely free in standby until you click **`SPxF`** in the HUD. See [`examples/excalidraw/tornus.json`](../examples/excalidraw/tornus.json) for a full 7-bank (`9.60M` hot tokens) working example, or attach folders ad-hoc via `--specialist <dir1,dir2>`.
+  Banks stay completely free in standby until you click **`SPxF`** in the HUD. You can also mount Tornus's built-in domain playbooks via virtual paths like `"tornus://playbooks/webgpu-aaa-pbr-gltf"` or `"tornus://playbooks/real-world-gis-terrain"` (see [`tornus.json`](../tornus.json) for all 10 built-in playbooks). See [`examples/excalidraw/tornus.json`](../examples/excalidraw/tornus.json) for a full 7-bank (`9.60M` hot tokens) working example, or attach folders ad-hoc via `--specialist <dir1,dir2>`.
 
-- **3D / WebGL / WebGPU asset & terrain hooks (`capabilities`):**
-  Tornus auto-detects Three.js, Babylon.js, and WebGPU from `package.json`, or you can declare capabilities explicitly to enable automatic CC0 Poly Haven PBR/GLTF and real-world DEM/GIS grounding:
+- **3D / WebGL / WebGPU asset, character & terrain hooks (`capabilities`):**
+  Tornus auto-detects Three.js, Babylon.js, and WebGPU from `package.json`, or you can declare capabilities explicitly to enable automatic CC0 Poly Haven/ambientCG PBR/GLTF, real-world DEM/GIS grounding, rigged `.glb` characters, multilingual Kokoro TTS, batched Snap crowds, and path-traced Look-Dev oracles (for browser renderers as well as `"blender"`, `"unreal"`, or `"godot"` hosts):
   ```json
   "capabilities": {
     "renderer": "threejs",
     "pbrTextures": true,
     "gltfModels": true,
     "gpuInstancing": true,
+    "foliageScatter": true,
+    "realTerrainDem": true,
+    "characterGlb": true,
+    "npcCrowd": true,
+    "multilingualTts": true,
+    "pathTracing": true,
     "assetApiHint": "Use our loadTexture(url) helper in src/assets.ts"
+  }
+  ```
+
+- **Closed-loop Look-Dev defaults (`lookdev` & `adapter.probeUrl`):**
+  Configure default pass count, target score, USD cap, optional path-tracer oracle, and vision critic provider right in `tornus.json` (and set `"adapter": { "probeUrl": "http://127.0.0.1:8765/probe" }` for non-browser hosts like Blender/Unreal/Godot):
+  ```json
+  "lookdev": {
+    "maxPasses": 3,
+    "targetScore": 88,
+    "usePathTraceOracle": false,
+    "maxUsd": 0.50,
+    "visionProvider": "auto"
   }
   ```
 
@@ -217,6 +236,7 @@ Tornus is not limited to web apps. Any local program can become live-malleable v
 1. **Expose two loopback HTTP endpoints on `127.0.0.1`:**
    - **`GET /state`** — returns a JSON snapshot of what your running program is currently doing (counters, entities, recent errors, frame preview) so Savant can see live runtime state.
    - **`POST /reload`** — receives `{"filesChanged": ["simulation.py"]}`, reloads the updated modules inside your running process (for example via Python's `importlib.reload(...)`) while keeping your live state dictionary intact, and returns `{"ok": true}` (or HTTP `500` with `{"ok": false, "error": "..."}` if reload fails).
+   - *(Optional for 3D engines)* **`POST /probe`** (`adapter.probeUrl`) — renders a live viewport (and optional path-traced reference) frame for Tornus's closed-loop Look-Dev refiner. You can also pass `--api-port 5175` to `connect` to expose Tornus's host-agnostic Character GLB, Multilingual Kokoro TTS, Batched Snap Crowd, and CC0 Asset HTTP APIs locally to native engines (Blender, Unreal, Godot, Python).
 
 2. **Add a `tornus.json` with a pre-commit `verify.command`:**
 
@@ -249,7 +269,7 @@ Then start your program in Terminal 1 and attach Tornus in Terminal 2:
 npm run connect -- /path/to/my-python-app
 ```
 
-At the `tornus>` prompt, type any plain-English change (or use `/state`, `/tier content`, `/tier systems`, `/undo`, `/save`, `/quit`). For scripted or single-shot edits, pass `--once "Add a status bar showing FPS"`.
+At the `tornus>` prompt, type any plain-English change (or use `/state`, `/audit`, `/lookdev [passes] [goal]`, `/tier content`, `/tier systems`, `/undo`, `/save`, `/quit`). For scripted or single-shot edits, pass `--once "Add a status bar showing FPS"`.
 
 See [`examples/python-tui/host.py`](../examples/python-tui/host.py) (~160 lines, stdlib-only Python) and [`examples/python-tui/tornus.json`](../examples/python-tui/tornus.json) for a complete working reference you can copy straight into your own project.
 
@@ -277,7 +297,17 @@ npm run connect -- <target-dir> \
   [--tier content|systems] \
   [--knowledge <dir1,dir2>] \
   [--specialist <dir1,dir2>] \
-  [--once "<prompt>"]
+  [--api-port 5175] \
+  [--once "<prompt>"] \
+  [--lookdev 3 --goal "<art direction>" --pathtrace --dry-run]
+
+# Standalone Closed-Loop Look-Dev (Mode 1 via headless Chrome CDP, or any HttpHostAdapter target):
+npm run lookdev -- [target-dir] \
+  [--passes 3] [--target-score 88] [--goal "<art direction>"] \
+  [--pathtrace] [--samples 32] [--max-usd 0.50] [--dry-run]
+
+# Package Mode 1 into a single <12 MB zero-server standalone .html file:
+npm run export-html -- [--out tornus-world.html] [--scenario courtyard|dam]
 ```
 
 ---

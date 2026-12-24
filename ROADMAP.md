@@ -48,8 +48,15 @@ Tornus is not a 3D object generator. Its real value is **live runtime malleabili
 
 ---
 
-## Next / Stretch Opportunities
+## Shipped Since 2026-12-12 (Updated 2026-12-23)
 
-1. **Dynamic Multi-Bank `SPxF` Orchestration:** Expose a declarative `SPxF` bank-routing contract so external hosts can attach task-specific frozen reference/asset/spec banks on demand without editing `tornus.json`.
-2. **Rich Open 3D Character/Rig Library Integration:** Extend `AssetBridge` beyond Poly Haven CC0 props/textures/HDRIs to curated CC0 rigged character/vehicle packs (e.g., Kenney / Quaternius GLB catalogs) for instant skinned NPCs and vehicles.
-3. **Demo Video & Public Submission:** Record live end-to-end footage across Modes 1–3 (`world` Grounded Dam + Undo, `wrap` Excalidraw + 1-click `8.72M` `SPxF` climb + Shader Lens / Fabric Lab / Solar System, `connect` Python TUI) and publish cleanly.
+The stretch goals below have since been built, unit-tested (`101/101` offline tests), and merged into `main`:
+
+1. **Dynamic Multi-Bank `SPxF` & GIS Pipeline — SHIPPED:** Added runtime drag-and-drop `SPxF` mounting for `.geojson` / `.gpx` / reference corpora, `GeoPipeline` (AWS Terrarium DEM + Esri World Imagery + pure-Node Esri MVT building polygons), `UrbanLayout` spatial conflict resolution, and the 10 built-in `tornus://playbooks/*` standby banks—demonstrated in the 4-era Caernarfon & *Segontium* Temporal Twin (`seablab/mote-caernarfon`).
+2. **Host-Agnostic Living Characters, Voice & Real-Mesh Asset Bridges — SHIPPED:** Built the clean-room MakeHuman + `.mhclo` parametric character compiler (`engine/characterCompiler.ts`, `world/src/runtime/humanCompiler.ts`), XPBD cloth physics (`world/src/runtime/clothPhysics.ts`), early 3-view maquette spot-check gate (`engine/maquetteGate.ts`), CMU MoCap BVH retargeting, local zero-key Kokoro-82M multilingual/Latin neural TTS + visemes (`engine/ttsEngine.ts`), batched Snap crowd engine (`engine/crowdEngine.ts`), zero-key Objaverse/Poly Haven/ambientCG/Smithsonian/Painted Worlds asset bridges, and pluggable Tier-3 Reference-to-3D mesh generation (`engine/meshGenerator.ts`).
+3. **Engine-Agnostic Closed-Loop Look-Dev & WebGPU Runtime Upgrades — SHIPPED:** Upgraded Mode 1 to Three.js r188 `WebGPURenderer` with TSL/SDF shaders, lazy 3D Gaussian Splatting (`gaussian-splat-lite`), raw-WGSL compute bridges, live 256 spp WebGPU path-tracer reference mode (`Alt+R`), closed-loop Look-Dev refinement with Keep-Best rollback (`npm run lookdev` + HUD `Look-Dev` panel + `adapter.probeUrl`), user-controlled `Fast` / `Balanced` / `Ultra` detail profiles, and `<12 MB` single-file standalone HTML export (`npm run export-html`).
+
+## Remaining / Stretch Opportunities
+
+1. **Additional Reference Showcase Repos:** Package more self-contained wrapped app examples (beyond Excalidraw, `mote-caernarfon`, and the Python TUI) including a live Blender/Godot `HttpHostAdapter` + `probeUrl` template.
+2. **End-to-End Walkthrough Video:** Record a narrated walkthrough covering Mode 1 (`world` + `Detail` / `Look-Dev` / `Export HTML`), Mode 2 (`wrap` + `SPxF`), and Mode 3 (`connect` + `--api-port`).
