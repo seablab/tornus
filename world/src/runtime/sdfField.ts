@@ -579,6 +579,53 @@ export class TornusSdfField {
     }
     this.texture.dispose();
   }
+
+  /**
+   * Sample smooth architectural interior enclosure (`0` = open outdoor sky, `1` = deep inside a
+   * registered `InteriorPortalZone` away from its doorway/window portal) at world-space `(x, y, z)`.
+   * Used by `TornusGraphicsRig` to drive physiological indoor-to-outdoor pupil exposure adaptation.
+   */
+  sampleEnclosureAt(x: number, y: number, z: number): number {
+    if (this.zones.length === 0) return 0;
+    let maxEnclosure = 0;
+
+    const smooth = (e0: number, e1: number, v: number): number => {
+      const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0 || 1e-6)));
+      return t * t * (3 - 2 * t);
+    };
+
+    for (let i = 0; i < this.zones.length; i++) {
+      const zn = this.zones[i];
+      // Soft 1.2 m transition across doorway threshold so walking in/out never steps abruptly
+      const inX = smooth(zn.min[0] - 0.9, zn.min[0] + 0.5, x) * smooth(zn.max[0] + 0.9, zn.max[0] - 0.5, x);
+      const inY = smooth(zn.min[1] - 0.4, zn.min[1] + 0.2, y) * smooth(zn.max[1] + 0.4, zn.max[1] - 0.2, y);
+      const inZ = smooth(zn.min[2] - 0.9, zn.min[2] + 0.5, z) * smooth(zn.max[2] + 0.9, zn.max[2] - 0.5, z);
+      const inside = inX * inY * inZ;
+      if (inside <= 0.001) continue;
+
+      const rx = x - zn.portalCenter[0];
+      const ry = y - zn.portalCenter[1];
+      const rz = z - zn.portalCenter[2];
+      const nl = Math.hypot(zn.portalNormal[0], zn.portalNormal[1], zn.portalNormal[2]) || 1;
+      const nx = zn.portalNormal[0] / nl;
+      const ny = zn.portalNormal[1] / nl;
+      const nz = zn.portalNormal[2] / nl;
+
+      const along = Math.max(0, rx * nx + ry * ny + rz * nz);
+      const px = rx - nx * along;
+      const py = ry - ny * along;
+      const pz = rz - nz * along;
+      const portalR = Math.max(0.5, zn.portalHalf[0], zn.portalHalf[1], zn.portalHalf[2]);
+      const distFromPortal = Math.hypot(along, Math.hypot(px, py, pz) * 0.65);
+      // Right at the open portal mouth (`distFromPortal < portalR`), keep exposure near outdoor levels
+      // so the exterior view doesn't blow out; dilate smoothly as the camera moves deeper inside.
+      const depthFactor = smooth(portalR * 0.45, portalR * 3.2 + 4.0, distFromPortal);
+      const enc = inside * (0.28 + 0.72 * depthFactor);
+      if (enc > maxEnclosure) maxEnclosure = enc;
+    }
+
+    return Math.max(0, Math.min(1, maxEnclosure));
+  }
 }
 
 function divSafe(a: Node<"float">, b: Node<"float"> | number): Node<"float"> {

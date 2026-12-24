@@ -32,6 +32,10 @@ export interface RenderProbePixelStats {
   clippedHighlightPct?: number;
   crushedShadowPct?: number;
   saturationMean?: number;
+  /** Percentage of pixels with exact `R === 0 && G === 0 && B === 0`. */
+  exactZeroPct?: number;
+  /** Largest non-letterbox contiguous exact-zero `(0,0,0)` silhouette island (%) surrounded by lit pixels (`meanLum >= 32`). */
+  largestBlackHoleIslandPct?: number;
 }
 
 export interface RenderProbeRequest {

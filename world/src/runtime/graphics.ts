@@ -50,6 +50,7 @@ import {
   vec2,
   vec3,
   vec4,
+  viewportCoordinate,
 } from "three/tsl";
 import { ao } from "three/examples/jsm/tsl/display/GTAONode.js";
 import { bilateralBlur } from "three/examples/jsm/tsl/display/BilateralBlurNode.js";
@@ -70,6 +71,7 @@ import {
   consumeUnfinishedBootLoad,
   type UnfinishedBootRecord,
 } from "./loadGuard";
+import type { TornusSdfField } from "./sdfField";
 import type { RenderSurfaceHandle, RenderSurfaceOptions, Vec3Input } from "./types";
 
 export type { ReferenceRenderOptions, ReferenceRenderStatus };
@@ -127,6 +129,7 @@ export interface VolumetricGodraysOptions {
 export class TornusGraphicsRig {
   readonly renderer: WebGPURenderer;
   private readonly scene: THREE.Scene;
+  private readonly sdf: TornusSdfField | null;
   private activeCamera: THREE.Camera;
 
   private initialized = false;
@@ -140,6 +143,13 @@ export class TornusGraphicsRig {
   private readonly uAoStrength = uniform(0.88);
   private readonly uSsrStrength = uniform(0.76);
   private readonly uVignette = uniform(0.14);
+  private readonly uGrainStrength = uniform(0.85);
+
+  // Physiological indoor-to-outdoor auto-exposure state (asymmetric pupil adaptation inside registered portal rooms)
+  private basePresetExposure = 1.08;
+  private adaptedExposureGain = 1.0;
+  private lastExposureTickMs = 0;
+  private readonly lastExposureCamPos = new THREE.Vector3(NaN, NaN, NaN);
 
   // Volumetric Tyndall god-rays uniforms & shadow light tracking
   private readonly uGodraysTint = uniform(new THREE.Color("#fff1d6"));
@@ -200,9 +210,15 @@ export class TornusGraphicsRig {
     dispose(): void;
   }>();
 
-  constructor(renderer: WebGPURenderer, scene: THREE.Scene, initialCamera: THREE.Camera) {
+  constructor(
+    renderer: WebGPURenderer,
+    scene: THREE.Scene,
+    initialCamera: THREE.Camera,
+    sdf?: TornusSdfField | null
+  ) {
     this.renderer = renderer;
     this.scene = scene;
+    this.sdf = sdf ?? null;
     this.activeCamera = initialCamera;
     this.referenceRenderer = new TornusReferenceRenderer(renderer, scene);
     this.basePixelRatio =
@@ -568,7 +584,7 @@ export class TornusGraphicsRig {
   setPreset(preset: GraphicsAtmospherePreset): void {
     this.preset = preset;
     if (preset === "interior-archviz") {
-      this.renderer.toneMappingExposure = 1.24;
+      this.basePresetExposure = 1.24;
       this.uAoStrength.value = 1.0;
       this.uSsrStrength.value = 0.88;
       this.uGodraysTint.value.set("#fff4e2");
@@ -581,7 +597,7 @@ export class TornusGraphicsRig {
         this.bloomNode.threshold.value = 0.92;
       }
     } else if (preset === "outdoor-overcast") {
-      this.renderer.toneMappingExposure = 1.14;
+      this.basePresetExposure = 1.14;
       this.uAoStrength.value = 0.94;
       this.uSsrStrength.value = 0.82;
       this.uGodraysTint.value.set("#d8e3ee");
@@ -594,7 +610,7 @@ export class TornusGraphicsRig {
         this.bloomNode.threshold.value = 1.14;
       }
     } else if (preset === "outdoor-golden") {
-      this.renderer.toneMappingExposure = 1.12;
+      this.basePresetExposure = 1.12;
       this.uAoStrength.value = 0.90;
       this.uSsrStrength.value = 0.80;
       this.uGodraysTint.value.set("#ffd9a6");
@@ -607,7 +623,7 @@ export class TornusGraphicsRig {
         this.bloomNode.threshold.value = 0.96;
       }
     } else if (preset === "twilight") {
-      this.renderer.toneMappingExposure = 1.18;
+      this.basePresetExposure = 1.18;
       this.uAoStrength.value = 0.95;
       this.uSsrStrength.value = 0.86;
       this.uGodraysTint.value.set("#b9c8e8");
@@ -620,7 +636,7 @@ export class TornusGraphicsRig {
         this.bloomNode.threshold.value = 0.85;
       }
     } else {
-      this.renderer.toneMappingExposure = 1.08;
+      this.basePresetExposure = 1.08;
       this.uAoStrength.value = 0.88;
       this.uSsrStrength.value = 0.76;
       this.uGodraysTint.value.set("#fff2dc");
@@ -633,6 +649,7 @@ export class TornusGraphicsRig {
         this.bloomNode.threshold.value = 1.08;
       }
     }
+    this.renderer.toneMappingExposure = this.basePresetExposure * this.adaptedExposureGain;
   }
 
   /**
@@ -966,8 +983,24 @@ export class TornusGraphicsRig {
       const vigDist = dot(vigUv, vigUv);
       const effVig = add(this.uVignette, mul(this.uUnderwaterBlend, 0.14));
       const vigFactor = sub(1.0, mul(smoothstep(0.14, 0.62, vigDist), effVig));
+      const vignettedRgb = mul(withBloom.rgb, vigFactor);
 
-      pipeline.outputNode = vec4(mul(withBloom.rgb, vigFactor), 1.0);
+      // Signal-dependent optical micro-grain & AgX-compensated anti-banding dither (Interleaved Gradient Noise):
+      // Pure ALU (zero texture fetches); scales gently with pre-tonemap radiance to counteract AgX highlight shoulder
+      // compression on sky/wall gradients while gating to exact zero in deep black shadows (`L < 0.001`).
+      const finishedRgb = Fn(() => {
+        const px = viewportCoordinate.xy;
+        const ignA = fract(mul(52.9829189, fract(add(mul(px.x, 0.06711056), mul(px.y, 0.00583715)))));
+        const ignB = fract(mul(52.9829189, fract(add(mul(add(px.x, 17.0), 0.06711056), mul(add(px.y, 31.0), 0.00583715)))));
+        const triNoise = sub(add(ignA, ignB), 1.0);
+        const lumRaw = clamp(dot(vignettedRgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 2.2);
+        const shadowGate = smoothstep(0.001, 0.024, lumRaw);
+        const agxCompAmp = mul(shadowGate, add(0.0038, mul(0.0082, lumRaw)));
+        const amp = mul(agxCompAmp, this.uGrainStrength);
+        return max(vec3(0.0), add(vignettedRgb, mul(vec3(triNoise), amp)));
+      })();
+
+      pipeline.outputNode = vec4(finishedRgb, 1.0);
       this.renderPipeline = pipeline;
       this.setPreset(this.preset);
     } catch (err) {
@@ -1280,11 +1313,54 @@ export class TornusGraphicsRig {
     this.currentlyUnderwater = blend > 0.5;
   }
 
+  private updateExposureAdaptation(camera: THREE.Camera): void {
+    const nowMs = performance.now();
+    const dtSec =
+      this.lastExposureTickMs > 0
+        ? Math.min(0.25, Math.max(0.001, (nowMs - this.lastExposureTickMs) / 1000))
+        : 0.016;
+    this.lastExposureTickMs = nowMs;
+
+    const cp = camera.position;
+    const camJumpMeters = Number.isFinite(this.lastExposureCamPos.x)
+      ? cp.distanceTo(this.lastExposureCamPos)
+      : Infinity;
+    this.lastExposureCamPos.copy(cp);
+
+    let targetGain = 1.0;
+    if (
+      this.sdf &&
+      !this.currentlyUnderwater &&
+      !this.referenceRenderer.isActive() &&
+      this.preset !== "interior-archviz"
+    ) {
+      const enclosure = this.sdf.sampleEnclosureAt(cp.x, cp.y, cp.z);
+      if (enclosure > 0.001) {
+        // Up to +0.48 EV (~1.39x) pupil dilation deep inside enclosed concrete bunkers / portal rooms
+        targetGain = Math.pow(2.0, 0.48 * enclosure);
+      }
+    }
+
+    if (!Number.isFinite(camJumpMeters) || camJumpMeters > 8.0) {
+      this.adaptedExposureGain = !Number.isFinite(camJumpMeters)
+        ? targetGain
+        : this.adaptedExposureGain + (targetGain - this.adaptedExposureGain) * 0.85;
+    } else {
+      // Biological pupil asymmetry: bright adaptation (0.28s) is ~2.7x faster than dark adaptation (0.75s)
+      const tauSec = targetGain < this.adaptedExposureGain ? 0.28 : 0.75;
+      const alpha = 1 - Math.exp(-dtSec / tauSec);
+      this.adaptedExposureGain += (targetGain - this.adaptedExposureGain) * alpha;
+    }
+
+    this.renderer.toneMappingExposure = this.basePresetExposure * this.adaptedExposureGain;
+  }
+
   render(camera: THREE.Camera): void {
     this.activeCamera = camera;
     if (!this.initialized || this.deviceLost) return;
 
     this.updateUnderwaterUniforms(camera);
+    this.updateExposureAdaptation(camera);
 
     // Optimize perspective depth precision on surface (0.15..4500m) so GTAO, SSR & water depth refraction have 4500x finer float32 Z precision,
     // expanding automatically only if the camera climbs above 700m toward orbital space!

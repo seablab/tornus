@@ -104,6 +104,20 @@ test("visionCritic: mandatory failing controls pass and enrichAndPersistProbe co
     const stats = computePixelStatsFromRgba(rt, w, h);
     assert.ok(stats.meanLuminance > 80 && stats.meanLuminance < 160);
     assert.ok(stats.luminanceStdDev > 25);
+    assert.equal(stats.largestBlackHoleIslandPct, 0, "Healthy textured frame must report 0% black-hole islands");
+
+    // Verify top/bottom letterbox bars touching viewport edges do NOT false-alarm as dead-mesh black holes
+    const letterboxed = makeSyntheticRgba(w, h, { bias: 118, contrast: 40 });
+    for (let y = 0; y < 3; y++) {
+      for (let x = 0; x < w; x++) {
+        const topIdx = (y * w + x) * 4;
+        const botIdx = ((h - 1 - y) * w + x) * 4;
+        letterboxed[topIdx] = letterboxed[topIdx + 1] = letterboxed[topIdx + 2] = 0;
+        letterboxed[botIdx] = letterboxed[botIdx + 1] = letterboxed[botIdx + 2] = 0;
+      }
+    }
+    const lbStats = computePixelStatsFromRgba(letterboxed, w, h);
+    assert.equal(lbStats.largestBlackHoleIslandPct, 0, "Full-edge letterbox bars must not trigger black-hole detector");
 
     const enriched = enrichAndPersistProbe(
       {

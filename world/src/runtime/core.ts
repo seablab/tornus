@@ -312,7 +312,7 @@ export class TornusCore implements TornusRuntime {
     this.foliage = createTornusFoliage();
     this.cloth = createTornusCloth();
     this.kinematics = createTornusKinematics(this.kinematicsRegistry);
-    this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera);
+    this.graphics = new TornusGraphicsRig(this.renderer, this.scene, this.camera, this.sdf);
     this.gpu = createTornusGpuBridge(this.renderer);
     this.internalSplats = createTornusSplats({
       renderer: this.renderer,

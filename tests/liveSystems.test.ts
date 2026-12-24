@@ -18,6 +18,7 @@ import {
   bakeRgbMaskTexture,
 } from "../world/src/runtime/materials";
 import { inspectSpatialScene } from "../world/src/runtime/spatialDiagnostics";
+import { TornusSdfField } from "../world/src/runtime/sdfField";
 import {
   createHubSharedTransport,
   createSharedStateHandle,
@@ -551,4 +552,24 @@ test("foliage, physical material auditor, RGB mask baker, and touchControls plan
   const pbBank = manifest.spxf.banks.find((b: { id: string }) => b.id === "tornus_3d_playbooks");
   assert.ok(pbBank.paths.includes("tornus://playbooks/procedural-foliage-and-live-systems"));
   assert.ok(fs.existsSync(path.join(repoRoot, "playbooks/procedural-foliage-and-live-systems.md")));
+
+  // 6. Portal-enclosure auto-exposure sampler ramps smoothly from 0 outdoors through doorway mouth into deep bunker rooms
+  const sdf = new TornusSdfField();
+  sdf.addInteriorZone("bunker", {
+    id: "dam_bunker",
+    min: [-6, 0, 0],
+    max: [6, 4.5, 18],
+    portalCenter: [0, 1.5, 0],
+    portalHalf: [1.5, 1.5, 0.4],
+    portalNormal: [0, 0, 1],
+  });
+  const outEnc = sdf.sampleEnclosureAt(0, 1.7, -4.0);
+  const mouthEnc = sdf.sampleEnclosureAt(0, 1.7, 0.6);
+  const deepEnc = sdf.sampleEnclosureAt(0, 1.7, 14.0);
+  assert.equal(outEnc, 0);
+  assert.ok(mouthEnc > 0.15 && mouthEnc < deepEnc, `Expected doorway mouth enclosure < deep interior (${mouthEnc} vs ${deepEnc})`);
+  assert.ok(deepEnc > 0.85, `Expected deep bunker enclosure > 0.85, got ${deepEnc}`);
+  sdf.clearOwner("bunker");
+  assert.equal(sdf.sampleEnclosureAt(0, 1.7, 14.0), 0);
+  sdf.dispose();
 });

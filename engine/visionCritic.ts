@@ -185,6 +185,7 @@ export function computePixelStatsFromRgba(
   let nonBlack = 0;
   let clippedHighlights = 0;
   let crushedShadows = 0;
+  let exactZeros = 0;
   let sumSat = 0;
 
   for (let p = 0; p < totalPixels; p++) {
@@ -203,6 +204,7 @@ export function computePixelStatsFromRgba(
     if (r > 3 || g > 3 || b > 3) nonBlack++;
     const maxC = Math.max(r, g, b);
     const minC = Math.min(r, g, b);
+    if (maxC === 0) exactZeros++;
     if (maxC >= 250) clippedHighlights++;
     if (lum <= 6) crushedShadows++;
     if (maxC > 0) sumSat += (maxC - minC) / maxC;
@@ -218,7 +220,80 @@ export function computePixelStatsFromRgba(
   const nonBlackPct = (nonBlack / totalPixels) * 100;
   const clippedHighlightPct = (clippedHighlights / totalPixels) * 100;
   const crushedShadowPct = (crushedShadows / totalPixels) * 100;
+  const exactZeroPct = (exactZeros / totalPixels) * 100;
   const saturationMean = sumSat / totalPixels;
+
+  // Detect contiguous exact-zero `(0,0,0)` dead-shader / dropped-buffer silhouette islands inside lit frames
+  let largestBlackHoleIslandPct = 0;
+  if (exactZeros >= 8 && exactZeroPct < 55 && meanLuminance >= 24 && width >= 8 && height >= 8) {
+    const visited = new Uint8Array(totalPixels);
+    const queue = new Int32Array(totalPixels);
+    for (let start = 0; start < totalPixels; start++) {
+      if (visited[start]) continue;
+      const s4 = start * 4;
+      if ((rgba[s4]! | rgba[s4 + 1]! | rgba[s4 + 2]!) !== 0) continue;
+
+      let head = 0;
+      let tail = 0;
+      visited[start] = 1;
+      queue[tail++] = start;
+
+      let count = 0;
+      let topEdge = 0;
+      let botEdge = 0;
+      let leftEdge = 0;
+      let rightEdge = 0;
+      let perimLumSum = 0;
+      let perimCount = 0;
+
+      while (head < tail) {
+        const cur = queue[head++]!;
+        count++;
+        const cy = Math.floor(cur / width);
+        const cx = cur - cy * width;
+        if (cy === 0) topEdge++;
+        if (cy === height - 1) botEdge++;
+        if (cx === 0) leftEdge++;
+        if (cx === width - 1) rightEdge++;
+
+        const neighbors = [
+          cx > 0 ? cur - 1 : -1,
+          cx + 1 < width ? cur + 1 : -1,
+          cy > 0 ? cur - width : -1,
+          cy + 1 < height ? cur + width : -1,
+        ];
+        for (let k = 0; k < 4; k++) {
+          const nb = neighbors[k]!;
+          if (nb < 0) continue;
+          const n4 = nb * 4;
+          const nr = rgba[n4]!;
+          const ng = rgba[n4 + 1]!;
+          const nbCol = rgba[n4 + 2]!;
+          if ((nr | ng | nbCol) === 0) {
+            if (!visited[nb]) {
+              visited[nb] = 1;
+              queue[tail++] = nb;
+            }
+          } else {
+            perimLumSum += 0.2126 * nr + 0.7152 * ng + 0.0722 * nbCol;
+            perimCount++;
+          }
+        }
+      }
+
+      const islandPct = (count / totalPixels) * 100;
+      const spansFullBorder =
+        topEdge > width * 0.65 ||
+        botEdge > width * 0.65 ||
+        leftEdge > height * 0.65 ||
+        rightEdge > height * 0.65;
+      const perimMeanLum = perimCount > 0 ? perimLumSum / perimCount : 0;
+
+      if (!spansFullBorder && perimCount >= 8 && perimMeanLum >= 32 && islandPct > largestBlackHoleIslandPct) {
+        largestBlackHoleIslandPct = islandPct;
+      }
+    }
+  }
 
   return {
     width,
@@ -233,6 +308,8 @@ export function computePixelStatsFromRgba(
     clippedHighlightPct: Number(clippedHighlightPct.toFixed(2)),
     crushedShadowPct: Number(crushedShadowPct.toFixed(2)),
     saturationMean: Number(saturationMean.toFixed(4)),
+    exactZeroPct: Number(exactZeroPct.toFixed(3)),
+    largestBlackHoleIslandPct: Number(largestBlackHoleIslandPct.toFixed(3)),
   };
 }
 
@@ -434,6 +511,23 @@ export function evaluateDeterministicProbe(
           message: `${px.crushedShadowPct.toFixed(1)}% of frame is crushed black shadow (meanLuminance=${px.meanLuminance}).`,
           suggestedFix:
             "Raise hemisphere/sky fill light or indirect bounce so shadow regions remain legible.",
+          targetHint: opts?.targetModule,
+        });
+      }
+      if (
+        typeof px.largestBlackHoleIslandPct === "number" &&
+        px.largestBlackHoleIslandPct >= 0.35 &&
+        px.meanLuminance >= 28
+      ) {
+        const isCriticalHole = px.largestBlackHoleIslandPct >= 2.0;
+        penalize(isCriticalHole ? 26 : 16, {
+          severity: isCriticalHole ? "critical" : "major",
+          category: "materials",
+          message: `Contiguous exact-zero (0,0,0) black-hole silhouette (${px.largestBlackHoleIslandPct.toFixed(
+            2
+          )}% of lit frame) — likely broken shader/TSL node, NaN normal, or dropped GPU buffer.`,
+          suggestedFix:
+            "Inspect meshes rendering pitch-black (0,0,0): ensure custom TSL normalNode transforms to view space without NaN division, textures have valid loaded data, and materials receive scene lighting.",
           targetHint: opts?.targetModule,
         });
       }
@@ -1464,5 +1558,40 @@ export function verifyLookDevFailingControls(): void {
     throw new Error(
       `FAILING CONTROL 7 VIOLATION: primitive organic proxies were not caught by organic_fidelity gate (score=${organicProxyAudit.score})`
     );
+  }
+
+  // Control 8: Contiguous exact-zero `(0,0,0)` dead-shader / dropped-GPU-buffer silhouette island inside a lit scene
+  const holeW = 40;
+  const holeH = 30;
+  const litWithBlackHole = new Uint8Array(holeW * holeH * 4);
+  for (let y = 0; y < holeH; y++) {
+    for (let x = 0; x < holeW; x++) {
+      const idx = (y * holeW + x) * 4;
+      const inDeadMesh = x >= 16 && x < 24 && y >= 11 && y < 19; // 8x8 = 64 px = 5.33% dead (0,0,0) hole
+      if (inDeadMesh) {
+        litWithBlackHole[idx] = 0;
+        litWithBlackHole[idx + 1] = 0;
+        litWithBlackHole[idx + 2] = 0;
+        litWithBlackHole[idx + 3] = 255;
+      } else {
+        litWithBlackHole[idx] = 118 + ((x * 7) % 35);
+        litWithBlackHole[idx + 1] = 124 + ((y * 5) % 28);
+        litWithBlackHole[idx + 2] = 104 + (((x + y) * 3) % 24);
+        litWithBlackHole[idx + 3] = 255;
+      }
+    }
+  }
+  const holeStats = computePixelStatsFromRgba(litWithBlackHole, holeW, holeH);
+  if ((holeStats.largestBlackHoleIslandPct ?? 0) < 5.0) {
+    throw new Error(
+      `FAILING CONTROL 8 VIOLATION: failed to measure 5.33% exact-zero black-hole island (got ${holeStats.largestBlackHoleIslandPct})`
+    );
+  }
+  const blackHoleAudit = evaluateDeterministicProbe({
+    ...healthyProbe,
+    pixelStats: holeStats,
+  });
+  if (!blackHoleAudit.defects.some((d) => d.category === "materials" && d.message.includes("black-hole"))) {
+    throw new Error("FAILING CONTROL 8 VIOLATION: contiguous exact-zero black-hole silhouette was not flagged");
   }
 }
