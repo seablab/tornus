@@ -2,7 +2,7 @@
  * Generalizable 2D Urban Spatial Conflict Resolver & Architectural Relationship Engine for Tornus.
  *
  * Solves the core GIS-to-3D failure modes across any real-world or procedural city:
- *  1. Eliminates clipping/merged buildings across OSM, Esri MVT, and custom footprints using
+ *  1. Eliminates clipping/merged buildings across OSM, Overture Maps, and custom footprints using
  *     exact 2D polygon intersection & containment (not naive centroid distance).
  *  2. Enforces clearance around hero landmarks/exclusions and active roadway carriageways.
  *  3. Detects architectural relationships for every building wall edge:

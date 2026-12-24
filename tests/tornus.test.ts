@@ -2244,16 +2244,16 @@ test("Generalizable AAA Capabilities Contract, AmbientCG/Pack Bridge, GeoTerrain
     const badTerrain = await invokeHttp("GET", "/api/tornus/geo/terrain?lat=abc&lon=-4.2");
     assert.equal(badTerrain.status, 400);
 
-    // 6. Satellite imagery manifest + tile bounds validation + true-polygon vectors validation
-    const imgRes = await invokeHttp("GET", "/api/tornus/geo/imagery?lat=53.1393&lon=-4.2768&sizeM=2048&zoom=16");
+    // 6. Open satellite imagery manifest + tile bounds validation + true-polygon vectors validation
+    const imgRes = await invokeHttp("GET", "/api/tornus/geo/imagery?lat=53.1393&lon=-4.2768&sizeM=2048&zoom=14");
     assert.equal(imgRes.status, 200);
     const imgJson = JSON.parse(imgRes.text);
-    assert.equal(imgJson.provider, "esri");
-    assert.equal(imgJson.zoom, 16);
-    assert.ok(imgJson.tiles.length > 0 && imgJson.tiles[0].url.startsWith("/api/tornus/geo/tile?provider=esri"));
+    assert.equal(imgJson.provider, "sentinel2");
+    assert.equal(imgJson.zoom, 14);
+    assert.ok(imgJson.tiles.length > 0 && imgJson.tiles[0].url.startsWith("/api/tornus/geo/tile?provider=sentinel2"));
     assert.ok(imgJson.bounds.maxLat > imgJson.bounds.minLat && imgJson.bounds.maxLon > imgJson.bounds.minLon);
 
-    const badTile = await invokeHttp("GET", "/api/tornus/geo/tile?provider=esri&z=99&x=0&y=0");
+    const badTile = await invokeHttp("GET", "/api/tornus/geo/tile?provider=sentinel2&z=99&x=0&y=0");
     assert.equal(badTile.status, 400);
 
     const badVec = await invokeHttp("GET", "/api/tornus/geo/vectors?lat=nan&lon=-4.2");
@@ -2264,7 +2264,7 @@ test("Generalizable AAA Capabilities Contract, AmbientCG/Pack Bridge, GeoTerrain
     const earthJson = JSON.parse(earthRes.text);
     assert.equal(earthJson.zoom, 3);
     assert.equal(earthJson.totalTiles, 64);
-    assert.match(earthJson.imageryTileTemplate, /\/api\/tornus\/geo\/tile/);
+    assert.match(earthJson.imageryTileTemplate, /\/api\/tornus\/geo\/tile\?provider=bluemarble/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -14,7 +14,7 @@ import {
 } from "./maquetteGate";
 import { loadMergedEnv, loadTornusConfig } from "./config";
 import { TornusCrowdEngine, type CrowdDecideBatchRequest } from "./crowdEngine";
-import { GeoPipeline } from "./geoPipeline";
+import { GeoPipeline, type GeoImageryProvider } from "./geoPipeline";
 import { exportStandaloneWorldHtml } from "./htmlExporter";
 import { buildHudScript } from "./hudInject";
 import { DEFAULT_HUD_THEME, HudThemeStore } from "./hudTheme";
@@ -1537,11 +1537,12 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
             const sizeM = Number(parsedUrl.searchParams.get("sizeM") ?? 2048) || 2048;
             const zoomParam = parsedUrl.searchParams.get("zoom");
             const zoom = zoomParam ? Number(zoomParam) : undefined;
+            const providerParam = (parsedUrl.searchParams.get("provider") ?? "sentinel2").toLowerCase() as GeoImageryProvider;
             if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
               sendJson(res, 400, { error: "Provide numeric query parameters 'lat' and 'lon'." });
               return;
             }
-            const manifest = geo.buildImageryManifest({ lat, lon, sizeMeters: sizeM, zoom });
+            const manifest = geo.buildImageryManifest({ lat, lon, sizeMeters: sizeM, zoom, provider: providerParam });
             sendJson(res, 200, manifest);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -1550,7 +1551,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         }
         if (pathname === "/api/tornus/geo/tile" && req.method === "GET") {
           try {
-            const provider = (parsedUrl.searchParams.get("provider") ?? "esri") as "esri";
+            const provider = (parsedUrl.searchParams.get("provider") ?? "sentinel2").toLowerCase() as GeoImageryProvider;
             const z = Number(parsedUrl.searchParams.get("z"));
             const x = Number(parsedUrl.searchParams.get("x"));
             const y = Number(parsedUrl.searchParams.get("y"));

@@ -62,7 +62,7 @@ export interface GeoTerrainSnapshot {
   fetchedAt: string;
 }
 
-export type GeoImageryProvider = "esri";
+export type GeoImageryProvider = "sentinel2" | "bluemarble" | "custom";
 
 export interface GeoImageryTileRef {
   z: number;
@@ -141,7 +141,7 @@ export function mercatorTileToLatLon(tx: number, ty: number, zoom: number): { la
 
 /**
  * Zero-dependency pure-Node Mapbox Vector Tile (MVT v2 protobuf) polygon decoder for extracting
- * complete surveyed building footprints (e.g., Esri World Basemap v2 / OS OpenMap Local / Overture)
+ * complete surveyed building footprints (e.g., Overture Maps / OS OpenMap Local / OSM)
  * anywhere on Earth. Returns WGS84 [lat, lon][] outer rings for every polygon in the target layer.
  */
 export function decodeMvtPolygons(
@@ -149,7 +149,7 @@ export function decodeMvtPolygons(
   tileZ: number,
   tileX: number,
   tileY: number,
-  targetLayer = "Building"
+  targetLayer = "building"
 ): Array<Array<{ lat: number; lon: number }>> {
   const buf = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b ? zlib.gunzipSync(rawBuf) : rawBuf;
 
@@ -801,9 +801,9 @@ export class GeoPipeline {
   }
 
   /**
-   * Build a Web Mercator satellite orthophoto tile manifest (Esri World Imagery, zero API key) for
-   * any coordinate and patch size on Earth, pointing every tile at Tornus's disk-cached proxy
-   * `/api/tornus/geo/tile` so browser/WebGPU apps can composite crisp ortho textures with zero CORS.
+   * Build a Web Mercator satellite orthophoto tile manifest using open-licensed imagery
+   * (EOX Sentinel-2 Cloudless 2016 CC BY 4.0 or NASA Blue Marble Next Generation Public Domain,
+   * zero API key; optional user-configured `custom` template via `TORNUS_GEO_IMAGERY_URL`).
    */
   buildImageryManifest(opts: {
     lat: number;
@@ -817,10 +817,18 @@ export class GeoPipeline {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       throw new Error("Provide finite numeric 'lat' and 'lon' coordinates.");
     }
-    const provider: GeoImageryProvider = opts.provider ?? "esri";
+    const provider: GeoImageryProvider = opts.provider ?? "sentinel2";
     const sizeMeters = Math.max(200, Math.min(32_000, Math.round(opts.sizeMeters ?? 2048)));
-    const autoZoom = sizeMeters <= 1200 ? 17 : sizeMeters <= 3200 ? 16 : sizeMeters <= 8000 ? 14 : 13;
-    const zoom = Math.max(10, Math.min(18, Math.round(opts.zoom ?? autoZoom)));
+    const maxZoomForProvider = provider === "bluemarble" ? 8 : provider === "sentinel2" ? 15 : 18;
+    const autoZoom =
+      provider === "bluemarble"
+        ? Math.min(8, sizeMeters <= 8000 ? 8 : 7)
+        : sizeMeters <= 3200
+          ? 14
+          : sizeMeters <= 8000
+            ? 13
+            : 12;
+    const zoom = Math.max(0, Math.min(maxZoomForProvider, Math.round(opts.zoom ?? autoZoom)));
 
     const halfM = sizeMeters * 0.5;
     const dLat = halfM / 110_540;
@@ -860,9 +868,16 @@ export class GeoPipeline {
       }
     }
 
+    const attribution =
+      provider === "bluemarble"
+        ? "NASA Visible Earth / Blue Marble Next Generation (Public Domain)"
+        : provider === "custom"
+          ? "Custom user-configured imagery tile provider (TORNUS_GEO_IMAGERY_URL)"
+          : "Sentinel-2 cloudless (2016) by EOX IT Services GmbH (CC BY 4.0; contains modified Copernicus Sentinel data)";
+
     return {
       provider,
-      attribution: "Powered by Esri — Maxar, Earthstar Geographics, and the GIS User Community",
+      attribution,
       centerLat: lat,
       centerLon: lon,
       sizeMeters,
@@ -895,15 +910,16 @@ export class GeoPipeline {
     x: number,
     y: number
   ): Promise<{ buffer: Buffer; contentType: string; cached: boolean }> {
-    if (provider !== "esri") {
-      throw new Error(`Unsupported imagery provider "${String(provider)}".`);
+    if (provider !== "sentinel2" && provider !== "bluemarble" && provider !== "custom") {
+      throw new Error(`Unsupported imagery provider "${String(provider)}". Use "sentinel2", "bluemarble", or "custom".`);
     }
     const zi = Math.floor(z);
     const xi = Math.floor(x);
     const yi = Math.floor(y);
+    const maxZoom = provider === "bluemarble" ? 8 : provider === "sentinel2" ? 15 : 18;
     const maxCoord = 2 ** zi - 1;
-    if (!Number.isFinite(zi) || zi < 0 || zi > 18 || xi < 0 || xi > maxCoord || yi < 0 || yi > maxCoord) {
-      throw new Error(`Invalid tile coordinate z=${z} x=${x} y=${y}.`);
+    if (!Number.isFinite(zi) || zi < 0 || zi > maxZoom || xi < 0 || xi > maxCoord || yi < 0 || yi > maxCoord) {
+      throw new Error(`Invalid tile coordinate z=${z} x=${x} y=${y} for provider=${provider}.`);
     }
 
     const tileDir = path.join(this.cacheDir, "imagery", provider, String(zi));
@@ -912,13 +928,28 @@ export class GeoPipeline {
       return { buffer: fs.readFileSync(cachePath), contentType: "image/jpeg", cached: true };
     }
 
-    const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zi}/${yi}/${xi}`;
+    let url: string;
+    if (provider === "bluemarble") {
+      url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_NextGeneration/default/GoogleMapsCompatible_Level8/${zi}/${yi}/${xi}.jpeg`;
+    } else if (provider === "sentinel2") {
+      url = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/GoogleMapsCompatible/${zi}/${yi}/${xi}.jpg`;
+    } else {
+      const tpl = (process.env.TORNUS_GEO_IMAGERY_URL ?? "").trim();
+      if (!tpl || !/^https?:\/\//i.test(tpl)) {
+        throw new Error("Custom imagery provider requires TORNUS_GEO_IMAGERY_URL (https://.../{z}/{x}/{y}).");
+      }
+      url = tpl
+        .replace(/\{z\}/g, String(zi))
+        .replace(/\{x\}/g, String(xi))
+        .replace(/\{y\}/g, String(yi));
+    }
+
     const resp = await fetch(url, {
       headers: { "User-Agent": OSM_USER_AGENT },
       signal: AbortSignal.timeout(15_000),
     });
     if (!resp.ok) {
-      throw new Error(`Esri World Imagery tile HTTP ${resp.status} for ${zi}/${yi}/${xi}`);
+      throw new Error(`Open imagery tile (${provider}) HTTP ${resp.status} for ${zi}/${yi}/${xi}`);
     }
     const buffer = Buffer.from(await resp.arrayBuffer());
     fs.mkdirSync(tileDir, { recursive: true });
@@ -1103,9 +1134,9 @@ export class GeoPipeline {
       }
     }
 
-    // Supplement incomplete OSM residential blocks with surveyed Esri World Basemap v2 MVT building polygons!
+    // Supplement incomplete OSM residential blocks with open Overture Maps z14 PMTiles building footprints (CDLA-Permissive-2.0 / ODbL)!
     try {
-      const mvtZ = 15;
+      const mvtZ = 14;
       const tl = latLonToMercatorTile(centerLat + dLat, centerLon - dLon, mvtZ);
       const br = latLonToMercatorTile(centerLat - dLat, centerLon + dLon, mvtZ);
       const minTx = Math.floor(tl.x);
@@ -1114,7 +1145,6 @@ export class GeoPipeline {
       const maxTy = Math.floor(br.y);
       const tileCount = (maxTx - minTx + 1) * (maxTy - minTy + 1);
       if (tileCount <= 36) {
-        // Spatial hash of existing OSM building centroids (6m cells) so we only fill genuine OSM gaps
         const osmCells = new Set<string>();
         for (const b of buildings) {
           const gx = Math.floor(b.center.x / 6);
@@ -1123,8 +1153,24 @@ export class GeoPipeline {
             for (let dz = -1; dz <= 1; dz++) osmCells.add(`${gx + dx}:${gz + dz}`);
           }
         }
-        const mvtDir = path.join(this.cacheDir, "mvt", String(mvtZ));
+        const mvtDir = path.join(this.cacheDir, "overture-mvt", String(mvtZ));
         fs.mkdirSync(mvtDir, { recursive: true });
+        let pmUrl = "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/2026-12-16.0/buildings.pmtiles";
+        try {
+          const catResp = await fetch("https://stac.overturemaps.org/catalog.json", {
+            headers: { "User-Agent": OSM_USER_AGENT },
+            signal: AbortSignal.timeout(6_000),
+          });
+          if (catResp.ok) {
+            const cat = (await catResp.json()) as { latest?: string };
+            if (cat.latest && /^\d{4}-\d{2}-\d{2}\.\d+$/.test(cat.latest)) {
+              pmUrl = `https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/${cat.latest}/buildings.pmtiles`;
+            }
+          }
+        } catch {
+          // Use fallback release
+        }
+        const fetchPmTile = createOverturePmTileFetcher(pmUrl);
         let mvtId = 1;
         for (let ty = minTy; ty <= maxTy; ty++) {
           for (let tx = minTx; tx <= maxTx; tx++) {
@@ -1133,17 +1179,11 @@ export class GeoPipeline {
             if (fs.existsSync(tileFile)) {
               buf = fs.readFileSync(tileFile);
             } else {
-              const r = await fetch(
-                `https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/tile/${mvtZ}/${ty}/${tx}.pbf`,
-                { headers: { "User-Agent": OSM_USER_AGENT }, signal: AbortSignal.timeout(12_000) }
-              );
-              if (r.ok) {
-                buf = Buffer.from(await r.arrayBuffer());
-                fs.writeFileSync(tileFile, buf);
-              }
+              buf = await fetchPmTile(mvtZ, tx, ty);
+              if (buf && buf.length > 0) fs.writeFileSync(tileFile, buf);
             }
             if (!buf) continue;
-            const rings = decodeMvtPolygons(buf, mvtZ, tx, ty, "Building");
+            const rings = decodeMvtPolygons(buf, mvtZ, tx, ty, "building");
             for (const wgsRing of rings) {
               const pts = wgsRing.map((g) => projectLatLonToMeters(g.lat, g.lon, centerLat, centerLon));
               if (pts.length < 3) continue;
@@ -1156,7 +1196,7 @@ export class GeoPipeline {
               if (osmCells.has(cell)) continue;
               osmCells.add(cell);
               buildings.push({
-                id: `mvt_${mvtId++}`,
+                id: `overture_${mvtId++}`,
                 buildingType: "house",
                 levels: 2,
                 heightMeters: 5.7,
@@ -1168,15 +1208,15 @@ export class GeoPipeline {
         }
       }
     } catch {
-      // MVT supplement is best-effort; OSM base vectors remain valid
+      // Overture Maps supplement is best-effort; OSM base vectors remain valid
     }
 
-    // Resolve exact 2D polygon overlaps (OSM vs Esri MVT + self-overlaps), road carriageway collisions,
+    // Resolve exact 2D polygon overlaps (OSM vs Overture + self-overlaps), road carriageway collisions,
     // and classify every surviving perimeter wall as 'party' (shared terrace wall), 'street' (frontage), or 'open'!
     const resolvedLayout = resolveUrbanLayout(
       buildings.map((b) => ({
         id: b.id,
-        priority: b.id.startsWith("mvt_") ? 1 : b.name || b.amenity ? 3 : 2,
+        priority: b.id.startsWith("overture_") ? 1 : b.name || b.amenity ? 3 : 2,
         pts: b.footprint.map((p) => [p.x, p.z] as const),
         payload: b,
       })),
@@ -1200,7 +1240,7 @@ export class GeoPipeline {
       centerLat,
       centerLon,
       radiusMeters: radius,
-      attribution: "© OpenStreetMap contributors (ODbL) & Esri World Basemap v2",
+      attribution: "© OpenStreetMap contributors (ODbL) & Overture Maps Foundation (CDLA-Permissive-2.0 / ODbL)",
       buildings: cleanedBuildings.slice(0, maxBuildings),
       roads: roads.slice(0, maxRoads),
       historic,
@@ -1261,9 +1301,9 @@ export class GeoPipeline {
   }
 
   /**
-   * Whole-planet Earth tile manifest (AWS Terrarium global topography + Esri World Imagery global
-   * satellite) so planetary-scale 3D engines can render authentic continents, oceans & coastlines
-   * seamlessly all the way from street level out to orbit.
+   * Whole-planet Earth tile manifest (AWS Terrarium global topography + NASA Blue Marble Next
+   * Generation Public Domain global imagery) so planetary-scale 3D engines can render authentic
+   * continents, oceans & coastlines seamlessly all the way from street level out to orbit.
    */
   buildEarthGlobalManifest(zoom = 3): {
     zoom: number;
@@ -1280,8 +1320,156 @@ export class GeoPipeline {
       tilesPerAxis,
       totalTiles: tilesPerAxis * tilesPerAxis,
       elevationTileTemplate: `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/{x}/{y}.png`,
-      imageryTileTemplate: `/api/tornus/geo/tile?provider=esri&z=${z}&x={x}&y={y}`,
-      attribution: "AWS Open Data Mapzen Terrarium & Esri World Imagery",
+      imageryTileTemplate: `/api/tornus/geo/tile?provider=bluemarble&z=${z}&x={x}&y={y}`,
+      attribution: "AWS Open Data Mapzen Terrarium & NASA Blue Marble Next Generation (Public Domain)",
     };
   }
+}
+
+interface PmDirEntry {
+  tileId: bigint;
+  offset: number;
+  length: number;
+  runLength: number;
+}
+
+function zxyToPmTileId(z: number, x: number, y: number): bigint {
+  let acc = 0n;
+  for (let i = 0; i < z; i++) acc += 1n << BigInt(i * 2);
+  const n = 1 << z;
+  let d = 0n;
+  let tx = x;
+  let ty = y;
+  for (let s = n >> 1; s > 0; s >>= 1) {
+    const rx = (tx & s) > 0 ? 1 : 0;
+    const ry = (ty & s) > 0 ? 1 : 0;
+    d += BigInt(s) * BigInt(s) * BigInt((3 * rx) ^ ry);
+    if (ry === 0) {
+      if (rx === 1) {
+        tx = n - 1 - tx;
+        ty = n - 1 - ty;
+      }
+      const tmp = tx;
+      tx = ty;
+      ty = tmp;
+    }
+  }
+  return acc + d;
+}
+
+function readVarintBig(buf: Buffer, pos: number): [bigint, number] {
+  let val = 0n;
+  let shift = 0n;
+  while (pos < buf.length) {
+    const b = buf[pos++];
+    val |= BigInt(b & 0x7f) << shift;
+    if ((b & 0x80) === 0) break;
+    shift += 7n;
+  }
+  return [val, pos];
+}
+
+function parsePmDirectory(raw: Buffer, compressed: boolean): PmDirEntry[] {
+  const buf = compressed ? zlib.gunzipSync(raw) : raw;
+  let p = 0;
+  const [numBig, p0] = readVarintBig(buf, p);
+  p = p0;
+  const n = Number(numBig);
+  const tileIds: bigint[] = new Array(n);
+  const runLengths: number[] = new Array(n);
+  const lengths: number[] = new Array(n);
+  const offsets: number[] = new Array(n);
+
+  let lastId = 0n;
+  for (let i = 0; i < n; i++) {
+    const [d, np] = readVarintBig(buf, p);
+    p = np;
+    lastId += d;
+    tileIds[i] = lastId;
+  }
+  for (let i = 0; i < n; i++) {
+    const [v, np] = readVarintBig(buf, p);
+    p = np;
+    runLengths[i] = Number(v);
+  }
+  for (let i = 0; i < n; i++) {
+    const [v, np] = readVarintBig(buf, p);
+    p = np;
+    lengths[i] = Number(v);
+  }
+  for (let i = 0; i < n; i++) {
+    const [v, np] = readVarintBig(buf, p);
+    p = np;
+    offsets[i] = v === 0n && i > 0 ? offsets[i - 1] + lengths[i - 1] : Number(v - 1n);
+  }
+  const entries: PmDirEntry[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    entries[i] = { tileId: tileIds[i], offset: offsets[i], length: lengths[i], runLength: runLengths[i] };
+  }
+  return entries;
+}
+
+function createOverturePmTileFetcher(pmUrl: string): (z: number, x: number, y: number) => Promise<Buffer | null> {
+  let rootEntries: PmDirEntry[] | null = null;
+  let leafOff = 0;
+  let tileDataOff = 0;
+  let internalGzip = true;
+  const leafCache = new Map<string, PmDirEntry[]>();
+
+  const fetchBytes = async (start: number, length: number): Promise<Buffer> => {
+    const r = await fetch(pmUrl, {
+      headers: { Range: `bytes=${start}-${start + length - 1}`, "User-Agent": OSM_USER_AGENT },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!r.ok && r.status !== 206) throw new Error(`PMTiles HTTP ${r.status}`);
+    return Buffer.from(await r.arrayBuffer());
+  };
+
+  const findEntry = (entries: PmDirEntry[], tileId: bigint): PmDirEntry | null => {
+    let lo = 0;
+    let hi = entries.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const e = entries[mid];
+      if (e.tileId <= tileId) {
+        if (mid === entries.length - 1 || entries[mid + 1].tileId > tileId) return e;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return null;
+  };
+
+  return async (z: number, x: number, y: number): Promise<Buffer | null> => {
+    if (!rootEntries) {
+      const head = await fetchBytes(0, 16384);
+      if (head.toString("ascii", 0, 7) !== "PMTiles" || head[7] !== 3) return null;
+      const rootOff = Number(head.readBigUInt64LE(8));
+      const rootLen = Number(head.readBigUInt64LE(16));
+      leafOff = Number(head.readBigUInt64LE(40));
+      tileDataOff = Number(head.readBigUInt64LE(56));
+      internalGzip = head[97] === 2;
+      const rootSlice =
+        rootOff + rootLen <= head.length ? head.subarray(rootOff, rootOff + rootLen) : await fetchBytes(rootOff, rootLen);
+      rootEntries = parsePmDirectory(rootSlice, internalGzip);
+    }
+    const tileId = zxyToPmTileId(z, x, y);
+    let dir = rootEntries;
+    for (let depth = 0; depth < 4; depth++) {
+      const e = findEntry(dir, tileId);
+      if (!e) return null;
+      if (e.runLength > 0) {
+        return tileId < e.tileId + BigInt(e.runLength) ? fetchBytes(tileDataOff + e.offset, e.length) : null;
+      }
+      const key = `${e.offset}:${e.length}`;
+      let leaf = leafCache.get(key);
+      if (!leaf) {
+        leaf = parsePmDirectory(await fetchBytes(leafOff + e.offset, e.length), internalGzip);
+        leafCache.set(key, leaf);
+      }
+      dir = leaf;
+    }
+    return null;
+  };
 }
