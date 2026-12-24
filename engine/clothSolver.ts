@@ -409,6 +409,8 @@ export function bakeXpbdClothOntoMesh(
   mesh: ClothMeshTarget,
   opts: {
     pinnedVertices: ReadonlySet<number>;
+    /** Optional graduated `0..1` soft-anchor weights across the pin-to-free transition zone so heavy cloaks never show an artificial horizontal pin hinge. */
+    softPinWeights?: ReadonlyMap<number, number>;
     colliders: readonly CapsuleCollider[];
     frames?: number;
     substepsPerFrame?: number;
@@ -449,12 +451,30 @@ export function bakeXpbdClothOntoMesh(
       collisionMargin: opts.collisionMargin ?? 0.009,
       floorY: opts.floorY ?? 0.01,
     });
+    if (opts.softPinWeights && opts.softPinWeights.size > 0) {
+      for (const [sv, rawW] of opts.softPinWeights.entries()) {
+        if (sv < 0 || sv >= vCount || opts.pinnedVertices.has(sv)) continue;
+        const tether = Math.max(0, Math.min(1, rawW)) * 0.36;
+        if (tether <= 0) continue;
+        const v3 = sv * 3;
+        state.positions[v3] = state.positions[v3] * (1 - tether) + orig[v3] * tether;
+        state.positions[v3 + 1] = state.positions[v3 + 1] * (1 - tether) + orig[v3 + 1] * tether;
+        state.positions[v3 + 2] = state.positions[v3 + 2] * (1 - tether) + orig[v3 + 2] * tether;
+      }
+    }
   }
 
   let maxDisp = 0;
   let simCount = 0;
   for (let v = 0; v < vCount; v++) {
     const v3 = v * 3;
+    const softW = opts.softPinWeights?.get(v) ?? 0;
+    if (softW > 0 && !opts.pinnedVertices.has(v)) {
+      const wClamp = Math.max(0, Math.min(1, softW));
+      state.positions[v3] = state.positions[v3] * (1 - wClamp) + orig[v3] * wClamp;
+      state.positions[v3 + 1] = state.positions[v3 + 1] * (1 - wClamp) + orig[v3 + 1] * wClamp;
+      state.positions[v3 + 2] = state.positions[v3 + 2] * (1 - wClamp) + orig[v3 + 2] * wClamp;
+    }
     const dx = state.positions[v3] - orig[v3];
     const dy = state.positions[v3 + 1] - orig[v3 + 1];
     const dz = state.positions[v3 + 2] - orig[v3 + 2];

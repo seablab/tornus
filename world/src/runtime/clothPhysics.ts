@@ -32,6 +32,10 @@ export interface DrapedBannerOptions {
 export interface ClothRegistrationOptions {
   /** Fraction of height (from top) pinned rigidly so the rest of the fabric drapes/sways naturally. */
   pinTopFraction?: number;
+  /** Keep all front-of-chest/shoulder vertices static while smoothly ramping into a flowing rear cape (auto-enabled for cloaks/sagum). */
+  pinFrontOfTorso?: boolean;
+  /** Physical fabric weight preset (`"heavy_wool"` gives dense, high-inertia Roman wool hang without light-fabric flutter). */
+  fabricWeight?: "heavy_wool" | "medium_cloth" | "light_banner";
   windStrength?: number;
   stretchCompliance?: number;
   bendCompliance?: number;
@@ -68,6 +72,8 @@ interface ManagedClothInstance {
   mesh: THREE.Mesh;
   state: LocalXpbdState;
   restPositions: Float32Array;
+  softTether: Float32Array | null;
+  damping: number;
   windStrength: number;
   colliders: RuntimeCapsuleCollider[];
   floorY: number;
@@ -306,6 +312,8 @@ export class TornusClothController {
       mesh,
       state,
       restPositions: new Float32Array(state.positions),
+      softTether: null,
+      damping: 0.975,
       windStrength: opts.windStrength ?? 1.4,
       colliders: [],
       floorY: -height - 1,
@@ -322,23 +330,48 @@ export class TornusClothController {
 
     let minY = Infinity;
     let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
     for (let i = 0; i < posAttr.count; i++) {
       const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
     }
-    const pinThresh = maxY - Math.max(0.02, (maxY - minY) * (opts.pinTopFraction ?? 0.22));
+    const isCloakName = /cloak|cape|sagum|paludamentum/i.test(mesh.name || "");
+    const pinFront = opts.pinFrontOfTorso ?? isCloakName;
+    const weight = opts.fabricWeight ?? (isCloakName ? "heavy_wool" : "medium_cloth");
+    const spanY = Math.max(0.05, maxY - minY);
+    const pinThresh = maxY - Math.max(0.02, spanY * (opts.pinTopFraction ?? 0.22));
+    const softSpan = spanY * 0.16;
+    const midZ = (minZ + maxZ) * 0.5;
     const pinned = new Set<number>();
+    const softTether = new Float32Array(posAttr.count);
     for (let i = 0; i < posAttr.count; i++) {
-      if (posAttr.getY(i) >= pinThresh) pinned.add(i);
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      if (y >= pinThresh || (pinFront && z > midZ - 0.015)) {
+        pinned.add(i);
+        softTether[i] = 1;
+      } else if (softSpan > 1e-4 && y >= pinThresh - softSpan) {
+        const t = (y - (pinThresh - softSpan)) / softSpan;
+        softTether[i] = t * t * (3 - 2 * t);
+      }
     }
+
+    const defaultStretch = weight === "heavy_wool" ? 8e-5 : weight === "light_banner" ? 2.2e-4 : 1.5e-4;
+    const defaultBend = weight === "heavy_wool" ? 1.1e-2 : weight === "light_banner" ? 4.5e-2 : 3.0e-2;
+    const defaultWind = weight === "heavy_wool" ? 0.46 : weight === "light_banner" ? 1.35 : 1.0;
+    const damping = weight === "heavy_wool" ? 0.945 : 0.975;
 
     const state = buildXpbdState(
       posAttr.array as Float32Array,
       idxAttr.array as Uint16Array | Uint32Array,
       pinned,
-      opts.stretchCompliance ?? 1.5e-4,
-      opts.bendCompliance ?? 3.0e-2
+      opts.stretchCompliance ?? defaultStretch,
+      opts.bendCompliance ?? defaultBend
     );
 
     const key = `cloth_${this.seq++}`;
@@ -348,7 +381,9 @@ export class TornusClothController {
       mesh,
       state,
       restPositions: new Float32Array(state.positions),
-      windStrength: opts.windStrength ?? 1.0,
+      softTether,
+      damping,
+      windStrength: opts.windStrength ?? defaultWind,
       colliders: opts.colliders ?? [],
       floorY: opts.floorY ?? 0.01,
       isLive: false,
@@ -420,10 +455,24 @@ export class TornusClothController {
         Math.min(0.033, Math.max(0.004, dt)),
         budget.substeps,
         [w * (0.5 + 0.5 * gust), 0, w * (0.9 + 0.6 * Math.sin(this.elapsed * 1.3))],
-        0.975,
+        inst.damping,
         inst.colliders,
         inst.floorY
       );
+      if (inst.softTether) {
+        const p = inst.state.positions;
+        const r = inst.restPositions;
+        const st = inst.softTether;
+        for (let i = 0; i < st.length; i++) {
+          const tw = st[i];
+          if (tw <= 0 || tw >= 1) continue;
+          const k = tw * 0.28;
+          const i3 = i * 3;
+          p[i3] = p[i3] * (1 - k) + r[i3] * k;
+          p[i3 + 1] = p[i3 + 1] * (1 - k) + r[i3 + 1] * k;
+          p[i3 + 2] = p[i3 + 2] * (1 - k) + r[i3 + 2] * k;
+        }
+      }
       this.applyStateToMesh(inst.mesh, inst.state);
       inst.isLive = true;
     }
