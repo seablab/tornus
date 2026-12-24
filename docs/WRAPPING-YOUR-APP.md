@@ -198,7 +198,7 @@ Re-run `npm run inspect -- /path/to/your-app` after editing `tornus.json` to ver
   Banks stay completely free in standby until you click **`SPxF`** in the HUD. You can also mount Tornus's built-in domain playbooks via virtual paths like `"tornus://playbooks/webgpu-aaa-pbr-gltf"` or `"tornus://playbooks/real-world-gis-terrain"` (see [`tornus.json`](../tornus.json) for all 10 built-in playbooks). See [`examples/excalidraw/tornus.json`](../examples/excalidraw/tornus.json) for a full 7-bank (`9.60M` hot tokens) working example, or attach folders ad-hoc via `--specialist <dir1,dir2>`.
 
 - **3D / WebGL / WebGPU asset, character & terrain hooks (`capabilities`):**
-  Tornus auto-detects Three.js, Babylon.js, and WebGPU from `package.json`, or you can declare capabilities explicitly to enable automatic CC0 Poly Haven/ambientCG PBR/GLTF, real-world DEM/GIS grounding, rigged `.glb` characters, multilingual Kokoro TTS, batched Snap crowds, and path-traced Look-Dev oracles (for browser renderers as well as `"blender"`, `"unreal"`, or `"godot"` hosts):
+  Tornus auto-detects Three.js, Babylon.js, and WebGPU from `package.json`, or you can declare capabilities explicitly to enable automatic CC0 Poly Haven/ambientCG PBR/GLTF, real-world DEM/GIS grounding, rigged `.glb` characters, multilingual Kokoro TTS, batched Snap crowds, and path-traced Look-Dev oracles (for browser renderers as well as `"unity"`, `"blender"`, `"unreal"`, or `"godot"` hosts):
   ```json
   "capabilities": {
     "renderer": "threejs",
@@ -271,7 +271,7 @@ npm run connect -- /path/to/my-python-app
 
 At the `tornus>` prompt, type any plain-English change (or use `/state`, `/audit`, `/lookdev [passes] [goal]`, `/tier content`, `/tier systems`, `/undo`, `/save`, `/quit`). For scripted or single-shot edits, pass `--once "Add a status bar showing FPS"`.
 
-See [`examples/python-tui/host.py`](../examples/python-tui/host.py) (~160 lines, stdlib-only Python) and [`examples/python-tui/tornus.json`](../examples/python-tui/tornus.json) for a complete working reference you can copy straight into your own project.
+See [`examples/python-tui/host.py`](../examples/python-tui/host.py) (~160 lines, stdlib-only Python) and [`examples/python-tui/tornus.json`](../examples/python-tui/tornus.json) for a complete Python reference, or [`examples/unity/README.md`](../examples/unity/README.md) for a ready-to-drop **Unity Editor** walkthrough (`TornusBridge.cs` + `tornus.json`, including mounting the ArcGIS Maps SDK for Unity via `SPxF`).
 
 ---
 
@@ -327,3 +327,4 @@ npm run export-html -- [--out tornus-world.html] [--scenario courtyard|dam]
   - [`examples/demo-app/tornus.json`](../examples/demo-app/tornus.json) — Minimal Vite app
   - [`examples/excalidraw/tornus.json`](../examples/excalidraw/tornus.json) — Real open-source monorepo with Proxy HMR + 7-bank `9.60M` `SPxF`
   - [`examples/python-tui/tornus.json`](../examples/python-tui/tornus.json) — Non-browser Python 3 TUI with `py_compile` + `HttpHostAdapter`
+  - [`examples/unity/`](../examples/unity/README.md) — Unity Editor drop-in bridge (`TornusBridge.cs` + `tornus.json` + step-by-step walkthrough)

@@ -17,7 +17,7 @@ export interface SpxfBankConfig {
  * textures, polycount-safe GLTF models, GPU instancing, and real-world DEM/GIS grounding for 3D apps).
  */
 export interface TornusCapabilities {
-  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom" | "blender" | "unreal" | "godot";
+  renderer?: "threejs" | "webgpu-custom" | "webgl-custom" | "canvas2d" | "dom" | "blender" | "unreal" | "godot" | "unity";
   pbrTextures?: boolean;
   gltfModels?: boolean;
   gpuInstancing?: boolean;
@@ -311,7 +311,8 @@ export function loadManifest(rootDir: string): TornusManifest | null {
       rawR === "dom" ||
       rawR === "blender" ||
       rawR === "unreal" ||
-      rawR === "godot"
+      rawR === "godot" ||
+      rawR === "unity"
         ? rawR
         : undefined;
     capabilities = {

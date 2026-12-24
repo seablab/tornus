@@ -2797,3 +2797,25 @@ test("loadTornusConfig treats placeholder SUBQ_API_KEY values as unconfigured", 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Unity Mode 3 starter manifest loads with renderer=unity, HttpHostAdapter, and Layer 0 binary exclusions", () => {
+  const unityDir = path.join(repoRoot, "examples", "unity");
+  const manifest = loadManifest(unityDir);
+  assert.ok(manifest, "examples/unity/tornus.json must load cleanly");
+  assert.equal(manifest.mode, "generic");
+  assert.equal(manifest.capabilities?.renderer, "unity");
+  assert.equal(manifest.adapter?.type, "http");
+  assert.equal(manifest.adapter?.stateUrl, "http://127.0.0.1:8765/state");
+  assert.equal(manifest.adapter?.reloadUrl, "http://127.0.0.1:8765/reload");
+  assert.equal(manifest.adapter?.probeUrl, "http://127.0.0.1:8765/probe");
+
+  assert.equal(classifyPath("Library/ScriptAssemblies/Assembly-CSharp.dll", manifest), "layer0");
+  assert.equal(classifyPath("Assets/Scenes/Main.unity", manifest), "layer0");
+  assert.equal(classifyPath("Assets/Editor/TornusBridge.cs", manifest), "layer1");
+  assert.equal(classifyPath("Assets/Scripts/GIS/LayerLoader.cs", manifest), "layer2b");
+  assert.equal(classifyPath("Assets/Scripts/CameraSwitcher.cs", manifest), "layer2a");
+
+  const adapter = createHostAdapter(manifest);
+  assert.equal(adapter.kind, "http");
+  assert.ok(fs.existsSync(path.join(unityDir, "TornusBridge.cs")), "Unity Editor bridge C# script must exist");
+});

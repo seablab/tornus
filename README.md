@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%28102%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%28103%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -344,9 +344,9 @@ Open **[http://localhost:5174](http://localhost:5174)**, click **Prime**, draw a
 - Follow up: *"Make every other shape and line I draw on the canvas solid so the fabric and any torn scraps bounce off and pile onto whatever I sketch underneath."*
 - Or click **`SPxF`** to warm all `7/7` prefix banks (`9.60M` hot tokens) and ask for a 4-mode live GPU WebGL optical lens over your drawings.
 
-### Mode 3: Connect to a non-browser app (Python 3 TUI)
+### Mode 3: Connect to a non-browser app (Python 3 TUI or Unity Editor)
 
-Any local program becomes runtime-malleable by exposing two tiny loopback endpoints (`GET /state` and `POST /reload`) and a `tornus.json` manifest using `HttpHostAdapter`. Tornus ships with a zero-dependency Python 3 orbital simulation in `examples/python-tui/`:
+Any local program becomes runtime-malleable by exposing two tiny loopback endpoints (`GET /state` and `POST /reload`) and a `tornus.json` manifest using `HttpHostAdapter`. Tornus ships with a zero-dependency Python 3 orbital simulation in `examples/python-tui/` and a ready-to-drop **Unity Editor** starter kit in [`examples/unity/`](examples/unity/README.md) (`TornusBridge.cs` + `tornus.json` + walkthrough):
 
 ```bash
 # Terminal 1: start the live Python orbital TUI (use `python` on Windows if `python3` isn't aliased)
@@ -490,9 +490,10 @@ tornus/
 ├── examples/
 │   ├── demo-app/         # Mode 2 built-in Vite Kanban wrap target
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
-│   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
+│   ├── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
+│   └── unity/            # Mode 3 Unity Editor starter kit (`TornusBridge.cs`, `tornus.json`, walkthrough)
 ├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
-├── tests/                # 102 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, Look-Dev, characters)
+├── tests/                # 103 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, Look-Dev, characters)
 ├── Start-Tornus.bat      # Windows double-click launcher (installs packages, prompts for API key, opens browser)
 ├── tornus.json           # Mode 1 stratified layer & 4-bank SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
@@ -505,7 +506,7 @@ npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
 
 # Verify everything locally:
-npm test              # 102/102 unit tests (offline, ~7s)
+npm test              # 103/103 unit tests (offline, ~7s)
 npm run typecheck     # 0 TypeScript errors
 
 # Additional built-in tools:

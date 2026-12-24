@@ -1,0 +1,73 @@
+{
+  "name": "my-unity-project",
+  "description": "Unity Editor project connected live to Tornus Mode 3 (HttpHostAdapter + AssetDatabase.Refresh)",
+  "mode": "generic",
+  "defaultTier": "systems",
+  "layers": {
+    "layer0_exclude": [
+      "Library/**",
+      "Temp/**",
+      "Obj/**",
+      "Logs/**",
+      "Builds/**",
+      "UserSettings/**",
+      ".vs/**",
+      ".idea/**",
+      "**/*.meta",
+      "**/*.unity",
+      "**/*.prefab",
+      "**/*.asset",
+      "**/*.mat",
+      "**/*.fbx",
+      "**/*.obj",
+      "**/*.glb",
+      "**/*.gltf",
+      "**/*.png",
+      "**/*.jpg",
+      "**/*.tga",
+      "**/*.exr",
+      "**/*.wav",
+      "**/*.mp3",
+      "**/*.dll"
+    ],
+    "layer1_frozen": [
+      "tornus.json",
+      "Packages/manifest.json",
+      "ProjectSettings/ProjectVersion.txt",
+      "Assets/Editor/TornusBridge.cs"
+    ],
+    "layer2b_systems": [
+      "Assets/Scripts/Core/**",
+      "Assets/Scripts/GIS/**",
+      "Assets/Shaders/**"
+    ],
+    "layer2a_content": [
+      "Assets/Scripts/**",
+      "Assets/Data/**"
+    ]
+  },
+  "capabilities": {
+    "renderer": "unity",
+    "pbrTextures": true,
+    "gltfModels": true,
+    "gpuInstancing": true,
+    "realTerrainDem": true,
+    "characterGlb": true,
+    "npcCrowd": true,
+    "multilingualTts": true,
+    "assetApiHint": "Use Unity C# MonoBehaviours, URP/HDRP shaders, and optional localhost Tornus APIs when --api-port is enabled."
+  },
+  "lookdev": {
+    "maxPasses": 3,
+    "targetScore": 86,
+    "usePathTraceOracle": false,
+    "maxUsd": 0.40,
+    "visionProvider": "auto"
+  },
+  "adapter": {
+    "type": "http",
+    "stateUrl": "http://127.0.0.1:8765/state",
+    "reloadUrl": "http://127.0.0.1:8765/reload",
+    "probeUrl": "http://127.0.0.1:8765/probe"
+  }
+}
