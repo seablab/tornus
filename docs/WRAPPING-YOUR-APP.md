@@ -7,7 +7,7 @@ You do not need to modify an existing codebase to make it live-malleable. Tornus
 Before wrapping an app, make sure you have:
 
 - **A Subquadratic API key (required):** Create an account at [console.subq.ai](https://console.subq.ai), add a few dollars of credit (a typical session costs `$0.20` to `$0.40`), and paste your key into `tornus/.env.local` as `SUBQ_API_KEY=...`. One key powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). Tornus is built and tested specifically for Subquadratic—other providers are not currently tested or supported because Turn-1 whole-app prefixes (`1.5M–3.4M` tokens) exceed most other context windows and do not support Snap routing.
-- **Node.js 20+ LTS & Git:** Clone Tornus and run `npm install` (see [Get Running in 3 Minutes](../README.md#get-running-in-3-minutes)).
+- **Node.js 24 LTS (20+ works for Tornus):** Download the Tornus ZIP (no Git required—double-click `Start-Tornus.bat` on Windows) or clone Tornus and run `npm install` (see [Get Running in 3 Minutes](../README.md#get-running-in-3-minutes)). Git is optional.
 - **Chrome or Edge** *(recommended)* for full WebGPU support and the voice microphone button in the HUD (typing works in any browser).
 - **Optional keys (not required to start):** `.env.example` also documents optional overrides in `tornus/.env.local` for VLM-assisted Look-Dev (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or a local OpenAI-compatible VLM), cloud TTS (`TORNUS_TTS_PROVIDER=openai`), and Tier-3 Reference-to-3D mesh generation (`TORNUS_MESH3D_URL`, `TRIPO_API_KEY`, `MESHY_API_KEY`, or `TORNUS_MESH3D_HF_SPACE`). By default, Tornus uses local zero-key Kokoro-82M neural TTS and `$0` deterministic Look-Dev checks.
 

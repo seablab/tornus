@@ -321,6 +321,12 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
       1024
     ).toFixed(2)} MB, ~${(packed.estTokens / 1_000_000).toFixed(2)}M tokens)${specTag} | Prefix=${packed.prefixHash}\n`
   );
+  if (!cfg.apiKey && !process.env.NODE_TEST_CONTEXT) {
+    console.log(
+      `[Tornus] Note: SUBQ_API_KEY is not set yet. You can explore the 3D world offline right now,\n` +
+        `         or get a key at https://console.subq.ai, add SUBQ_API_KEY=... to .env.local, and restart to enable Prime & live AI edits.\n`
+    );
+  }
 
   const hudSource = buildHudScript(options.mode);
   const injectHudHtml = (html: string): string => {
@@ -385,6 +391,7 @@ export function createTornusHttpRuntime(options: TornusPluginOptions): TornusHtt
         if (pathname === "/api/tornus/status" && req.method === "GET") {
           sendJson(res, 200, {
             ...session.getStatus(),
+            apiKeyConfigured: Boolean(cfg.apiKey),
             capabilities: appCapabilities,
             mutationInFlight: Boolean(activeMutation?.running),
           });

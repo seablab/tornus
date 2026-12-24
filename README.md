@@ -11,7 +11,7 @@ Powered by [Subquadratic](https://subq.ai)'s **SubQ Savant** (4M-token context, 
   <a href="https://lab.seabrook.co/"><img src="https://img.shields.io/badge/Seabrook_Lab-lab.seabrook.co-0f172a?style=flat-square" alt="Seabrook Lab"></a>
   <img src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-334155?style=flat-square" alt="macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/Node.js-20%2B-16a34a?style=flat-square" alt="Node.js 20+">
-  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%28101%20tests%29" alt="CI status"></a>
+  <a href="https://github.com/seablab/tornus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seablab/tornus/ci.yml?branch=main&style=flat-square&label=CI%20%28102%20tests%29" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -39,7 +39,7 @@ Normally when you use a piece of software, you are stuck with whatever features 
 ## How a Live Turn Works
 
 > [!NOTE]
-> **Prerequisites:** Running Tornus locally requires **Node.js 20+**, **Git**, and a **[Subquadratic API key](https://console.subq.ai)** (`SUBQ_API_KEY`—one key powers both `subq-savant-1.4` and `subq-snap-1.3`; a typical play session costs `$0.20` to `$0.40`). See [Prerequisites & Setup](#get-running-in-3-minutes).
+> **Prerequisites:** Running Tornus locally requires **Node.js 24 LTS** (20+ works for Tornus; 24 LTS also runs the Caernarfon GIS showcase) and a **[Subquadratic API key](https://console.subq.ai)** (`SUBQ_API_KEY`—one key powers both `subq-savant-1.4` and `subq-snap-1.3`; a typical play session costs `$0.20` to `$0.40`). **No Git needed**—on Windows you can download the ZIP and double-click `Start-Tornus.bat`. See [Get Running in 3 Minutes](#get-running-in-3-minutes).
 
 Launch your app with Tornus attached and click **`Prime`** once to load the whole codebase into SubQ Savant's prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow this three-step loop on the exact same live Excalidraw drawing:
 
@@ -190,15 +190,25 @@ Works natively on **macOS**, **Windows**, and **Linux**.
 
 | Requirement | Where to get it | Notes |
 |---|---|---|
-| **A Subquadratic API key** *(required)* | [console.subq.ai](https://console.subq.ai) | Sign in, add a few dollars of credit (a full play session is typically `$0.20` to `$0.40`), and generate one API key. That single `SUBQ_API_KEY` powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). |
-| **Node.js 20 or newer** | [nodejs.org](https://nodejs.org/) (pick the **LTS** installer) | Includes `npm`. Verify with `node -v`. |
-| **Git** | [git-scm.com](https://git-scm.com/downloads) | Already installed on most Macs (or via Xcode Command Line Tools). |
+| **Node.js 24 LTS** *(required; 20+ works for Tornus)* | [nodejs.org](https://nodejs.org/) (pick the **LTS** installer) | Includes `npm`. On Windows, click through the installer with defaults. Installing 24 LTS covers both Tornus and `mote-caernarfon`. |
+| **A Subquadratic API key** *(required for live AI editing)* | [console.subq.ai](https://console.subq.ai) | Sign in, add a few dollars of credit (a full play session is typically `$0.20` to `$0.40`), and generate one API key. That single `SUBQ_API_KEY` powers both **SubQ Savant** (`subq-savant-1.4`) and **SubQ Snap** (`subq-snap-1.3`). *Without a key, the 3D world still launches so you can explore offline, switch to the GoldenEye Dam scenario, toggle `Alt+R` path tracing, and export HTML, while the HUD shows `No API Key (offline)` until you add one.* |
 | **Chrome or Edge** *(recommended)* | — | Recommended for full WebGPU rendering (including Mode 1's path-traced reference toggle) and the built-in voice microphone button. Typing works in any browser. |
+| **Git** *(optional)* | [git-scm.com](https://git-scm.com/downloads) | Not required if you download the ZIP. When present, clicking **Save** creates local git commits; without Git, **Save** writes local checkpoints to `.tornus-sessions/` automatically. |
 | **Python 3** *(optional)* | [python.org](https://www.python.org/downloads/) | Only needed if you want to try Mode 3's Python terminal demo. |
 
 **Why Subquadratic specifically?** Tornus is built and tested for Subquadratic's **SubQ Savant** (`4M`-token context with automatic prefix caching at `$0.01/1M` cached input) and **SubQ Snap** (`/v1/systemone` fast routing). Other providers are not currently tested or supported—whole-app Turn-1 prefixes (`1.5M` to `3.4M` tokens) exceed most other models' context windows and do not support Snap routing.
 
-### 2. Download and install
+### 2. Fastest Way on Windows (No Git or Terminal Needed — Download & Double-Click)
+
+1. Install [**Node.js 24 LTS**](https://nodejs.org/) (if not already installed).
+2. [**Download Tornus (ZIP)**](https://github.com/seablab/tornus/archive/refs/heads/main.zip) (or click the green **`<> Code`** button at the top of this page → **Download ZIP**).
+3. Right-click the downloaded `.zip` file → **Extract All**, then open the extracted `tornus-main` folder.
+4. Double-click **`Start-Tornus.bat`**:
+   - On first run, it automatically installs Tornus's packages (`~20–60s`).
+   - It prompts you right in the window to paste your **`SUBQ_API_KEY`** from [console.subq.ai](https://console.subq.ai) and saves `.env.local` for you cleanly (or press **Enter** to explore the 3D world offline first).
+   - It launches Tornus and opens **`http://localhost:5173`** in your browser automatically. Jump straight to [Step 5](#5-your-first-5-minutes-inside-tornus)!
+
+### 3. Command-Line / Git Setup (macOS, Linux, or Windows PowerShell)
 
 Open your terminal (**Terminal** on Mac, **PowerShell** on Windows) and run:
 
@@ -207,8 +217,6 @@ git clone https://github.com/seablab/tornus.git
 cd tornus
 npm install
 ```
-
-### 3. Add your Subquadratic API key
 
 Create a local `.env.local` file from the template (git ignores `.env.local`, so your key stays strictly on your machine):
 
@@ -236,7 +244,7 @@ Save the file. Leave all the `#` commented lines as-is for the default setup—T
 npm run world
 ```
 
-Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (recommended if you want the microphone button; typing works in any browser).
+Open **[http://localhost:5173](http://localhost:5173)** in **Chrome or Edge** (recommended for full WebGPU rendering and the microphone button; typing works in any browser).
 
 ### 5. Your first 5 minutes inside Tornus
 
@@ -484,7 +492,8 @@ tornus/
 │   ├── excalidraw/       # Ready-made Excalidraw manifest (Proxy HMR + 7-bank 9.60M SPxF)
 │   └── python-tui/       # Mode 3 non-browser Python 3 orbital TUI (`HttpHostAdapter`)
 ├── docs/                 # GitHub Pages site (`lab.seabrook.co/tornus/`), screenshots, and `WRAPPING-YOUR-APP.md` guide
-├── tests/                # 101 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, Look-Dev, characters)
+├── tests/                # 102 offline unit tests (packer, manifest, patcher, tsc gate, SPxF, Snap, geo, Look-Dev, characters)
+├── Start-Tornus.bat      # Windows double-click launcher (installs packages, prompts for API key, opens browser)
 ├── tornus.json           # Mode 1 stratified layer & 4-bank SPxF manifest
 └── .env.example          # Starter config template (copy to `.env.local` and paste `SUBQ_API_KEY`)
 ```
@@ -496,7 +505,7 @@ npm run inspect -- examples/demo-app --knowledge node_modules/tone/build/esm
 npm run inspect -- examples/python-tui
 
 # Verify everything locally:
-npm test              # 101/101 unit tests (offline, ~7s)
+npm test              # 102/102 unit tests (offline, ~7s)
 npm run typecheck     # 0 TypeScript errors
 
 # Additional built-in tools:

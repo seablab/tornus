@@ -57,6 +57,17 @@ function expandHome(p: string | undefined): string | undefined {
   return p;
 }
 
+export function isPlaceholderApiKey(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (!v) return true;
+  return (
+    v === "your_subq_api_key_here" ||
+    v === "paste_your_real_subq_key_here" ||
+    v === "changeme" ||
+    v.startsWith("your_") && v.endsWith("_here")
+  );
+}
+
 export function loadMergedEnv(
   cwd = process.cwd(),
   baseEnv: NodeJS.ProcessEnv = process.env
@@ -135,9 +146,10 @@ export function loadTornusConfig(cwd = process.cwd()): TornusConfig {
     }
   }
 
+  const rawApiKey = get("SUBQ_API_KEY", "");
   return {
     baseUrl: get("SUBQ_BASE_URL", "https://api.subq.ai").replace(/\/+$/, ""),
-    apiKey: get("SUBQ_API_KEY", ""),
+    apiKey: isPlaceholderApiKey(rawApiKey) ? "" : rawApiKey,
     caFile: expandHome(get("SUBQ_CA_FILE") || undefined),
     runHeader: get("SUBQ_RUN_HEADER") || undefined,
     savantModel: get("TORNUS_SAVANT_MODEL", "subq-savant-1.4"),

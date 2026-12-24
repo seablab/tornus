@@ -24,7 +24,7 @@ import {
   splitOrmPngToGrayscaleMaps,
 } from "../engine/assetBridge";
 import { KvCacheFabric } from "../engine/cacheFabric";
-import { estimateSavantUsd, estimateSnapUsd, loadMergedEnv, loadTornusConfig } from "../engine/config";
+import { estimateSavantUsd, estimateSnapUsd, isPlaceholderApiKey, loadMergedEnv, loadTornusConfig } from "../engine/config";
 import { TornusMesh3dGenerator } from "../engine/meshGenerator";
 import { TornusTtsEngine } from "../engine/ttsEngine";
 import { buildGeocodeCandidates, latLonToMercatorTile, projectLatLonToMeters } from "../engine/geoPipeline";
@@ -2775,6 +2775,25 @@ test("loadMergedEnv merges .env and .env.local with process.env precedence for M
     const tts = new TornusTtsEngine(tmpRoot, { env: merged });
     assert.ok(tts.listVoices().length > 0);
   } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadTornusConfig treats placeholder SUBQ_API_KEY values as unconfigured", () => {
+  assert.equal(isPlaceholderApiKey(""), true);
+  assert.equal(isPlaceholderApiKey("your_subq_api_key_here"), true);
+  assert.equal(isPlaceholderApiKey("paste_your_real_subq_key_here"), true);
+  assert.equal(isPlaceholderApiKey("subq_live_abc123"), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tornus-placeholder-key-"));
+  const prevKey = process.env.SUBQ_API_KEY;
+  try {
+    delete process.env.SUBQ_API_KEY;
+    fs.writeFileSync(path.join(tmpRoot, ".env.local"), "SUBQ_API_KEY=your_subq_api_key_here\n", "utf-8");
+    const cfg = loadTornusConfig(tmpRoot);
+    assert.equal(cfg.apiKey, "", "Placeholder API key in .env.local must resolve to empty string");
+  } finally {
+    if (prevKey !== undefined) process.env.SUBQ_API_KEY = prevKey;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

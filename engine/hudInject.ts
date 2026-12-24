@@ -1703,9 +1703,20 @@ export function buildHudScript(mode: "world" | "wrap"): string {
     if (!st) return;
     statusDot.classList.toggle("primed", Boolean(st.primed));
     if (!st.primed) {
+      if (st.apiKeyConfigured === false) {
+        cachePill.textContent = "No API Key (offline)";
+        cachePill.className = "pill amber";
+        cachePill.title = "Explore the 3D world offline now, or add SUBQ_API_KEY from https://console.subq.ai to .env.local and restart Tornus to enable Prime & live AI edits.";
+        primeBtn.textContent = "Prime";
+        primeBtn.title = "Requires SUBQ_API_KEY in .env.local (get one at https://console.subq.ai)";
+        primeBtn.style.display = "";
+        return;
+      }
       cachePill.textContent = "Cold (click Prime)";
       cachePill.className = "pill amber";
+      cachePill.title = "Click Prime once to load the whole codebase into SubQ Savant's prefix cache";
       primeBtn.textContent = "Prime";
+      primeBtn.title = "Warm Turn-1 prefix in Savant KV cache";
       primeBtn.style.display = "";
       return;
     }

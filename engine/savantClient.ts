@@ -86,7 +86,7 @@ export class SavantClient {
       throw new SavantApiError(
         401,
         "missing_api_key",
-        "SUBQ_API_KEY is not configured. Set SUBQ_API_KEY in .env.local or your environment."
+        "SUBQ_API_KEY is not configured. Get a key at https://console.subq.ai, add SUBQ_API_KEY=... to .env.local (or re-run Start-Tornus.bat on Windows), and restart Tornus."
       );
     }
 

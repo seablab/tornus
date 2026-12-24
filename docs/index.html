@@ -108,7 +108,7 @@
     <article id="fulltext" aria-label="Tornus overview and live captures">
       <section class="abstract">
         <h2 id="walkthrough" style="margin-top:0;border:0;padding-top:0">How a Live Turn Works</h2>
-        <p class="lead-note" style="margin-top:.35rem;margin-bottom:1rem"><strong>Prerequisites:</strong> Runs locally on macOS, Windows, and Linux. You need <strong>Node.js 20+</strong>, <strong>Git</strong>, and a <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>Subquadratic API key</strong></a> (<code>SUBQ_API_KEY</code>; typically <code>$0.20–$0.40</code> per session) — jump to <a href="#run-locally">Prerequisites &amp; setup</a>.</p>
+        <p class="lead-note" style="margin-top:.35rem;margin-bottom:1rem"><strong>Prerequisites:</strong> Runs locally on macOS, Windows, and Linux. You need <strong>Node.js 24 LTS</strong> (20+ works for Tornus) and a <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>Subquadratic API key</strong></a> (<code>SUBQ_API_KEY</code>; typically <code>$0.20–$0.40</code> per session; <strong>no Git needed</strong>—download the ZIP and double-click <code>Start-Tornus.bat</code> on Windows) — jump to <a href="#run-locally">Prerequisites &amp; setup</a>.</p>
         <p>Launch your app with Tornus attached and click <strong>Prime</strong> once to load the whole codebase into SubQ Savant’s prefix cache. From there, stay inside the running program and ask for changes in plain English by voice or text. Small tweaks skip planning and hot-swap in ~8 to 10 seconds; bigger multi-part features follow the three-step loop shown below on the same live Excalidraw drawing:</p>
 
         <div class="walkthrough-list">
@@ -379,11 +379,11 @@
       </div>
 
       <div class="spxf-panel">
-        <div class="aside-label">Runnable Demo Package · MIT License</div>
-        <p>The complete Caernarfon &amp; <em>Segontium</em> temporal twin—including all 47 MB of pre-baked Earth/Wales/LiDAR GIS datasets and drop-in <code>.geojson</code> / <code>.gpx</code> SPxF archaeology samples—is published at <a href="https://github.com/seablab/mote-caernarfon" target="_blank" rel="noopener"><strong>github.com/seablab/mote-caernarfon</strong></a> (built on <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>3merillon/mote</code></a>, MIT). Run it standalone in Chrome 157+ or wrap it live with Tornus:</p>
+        <div class="aside-label">Runnable Demo Package · MIT License · No API Key Needed</div>
+        <p>The complete Caernarfon &amp; <em>Segontium</em> temporal twin—including all pre-baked Earth/Wales/LiDAR GIS datasets and drop-in <code>.geojson</code> / <code>.gpx</code> SPxF archaeology samples—is published at <a href="https://github.com/seablab/mote-caernarfon" target="_blank" rel="noopener"><strong>github.com/seablab/mote-caernarfon</strong></a> (built on <a href="https://github.com/3merillon/mote" target="_blank" rel="noopener"><code>3merillon/mote</code></a>, MIT). <strong>On Windows (no Git needed):</strong> install <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 24 LTS</a>, <a href="https://github.com/seablab/mote-caernarfon/archive/refs/heads/main.zip"><strong>download the ZIP</strong></a>, unzip it, and double-click <code>Start-Caernarfon.bat</code> (opens automatically in Chrome 157+ / Edge 157+). Or run via command line:</p>
         <pre class="commands" tabindex="0"><code>git clone https://github.com/seablab/mote-caernarfon.git
 cd mote-caernarfon &amp;&amp; npm install &amp;&amp; npm run sync-assets
-npm run dev                                        # standalone viewer (http://localhost:5200)
+npm run dev                                        # standalone viewer (http://localhost:5200/?height=720)
 # Or wrap inside Tornus for live voice/text editing + drag-and-drop SPxF GeoJSON datasets:
 cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></pre>
       </div>
@@ -506,11 +506,19 @@ cd ../tornus &amp;&amp; npm run wrap -- ../mote-caernarfon --port 5174</code></p
 
       <h2 id="run-locally">Prerequisites &amp; Setup</h2>
       <div class="spxf-panel">
+        <div class="aside-label">Fastest Way on Windows · No Git or Terminal Needed</div>
+        <ol style="margin:.45rem 0 0;padding-left:1.35rem">
+          <li>Install <a href="https://nodejs.org/" target="_blank" rel="noopener"><strong>Node.js 24 LTS</strong></a> (click through the installer with defaults).</li>
+          <li><a href="https://github.com/seablab/tornus/archive/refs/heads/main.zip"><strong>Download Tornus (ZIP)</strong></a>, right-click → <strong>Extract All</strong>, and open the extracted folder.</li>
+          <li>Double-click <strong><code>Start-Tornus.bat</code></strong> — it installs packages on first run, prompts you to paste your <a href="https://console.subq.ai" target="_blank" rel="noopener"><code>SUBQ_API_KEY</code></a> (or press Enter to explore the 3D world offline), and opens <code>http://localhost:5173</code> in your browser automatically.</li>
+        </ol>
+      </div>
+      <div class="spxf-panel" style="margin-top:.85rem">
         <div class="aside-label">Prerequisites · macOS, Windows &amp; Linux</div>
         <ul style="margin:.4rem 0 0;padding-left:1.2rem">
-          <li><strong>Subquadratic API key (required):</strong> Sign in at <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>console.subq.ai</strong></a>, add a few dollars of credit (a typical play session costs <code>$0.20–$0.40</code>), and generate one API key. That single <code>SUBQ_API_KEY</code> powers both <strong>SubQ Savant</strong> (<code>subq-savant-1.4</code>) and <strong>SubQ Snap</strong> (<code>subq-snap-1.3</code>). Other LLM providers are not currently tested or supported, because Tornus relies on Savant’s 4M-token prefix cache and Snap’s <code>/v1/systemone</code> router.</li>
-          <li><strong>Node.js 20+ LTS &amp; Git:</strong> Install <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+ LTS</a> (includes <code>npm</code>) and <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>.</li>
-          <li><strong>Optional:</strong> Chrome or Edge (recommended for full WebGPU + path-tracer support and the built-in voice mic button; typing works in any browser), <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3</a> only if you want to try Mode 3, and optional keys in <code>.env.local</code> for VLM Look-Dev art direction, cloud TTS, or Tier-3 3D mesh generation (local Kokoro-82M TTS and <code>$0</code> deterministic Look-Dev work with zero extra keys).</li>
+          <li><strong>Subquadratic API key (required for live AI editing):</strong> Sign in at <a href="https://console.subq.ai" target="_blank" rel="noopener"><strong>console.subq.ai</strong></a>, add a few dollars of credit (a typical play session costs <code>$0.20–$0.40</code>), and generate one API key. That single <code>SUBQ_API_KEY</code> powers both <strong>SubQ Savant</strong> (<code>subq-savant-1.4</code>) and <strong>SubQ Snap</strong> (<code>subq-snap-1.3</code>). Other LLM providers are not currently tested or supported, because Tornus relies on Savant’s 4M-token prefix cache and Snap’s <code>/v1/systemone</code> router. <em>Without a key, Mode 1 still opens offline (the HUD shows <code>No API Key (offline)</code>) so you can walk the courtyard, try the GoldenEye Dam scenario, and toggle <code>Alt+R</code> path tracing.</em></li>
+          <li><strong>Node.js 24 LTS (20+ works for Tornus):</strong> Install <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js LTS</a> (includes <code>npm</code>).</li>
+          <li><strong>Optional:</strong> Chrome or Edge (recommended for full WebGPU + path-tracer support and the built-in voice mic button; typing works in any browser), <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a> (optional—only needed for <code>git clone</code> or git checkpoints), <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3</a> only if you want to try Mode 3, and optional keys in <code>.env.local</code> for VLM Look-Dev art direction, cloud TTS, or Tier-3 3D mesh generation (local Kokoro-82M TTS and <code>$0</code> deterministic Look-Dev work with zero extra keys).</li>
         </ul>
       </div>
       <pre class="commands" tabindex="0"><code>git clone https://github.com/seablab/tornus.git
